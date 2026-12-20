@@ -1074,48 +1074,101 @@ CinemaHub is a lightweight, Netflix-style Android TV application built with **Ko
 - Only configure legally accessible, authorized streams, playlists, and personal media servers.
 `;
 
+function addDirectoryToZip(zip: JSZip, dirPath: string, zipPrefix: string) {
+  if (!fs.existsSync(dirPath)) return;
+  for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
+    if (entry.name === 'build' || entry.name === '.gradle' || entry.name === 'local.properties') continue;
+    const full = path.join(dirPath, entry.name);
+    const rel = zipPrefix ? `${zipPrefix}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) {
+      addDirectoryToZip(zip, full, rel);
+    } else if (entry.isFile()) {
+      zip.file(rel, fs.readFileSync(full));
+    }
+  }
+}
+
 export async function generateAndroidProjectZip(): Promise<Buffer> {
   const zip = new JSZip();
-  zip.file('settings.gradle.kts', SETTINGS_GRADLE);
-  zip.file('build.gradle.kts', ROOT_BUILD_GRADLE);
-  zip.file('gradle.properties', GRADLE_PROPERTIES);
-  zip.file('app/build.gradle.kts', APP_BUILD_GRADLE);
-  zip.file('app/proguard-rules.pro', PROGUARD_RULES);
-  zip.file('app/src/main/AndroidManifest.xml', ANDROID_MANIFEST);
-  zip.file('app/src/main/res/values/strings.xml', STRINGS_XML);
-  zip.file('app/src/main/res/values/themes.xml', THEMES_XML);
-  zip.file('app/src/main/res/drawable/tv_banner.xml', TV_BANNER_XML);
-  zip.file('app/src/main/java/com/cinemahub/tv/MainActivity.kt', MAIN_ACTIVITY_KT);
-  zip.file('app/src/main/java/com/cinemahub/tv/ui/theme/CinemaHubTheme.kt', THEME_KT);
-  zip.file('app/src/main/java/com/cinemahub/tv/data/Models.kt', MODELS_KT);
-  zip.file('app/src/main/java/com/cinemahub/tv/data/PreferencesRepository.kt', PREFS_KT);
-  zip.file('app/src/main/java/com/cinemahub/tv/data/MediaServerClient.kt', MEDIA_CLIENT_KT);
-  zip.file('app/src/main/java/com/cinemahub/tv/ui/screens/HomeScreen.kt', HOME_AND_APP_KT);
-  zip.file('app/src/main/java/com/cinemahub/tv/ui/screens/DetailsPlayerSettings.kt', DETAILS_PLAYER_SETTINGS_KT);
-  zip.file('.github/workflows/build-apk.yml', GITHUB_WORKFLOW_YML);
-  zip.file('README.md', README_MD);
+  const root = process.cwd();
+  const androidDir = path.resolve(root, 'android');
 
-  try {
-    const docsPath = path.resolve(process.cwd(), 'docs/index.html');
-    if (fs.existsSync(docsPath)) {
-      zip.file('docs/index.html', fs.readFileSync(docsPath, 'utf8'));
+  if (fs.existsSync(androidDir)) {
+    addDirectoryToZip(zip, androidDir, 'android');
+  } else {
+    zip.file('settings.gradle.kts', SETTINGS_GRADLE);
+    zip.file('build.gradle.kts', ROOT_BUILD_GRADLE);
+    zip.file('gradle.properties', GRADLE_PROPERTIES);
+    zip.file('app/build.gradle.kts', APP_BUILD_GRADLE);
+    zip.file('app/proguard-rules.pro', PROGUARD_RULES);
+    zip.file('app/src/main/AndroidManifest.xml', ANDROID_MANIFEST);
+    zip.file('app/src/main/res/values/strings.xml', STRINGS_XML);
+    zip.file('app/src/main/res/values/themes.xml', THEMES_XML);
+    zip.file('app/src/main/res/drawable/tv_banner.xml', TV_BANNER_XML);
+    zip.file('app/src/main/java/com/cinemahub/tv/MainActivity.kt', MAIN_ACTIVITY_KT);
+    zip.file('app/src/main/java/com/cinemahub/tv/ui/theme/CinemaHubTheme.kt', THEME_KT);
+    zip.file('app/src/main/java/com/cinemahub/tv/data/Models.kt', MODELS_KT);
+    zip.file('app/src/main/java/com/cinemahub/tv/data/PreferencesRepository.kt', PREFS_KT);
+    zip.file('app/src/main/java/com/cinemahub/tv/data/MediaServerClient.kt', MEDIA_CLIENT_KT);
+    zip.file('app/src/main/java/com/cinemahub/tv/ui/screens/HomeScreen.kt', HOME_AND_APP_KT);
+    zip.file('app/src/main/java/com/cinemahub/tv/ui/screens/DetailsPlayerSettings.kt', DETAILS_PLAYER_SETTINGS_KT);
+  }
+
+  for (const relPath of [
+    'docs/index.html',
+    'docs/.nojekyll',
+    '.github/workflows/build-apk.yml',
+    '.github/workflows/deploy-pages.yml',
+    'README.md',
+  ]) {
+    const abs = path.resolve(root, relPath);
+    if (fs.existsSync(abs)) {
+      zip.file(relPath, fs.readFileSync(abs));
     }
-    const pagesYml = path.resolve(process.cwd(), '.github/workflows/deploy-pages.yml');
-    if (fs.existsSync(pagesYml)) {
-      zip.file('.github/workflows/deploy-pages.yml', fs.readFileSync(pagesYml, 'utf8'));
-    }
-  } catch {
-    // Optional static docs files
   }
 
   return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
 }
 
+function readPreviewFile(relPath: string, fallback: string): string {
+  try {
+    const abs = path.resolve(process.cwd(), relPath);
+    return fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 export const ANDROID_PROJECT_PREVIEW_FILES = [
-  { name: 'MainActivity.kt', summary: 'Xiaomi TV Box remote entry point & voice search launcher', content: MAIN_ACTIVITY_KT },
-  { name: 'HomeScreen.kt', summary: '10 ordered Netflix-style Jetpack Compose for TV rows', content: HOME_AND_APP_KT },
-  { name: 'DetailsPlayerSettings.kt', summary: 'Media3 ExoPlayer with backup switching, resume & diagnostics', content: DETAILS_PLAYER_SETTINGS_KT },
-  { name: 'MediaServerClient.kt', summary: 'M3U/M3U8 parser, server prober & duplicate title merger', content: MEDIA_CLIENT_KT },
-  { name: 'build-apk.yml', summary: 'GitHub Actions automated APK build workflow', content: GITHUB_WORKFLOW_YML },
-  { name: 'README.md', summary: 'Installation, Xiaomi TV Box ADB sideloading & notes', content: README_MD },
+  {
+    name: 'MainActivity.kt',
+    summary: 'Xiaomi TV Box remote entry point & voice search launcher',
+    content: readPreviewFile('android/app/src/main/java/com/cinemahub/tv/MainActivity.kt', MAIN_ACTIVITY_KT),
+  },
+  {
+    name: 'CinemaHubScreens.kt',
+    summary: 'YouTube TV expanding rail & parallel startup server scan',
+    content: readPreviewFile('android/app/src/main/java/com/cinemahub/tv/ui/screens/CinemaHubScreens.kt', HOME_AND_APP_KT),
+  },
+  {
+    name: 'MediaServerClient.kt',
+    summary: 'Janala-inspired h5ai, Autoindex, Jellyfin, Emby, Flussonic & M3U discovery',
+    content: readPreviewFile('android/app/src/main/java/com/cinemahub/tv/data/MediaServerClient.kt', MEDIA_CLIENT_KT),
+  },
+  {
+    name: 'DetailsAndPlayerScreens.kt',
+    summary: 'Backdrop details, mirror switcher, seasons & remote ExoPlayer HUD',
+    content: readPreviewFile('android/app/src/main/java/com/cinemahub/tv/ui/screens/DetailsAndPlayerScreens.kt', DETAILS_PLAYER_SETTINGS_KT),
+  },
+  {
+    name: 'SettingsScreen.kt',
+    summary: 'Unified server diagnostics, add server/M3U form & language priority',
+    content: readPreviewFile('android/app/src/main/java/com/cinemahub/tv/ui/screens/SettingsScreen.kt', DETAILS_PLAYER_SETTINGS_KT),
+  },
+  {
+    name: 'build-apk.yml',
+    summary: 'GitHub Actions Node 24 APK build & release workflow',
+    content: readPreviewFile('.github/workflows/build-apk.yml', GITHUB_WORKFLOW_YML),
+  },
 ];
+
