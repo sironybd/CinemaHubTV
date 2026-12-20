@@ -1,0 +1,6 @@
+{
+  "name": "CinemaHub",
+  "description": "Smart Android TV movie and Live TV app inspired by Netflix with Xiaomi TV Box remote navigation, Hindi/Bangla/English/Chinese language priority, multi-server media support, and exportable Kotlin Jetpack Compose for TV project.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

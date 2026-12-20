@@ -1,0 +1,3 @@
+-keepattributes Signature
+-keep class androidx.media3.** { *; }
+-dontwarn okhttp3.**

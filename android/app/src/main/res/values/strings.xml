@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">CinemaHub</string>
+    <string name="voice_search_prompt">Search movies, series, actors, or Live TV</string>
+</resources>
