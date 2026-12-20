@@ -149,20 +149,20 @@ fun SettingsScreen(
                                 val trimmedUrl = newUrl.trim()
                                 if (!trimmedUrl.startsWith("http://", true) && !trimmedUrl.startsWith("https://", true)) {
                                     formHint = "Please enter a valid http:// or https:// URL."
-                                    return@Button
+                                } else {
+                                    val srv = ServerConfig(
+                                        id = "custom_${System.currentTimeMillis()}",
+                                        name = newName.trim().ifEmpty { newProtocol.label },
+                                        protocol = newProtocol,
+                                        baseUrl = trimmedUrl,
+                                        apiKey = newApiKey.trim(),
+                                        status = ServerStatus.UNTESTED,
+                                        statusNote = "Checking & scanning...",
+                                        isCustom = true
+                                    )
+                                    onAddCustomServer(srv)
+                                    newName = ""; newUrl = ""; newApiKey = ""; showAddForm = false; formHint = null
                                 }
-                                val srv = ServerConfig(
-                                    id = "custom_${System.currentTimeMillis()}",
-                                    name = newName.trim().ifEmpty { newProtocol.label },
-                                    protocol = newProtocol,
-                                    baseUrl = trimmedUrl,
-                                    apiKey = newApiKey.trim(),
-                                    status = ServerStatus.UNTESTED,
-                                    statusNote = "Checking & scanning...",
-                                    isCustom = true
-                                )
-                                onAddCustomServer(srv)
-                                newName = ""; newUrl = ""; newApiKey = ""; showAddForm = false; formHint = null
                             },
                             colors = ButtonDefaults.colors(containerColor = CinemaRed, contentColor = Color.White)
                         ) { Text("Save, Test & Scan", fontSize = 12.5.sp) }

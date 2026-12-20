@@ -242,8 +242,8 @@ class MediaServerClient {
     fun parseM3uText(raw: String, serverId: String): List<LiveChannel> {
         val channels = mutableListOf<LiveChannel>()
         val palette = listOf(0xFFB91C1CL, 0xFF0369A1L, 0xFF15803DL, 0xFF7C3AEDL, 0xFFD97706L, 0xFF0F766EL, 0xFFBE123CL)
-        val groupRx = Regex("""group-title="([^"]*)"""", RegexOption.IGNORE_CASE)
-        val logoRx = Regex("""tvg-logo="([^"]*)"""", RegexOption.IGNORE_CASE)
+        val groupRx = Regex("group-title=\"([^\"]*)\"", RegexOption.IGNORE_CASE)
+        val logoRx = Regex("tvg-logo=\"([^\"]*)\"", RegexOption.IGNORE_CASE)
 
         var pendingName = ""
         var pendingGroup = "General"
