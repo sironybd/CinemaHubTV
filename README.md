@@ -1,13 +1,13 @@
 # CinemaHub — Smart Android TV App
 
-Live static preview & APK download page: **https://sironybd.github.io/CinemaHub/**  
-Direct APK release link (built by GitHub Actions): **https://github.com/sironybd/CinemaHub/releases/download/latest/CinemaHub-AndroidTV.apk**
+Live static preview & APK download page: **https://sironybd.github.io/CinemaHubTV/**  
+Direct APK release link (built by GitHub Actions): **https://github.com/sironybd/CinemaHubTV/releases/download/latest/CinemaHub-AndroidTV.apk**
 
 ## Important GitHub Pages Fix (One-Time Setting)
-If `https://sironybd.github.io/CinemaHub/` shows a blank page, GitHub Pages is serving the unbuilt root Vite `index.html` instead of `docs/index.html`.
-1. Open **Settings → Pages** in `sironybd/CinemaHub`.
+If `https://sironybd.github.io/CinemaHubTV/` shows a blank page or 404, GitHub Pages is not serving the `docs/` folder yet.
+1. Open **Settings → Pages** in `sironybd/CinemaHubTV`.
 2. Under **Build and deployment**, set **Source** to **Deploy from a branch** → Branch: **`main`** → Folder: **`/docs`** (or set Source to **GitHub Actions** to use `.github/workflows/deploy-pages.yml`).
-3. Save and wait ~30 seconds — `https://sironybd.github.io/CinemaHub/` will load the static preview & APK download page immediately.
+3. Save and wait ~30–60 seconds — `https://sironybd.github.io/CinemaHubTV/` will load the static preview & APK download page immediately.
 
 ## Automated Android TV APK Build
 The full Kotlin + Jetpack Compose for TV + Media3 ExoPlayer Android Studio project lives directly inside **`/android/`**.

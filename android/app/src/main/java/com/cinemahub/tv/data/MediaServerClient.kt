@@ -306,20 +306,22 @@ class MediaServerClient {
             val streams = JSONObject(json).optJSONArray("streams") ?: return@runCatching emptyList()
             buildList {
                 for (i in 0 until minOf(streams.length(), 100)) {
-                    val name = streams.getJSONObject(i).optString("name").ifBlank { continue }
-                    add(
-                        LiveChannel(
-                            id = "${server.id}_fl_$i",
-                            name = name.replace('_', ' ').replace('-', ' '),
-                            category = "Live TV",
-                            language = detectLanguage(name),
-                            logoText = name.take(2).uppercase(),
-                            accentColor = 0xFF0369A1L,
-                            streamUrl = "$base/$name/index.m3u8",
-                            serverId = server.id,
-                            isBangladeshFeatured = detectLanguage(name) == ContentLanguage.BANGLA
+                    val name = streams.getJSONObject(i).optString("name")
+                    if (name.isNotBlank()) {
+                        add(
+                            LiveChannel(
+                                id = "${server.id}_fl_$i",
+                                name = name.replace('_', ' ').replace('-', ' '),
+                                category = "Live TV",
+                                language = detectLanguage(name),
+                                logoText = name.take(2).uppercase(),
+                                accentColor = 0xFF0369A1L,
+                                streamUrl = "$base/$name/index.m3u8",
+                                serverId = server.id,
+                                isBangladeshFeatured = detectLanguage(name) == ContentLanguage.BANGLA
+                            )
                         )
-                    )
+                    }
                 }
             }
         }.getOrDefault(emptyList())
@@ -349,53 +351,55 @@ class MediaServerClient {
             buildList {
                 for (i in 0 until items.length()) {
                     val o = items.getJSONObject(i)
-                    val id = o.optString("Id").ifBlank { continue }
-                    val name = o.optString("Name").ifBlank { continue }
-                    val isSeries = o.optString("Type").equals("Series", ignoreCase = true)
-                    val year = o.optInt("ProductionYear", 2025)
-                    val rating = o.optDouble("CommunityRating", 8.0)
-                    val ticks = o.optLong("RunTimeTicks", 0L)
-                    val mins = if (ticks > 0) ((ticks / 600_000_000L).toInt()).coerceAtLeast(1) else if (isSeries) 45 else 110
-                    val genresArr = o.optJSONArray("Genres")
-                    val genres = buildList {
-                        if (genresArr != null) {
-                            for (g in 0 until genresArr.length()) add(genresArr.optString(g))
+                    val id = o.optString("Id")
+                    val name = o.optString("Name")
+                    if (id.isNotBlank() && name.isNotBlank()) {
+                        val isSeries = o.optString("Type").equals("Series", ignoreCase = true)
+                        val year = o.optInt("ProductionYear", 2025)
+                        val rating = o.optDouble("CommunityRating", 8.0)
+                        val ticks = o.optLong("RunTimeTicks", 0L)
+                        val mins = if (ticks > 0) ((ticks / 600_000_000L).toInt()).coerceAtLeast(1) else if (isSeries) 45 else 110
+                        val genresArr = o.optJSONArray("Genres")
+                        val genres = buildList {
+                            if (genresArr != null) {
+                                for (g in 0 until genresArr.length()) add(genresArr.optString(g))
+                            }
                         }
-                    }
-                    val tokenSuffix = if (server.apiKey.isNotBlank()) "&api_key=${server.apiKey.trim()}" else ""
-                    val streamUrl = "$base/Videos/$id/stream?static=true$tokenSuffix"
-                    val posterUrl = "$base/Items/$id/Images/Primary"
-                    val backdropUrl = "$base/Items/$id/Images/Backdrop"
-                    val lang = detectLanguage("$name ${genres.joinToString(" ")}")
+                        val tokenSuffix = if (server.apiKey.isNotBlank()) "&api_key=${server.apiKey.trim()}" else ""
+                        val streamUrl = "$base/Videos/$id/stream?static=true$tokenSuffix"
+                        val posterUrl = "$base/Items/$id/Images/Primary"
+                        val backdropUrl = "$base/Items/$id/Images/Backdrop"
+                        val lang = detectLanguage("$name ${genres.joinToString(" ")}")
 
-                    add(
-                        MediaItem(
-                            id = "${server.id}_$id",
-                            title = name,
-                            type = if (isSeries) MediaType.SERIES else MediaType.MOVIE,
-                            language = lang,
-                            genres = genres.ifEmpty { listOf("Movie") },
-                            year = year,
-                            rating = rating,
-                            runtimeMinutes = mins,
-                            synopsis = o.optString("Overview", "Streaming from ${server.name}."),
-                            posterUrl = posterUrl,
-                            backdropUrl = backdropUrl,
-                            sources = listOf(
-                                MediaSource(
-                                    id = "${server.id}_src_$id",
-                                    serverId = server.id,
-                                    serverName = server.name,
-                                    streamUrl = streamUrl,
-                                    quality = "1080p",
-                                    reachable = true,
-                                    latencyMs = server.latencyMs ?: 50L
-                                )
-                            ),
-                            popularityScore = (rating * 10).toInt(),
-                            addedAt = "$year-01-01"
+                        add(
+                            MediaItem(
+                                id = "${server.id}_$id",
+                                title = name,
+                                type = if (isSeries) MediaType.SERIES else MediaType.MOVIE,
+                                language = lang,
+                                genres = genres.ifEmpty { listOf("Movie") },
+                                year = year,
+                                rating = rating,
+                                runtimeMinutes = mins,
+                                synopsis = o.optString("Overview", "Streaming from ${server.name}."),
+                                posterUrl = posterUrl,
+                                backdropUrl = backdropUrl,
+                                sources = listOf(
+                                    MediaSource(
+                                        id = "${server.id}_src_$id",
+                                        serverId = server.id,
+                                        serverName = server.name,
+                                        streamUrl = streamUrl,
+                                        quality = "1080p",
+                                        reachable = true,
+                                        latencyMs = server.latencyMs ?: 50L
+                                    )
+                                ),
+                                popularityScore = (rating * 10).toInt(),
+                                addedAt = "$year-01-01"
+                            )
                         )
-                    )
+                    }
                 }
             }
         }.getOrDefault(emptyList())

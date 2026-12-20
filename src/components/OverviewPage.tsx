@@ -34,7 +34,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
 
           <div className="mt-6 flex flex-wrap gap-3">
             <a
-              href="https://github.com/sironybd/CinemaHub/releases/download/latest/CinemaHub-AndroidTV.apk"
+              href="https://github.com/sironybd/CinemaHubTV/releases/download/latest/CinemaHub-AndroidTV.apk"
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg bg-[#e50914] px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#c80812]"

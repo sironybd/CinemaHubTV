@@ -1114,9 +1114,12 @@ export async function generateAndroidProjectZip(): Promise<Buffer> {
     zip.file('app/src/main/java/com/cinemahub/tv/ui/screens/DetailsPlayerSettings.kt', DETAILS_PLAYER_SETTINGS_KT);
   }
 
+  const docsDir = path.resolve(root, 'docs');
+  if (fs.existsSync(docsDir)) {
+    addDirectoryToZip(zip, docsDir, 'docs');
+  }
+
   for (const relPath of [
-    'docs/index.html',
-    'docs/.nojekyll',
     '.github/workflows/build-apk.yml',
     '.github/workflows/deploy-pages.yml',
     'README.md',

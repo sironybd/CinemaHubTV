@@ -952,7 +952,7 @@ export default function App() {
                 Feature Page &amp; APK Download
               </button>
               <a
-                href="https://github.com/sironybd/CinemaHub"
+                href="https://github.com/sironybd/CinemaHubTV"
                 target="_blank"
                 rel="noopener noreferrer"
                 className="hover:text-white"

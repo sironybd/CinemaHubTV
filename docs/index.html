@@ -112,14 +112,21 @@
       .chip.active { background: var(--text); color: var(--bg); font-weight: 600; }
       .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(175px, 1fr)); gap: 12px; }
       .card {
+        position: relative; overflow: hidden;
         border-radius: 10px; padding: 12px; aspect-ratio: 16 / 9;
         display: flex; flex-direction: column; justify-content: space-between;
-        background: linear-gradient(145deg, #252538, #121216);
-        border: 1px solid rgba(255,255,255,0.08);
+        background: #141418;
+        background-size: cover; background-position: center;
+        border: 1px solid rgba(255,255,255,0.1);
       }
-      .card.focus { border: 2px solid #fff; background: linear-gradient(145deg, #4b1d1d, #161014); }
-      .card-tag { font-size: 10px; color: rgba(255,255,255,0.75); font-family: "JetBrains Mono", monospace; }
-      .card-title { font-family: "Outfit", sans-serif; font-size: 13px; font-weight: 600; }
+      .card::before {
+        content: ""; position: absolute; inset: 0;
+        background: linear-gradient(180deg, rgba(10,10,12,0.32) 0%, rgba(10,10,12,0.86) 100%);
+      }
+      .card > * { position: relative; z-index: 1; }
+      .card.focus { border: 2px solid #fff; box-shadow: 0 0 0 2px rgba(229,9,20,0.35); }
+      .card-tag { font-size: 10px; color: rgba(255,255,255,0.9); font-family: "JetBrains Mono", monospace; font-weight: 500; }
+      .card-title { font-family: "Outfit", sans-serif; font-size: 13.5px; font-weight: 600; }
       .card-meta { font-size: 10px; color: var(--muted); font-family: "JetBrains Mono", monospace; }
       .bd-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; max-height: 270px; overflow-y: auto; padding-right: 4px; }
       .ch { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
@@ -169,7 +176,7 @@
         </nav>
         <a
           class="btn btn-primary"
-          href="https://github.com/sironybd/CinemaHub/releases/download/latest/CinemaHub-AndroidTV.apk"
+          href="https://github.com/sironybd/CinemaHubTV/releases/download/latest/CinemaHub-AndroidTV.apk"
         >
           Download APK
         </a>
@@ -177,36 +184,37 @@
 
       <main>
         <div class="hero">
-          <p class="eyebrow">Android TV · Kotlin · Jetpack Compose for TV · Media3 ExoPlayer</p>
+          <p class="eyebrow">v2.0.0 · Android TV · Kotlin · Jetpack Compose for TV · Media3 ExoPlayer</p>
           <h1>CinemaHub for Xiaomi TV Box</h1>
           <p class="lead">
             A fast, YouTube TV-inspired movie, series, and Live TV app optimized strictly for the
-            physical Xiaomi TV Box remote. Runs in a single unified International Mode that checks
-            every server on your network and shows only what is ready to play.
+            physical Xiaomi TV Box remote. Runs in a single unified International Mode with parallel
+            multi-connector server discovery (h5ai, Autoindex, Jellyfin, Emby, Flussonic, and M3U)
+            so only playable streams appear.
           </p>
           <div class="cta-row">
             <a
               class="btn btn-primary"
-              href="https://github.com/sironybd/CinemaHub/releases/download/latest/CinemaHub-AndroidTV.apk"
+              href="https://github.com/sironybd/CinemaHubTV/releases/download/latest/CinemaHub-AndroidTV.apk"
             >
               Download Ready APK (.apk)
             </a>
             <a
               class="btn btn-secondary"
-              href="https://github.com/sironybd/CinemaHub/releases"
+              href="https://github.com/sironybd/CinemaHubTV/releases"
             >
               All Releases
             </a>
             <a
               class="btn btn-secondary"
-              href="https://github.com/sironybd/CinemaHub"
+              href="https://github.com/sironybd/CinemaHubTV"
             >
               GitHub Repository
             </a>
           </div>
           <p class="note">
             APKs are built automatically on every push via
-            <a href="https://github.com/sironybd/CinemaHub/actions">GitHub Actions</a>.
+            <a href="https://github.com/sironybd/CinemaHubTV/actions">GitHub Actions</a>.
             If the direct release link is still building, grab the latest artifact from the Actions tab.
           </p>
         </div>
@@ -293,7 +301,7 @@ adb install -r CinemaHub-AndroidTV.apk</code>
       </main>
 
       <footer>
-        <span>CinemaHub · sironybd/CinemaHub · Android TV</span>
+        <span>CinemaHub v2.0.0 · sironybd/CinemaHubTV · Android TV</span>
         <span>Authorized media sources only</span>
       </footer>
     </div>
@@ -330,29 +338,29 @@ adb install -r CinemaHub-AndroidTV.apk</code>
             <span class="chip">Series</span>
           </div>
           <div class="cards">
-            <div class="card focus">
+            <div class="card focus" style="background-image:url('./assets/hero_midnight_monsoon.jpg')">
               <span class="card-tag">FEATURED · HI</span>
               <div><div class="card-title">Midnight Monsoon</div><div class="card-meta">2025 · 2h 14m · 2 sources</div></div>
             </div>
-            <div class="card" style="background:linear-gradient(145deg,#3d2b16,#12100d)">
+            <div class="card" style="background-image:url('./assets/poster_bangla_river.jpg')">
               <span class="card-tag">BANGLA</span>
               <div><div class="card-title">River of Brass</div><div class="card-meta">2024 · 1h 58m</div></div>
             </div>
-            <div class="card" style="background:linear-gradient(145deg,#17254a,#0c0e14)">
+            <div class="card" style="background-image:url('./assets/poster_english_scifi.jpg')">
               <span class="card-tag">ENGLISH</span>
               <div><div class="card-title">Orbital Horizon</div><div class="card-meta">2026 · 2h 26m</div></div>
             </div>
-            <div class="card" style="background:linear-gradient(145deg,#172f24,#0d120f)">
+            <div class="card" style="background-image:url('./assets/poster_chinese_wuxia.jpg')">
               <span class="card-tag">CHINESE</span>
               <div><div class="card-title">Blade of Mist</div><div class="card-meta">2025 · 2h 09m</div></div>
             </div>
-            <div class="card" style="background:linear-gradient(145deg,#2a1f36,#100d14)">
+            <div class="card" style="background-image:url('./assets/backdrop_series_desert.jpg')">
               <span class="card-tag">SERIES · HI</span>
               <div><div class="card-title">Desert Meridian</div><div class="card-meta">2 Seasons · Auto Next</div></div>
             </div>
-            <div class="card" style="background:linear-gradient(145deg,#1b2c3b,#0c1014)">
-              <span class="card-tag">LIVE TV</span>
-              <div><div class="card-title">50 BD Channels</div><div class="card-meta">Somoy · Jamuna · NTV</div></div>
+            <div class="card" style="background-image:url('./assets/poster_hindi_thriller.jpg')">
+              <span class="card-tag">SERIES · BN</span>
+              <div><div class="card-title">Dhaka Night Line</div><div class="card-meta">50 BD Live TV inside</div></div>
             </div>
           </div>`,
         live: `
@@ -371,8 +379,8 @@ adb install -r CinemaHub-AndroidTV.apk</code>
             <div>
               <div style="font-size:12px;color:#b4b4be;margin-bottom:8px;">Instant playable results</div>
               <div class="cards">
-                <div class="card focus"><span class="card-tag">MOVIE · HI</span><div><div class="card-title">Midnight Monsoon</div><div class="card-meta">Open Cinema HLS · 38ms</div></div></div>
-                <div class="card"><span class="card-tag">LIVE TV · BN</span><div><div class="card-title">Somoy TV</div><div class="card-meta">News · LIVE</div></div></div>
+                <div class="card focus" style="background-image:url('./assets/hero_midnight_monsoon.jpg')"><span class="card-tag">MOVIE · HI</span><div><div class="card-title">Midnight Monsoon</div><div class="card-meta">Open Cinema HLS · 38ms</div></div></div>
+                <div class="card" style="background:linear-gradient(145deg,#7f1d1d,#141418)"><span class="card-tag">LIVE TV · BN</span><div><div class="card-title">Somoy TV</div><div class="card-meta">News · LIVE</div></div></div>
               </div>
             </div>
           </div>`,
