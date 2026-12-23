@@ -706,6 +706,11 @@ fun CinemaHubApp(
                     selectedCategory = selectedCategory,
                     scanProgress = scanProgress,
                     nowTick = nowTick,
+                    searchQuery = searchQuery,
+                    onSearchQueryChange = { searchQuery = it },
+                    onVoiceSearch = {
+                        onVoiceSearch { spoken -> searchQuery = spoken }
+                    },
                     onSelectCategory = { selectedCategory = it },
                     onWatchChannel = { activeWatch = it to PlaylistScope.STANDARD },
                     onToggleFavorite = { toggleFav(PlaylistScope.STANDARD, it) },
@@ -1009,24 +1014,36 @@ private fun SidebarNavItem(
     onClick: () -> Unit
 ) {
     var focused by remember { mutableStateOf(false) }
-    val bg = when {
-        selected && focused -> activeTint.copy(alpha = 0.28f)
-        selected -> activeTint.copy(alpha = 0.20f)
-        focused -> Color.White.copy(alpha = 0.12f)
-        else -> Color.Transparent
-    }
-    val borderColor = when {
-        focused -> Color.White
-        selected -> activeTint.copy(alpha = 0.72f)
-        else -> Color.Transparent
-    }
+    val scale by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (focused) 1.02f else 1f,
+        animationSpec = androidx.compose.animation.core.tween(durationMillis = 180, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+        label = "nav_scale"
+    )
+    val bg by androidx.compose.animation.animateColorAsState(
+        targetValue = when {
+            selected && focused -> activeTint.copy(alpha = 0.26f)
+            selected -> activeTint.copy(alpha = 0.18f)
+            focused -> Color.White.copy(alpha = 0.10f)
+            else -> Color.Transparent
+        },
+        animationSpec = androidx.compose.animation.core.tween(durationMillis = 180, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+        label = "nav_bg"
+    )
+    val borderColor by androidx.compose.animation.animateColorAsState(
+        targetValue = when {
+            focused -> Color.White.copy(alpha = 0.88f)
+            selected -> activeTint.copy(alpha = 0.65f)
+            else -> Color.Transparent
+        },
+        animationSpec = androidx.compose.animation.core.tween(durationMillis = 180, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+        label = "nav_border"
+    )
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .graphicsLayer {
-                val s = if (focused) 1.03f else 1f
-                scaleX = s
-                scaleY = s
+                scaleX = scale
+                scaleY = scale
             }
             .clip(RoundedCornerShape(12.dp))
             .background(if (selected) activeTint.copy(alpha = 0.16f) else if (focused) Color.White.copy(alpha = 0.14f) else Color.Transparent)

@@ -3,6 +3,7 @@ package com.cinemahub.tv.ui.screens
 import android.view.KeyEvent
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -65,6 +66,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import androidx.tv.material3.Text
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.cinemahub.tv.data.CatalogData
 import com.cinemahub.tv.data.EpgProgram
 import com.cinemahub.tv.data.EpgSnapshot
@@ -73,6 +75,8 @@ import com.cinemahub.tv.ui.theme.CinemaMuted
 import com.cinemahub.tv.ui.theme.CinemaRed
 import com.cinemahub.tv.ui.theme.CinemaText
 import kotlinx.coroutines.delay
+
+private const val STRIP_WINDOW_RADIUS = 16
 
 private fun modeTitle(mode: String): String = when (mode) {
     "menu" -> "Menu"
@@ -186,26 +190,33 @@ fun IptvPlayerScreen(
         if (idx >= 0) idx else sessionIdx.coerceIn(0, (recentStripChannels.size - 1).coerceAtLeast(0))
     }
 
-    val frequentStripChannels = remember(orderedByCategory, watchCounts, currentChannel) {
-        val sorted = watchCounts.entries
+    // Stable base lists (do NOT depend on currentChannel so switching never reshuffles or stalls)
+    val frequentBaseChannels = remember(orderedByCategory, watchCounts, channelById) {
+        watchCounts.entries
             .filter { it.value > 0 && channelById.containsKey(it.key) }
             .sortedByDescending { it.value }
             .mapNotNull { channelById[it.key] }
-        val result = ArrayList<IptvChannel>(sorted.size + 1)
-        result.addAll(sorted)
-        if (result.none { it.id == currentChannel.id }) result.add(0, currentChannel)
-        result.ifEmpty { listOf(currentChannel) }
+    }
+    val frequentStripChannels = remember(frequentBaseChannels, currentChannel.id) {
+        if (frequentBaseChannels.any { it.id == currentChannel.id }) frequentBaseChannels
+        else buildList(frequentBaseChannels.size + 1) {
+            add(currentChannel)
+            addAll(frequentBaseChannels)
+        }
     }
 
-    val favoriteStripChannels = remember(orderedByCategory, favoriteIds, currentChannel) {
-        val favs = orderedByCategory.filter { favoriteIds.contains(it.id) }
-        val result = ArrayList<IptvChannel>(favs.size + 1)
-        result.addAll(favs)
-        if (result.none { it.id == currentChannel.id }) result.add(0, currentChannel)
-        result.ifEmpty { listOf(currentChannel) }
+    val favoriteBaseChannels = remember(orderedByCategory, favoriteIds) {
+        orderedByCategory.filter { favoriteIds.contains(it.id) }
+    }
+    val favoriteStripChannels = remember(favoriteBaseChannels, currentChannel.id) {
+        if (favoriteBaseChannels.any { it.id == currentChannel.id }) favoriteBaseChannels
+        else buildList(favoriteBaseChannels.size + 1) {
+            add(currentChannel)
+            addAll(favoriteBaseChannels)
+        }
     }
 
-    val categoryChannels = remember(groupedByCategory, stripCategory, currentChannel) {
+    val categoryChannels = remember(groupedByCategory, stripCategory) {
         groupedByCategory[stripCategory] ?: listOf(currentChannel)
     }
 
@@ -222,6 +233,22 @@ fun IptvPlayerScreen(
         if (activeMode == "recent") activeRecentIdx
         else activeStripChannels.indexOfFirst { it.id == currentChannel.id }.coerceAtLeast(0)
     }
+
+    // Centered sliding window (max 33 rendered cards) so Favorites & All Channels open instantaneously
+    val windowSize = STRIP_WINDOW_RADIUS * 2 + 1
+    val windowStart = remember(activeStripChannels.size, activeStripIdx, activeMode) {
+        val total = activeStripChannels.size
+        if (total <= windowSize) 0
+        else (activeStripIdx - STRIP_WINDOW_RADIUS).coerceIn(0, total - windowSize)
+    }
+    val windowEnd = remember(activeStripChannels.size, windowStart) {
+        (windowStart + windowSize).coerceAtMost(activeStripChannels.size)
+    }
+    val windowedStripChannels = remember(activeStripChannels, windowStart, windowEnd) {
+        if (activeStripChannels.isEmpty()) emptyList()
+        else activeStripChannels.subList(windowStart, windowEnd)
+    }
+    val localActiveIdx = (activeStripIdx - windowStart).coerceAtLeast(0)
 
     val activeAllIdx = remember(orderedByCategory, currentChannel.id) {
         orderedByCategory.indexOfFirst { it.id == currentChannel.id }.coerceAtLeast(0)
@@ -384,11 +411,25 @@ fun IptvPlayerScreen(
         }
     }
 
-    // Auto-scroll strip smoothly to keep the active/running channel visible
-    LaunchedEffect(downStep, activeStripIdx, activeMode, stripCategory) {
-        if (downStep >= 2 && activeStripChannels.isNotEmpty()) {
-            val scrollTarget = (activeStripIdx - 1).coerceAtLeast(0)
-            runCatching { stripRowState.animateScrollToItem(scrollTarget) }
+    // Snap instantly when opening a strip or switching modes; gently glide only on single-step moves
+    var prevScrollMode by remember { mutableStateOf("") }
+    var prevScrollGlobalIdx by remember { mutableIntStateOf(-1) }
+    LaunchedEffect(downStep, activeMode, stripCategory, activeStripIdx, localActiveIdx) {
+        if (downStep >= 2 && windowedStripChannels.isNotEmpty()) {
+            val scrollTarget = (localActiveIdx - 2).coerceIn(0, windowedStripChannels.lastIndex)
+            val modeChanged = prevScrollMode != activeMode
+            val jumpDistance = if (prevScrollGlobalIdx < 0) 999 else kotlin.math.abs(activeStripIdx - prevScrollGlobalIdx)
+            runCatching {
+                if (modeChanged || jumpDistance > 2) {
+                    stripRowState.scrollToItem(scrollTarget)
+                } else {
+                    stripRowState.animateScrollToItem(scrollTarget)
+                }
+            }
+            prevScrollMode = activeMode
+            prevScrollGlobalIdx = activeStripIdx
+        } else if (downStep < 2) {
+            prevScrollMode = ""
         }
     }
 
@@ -626,8 +667,8 @@ fun IptvPlayerScreen(
         // Stepped Bottom Overlay
         AnimatedVisibility(
             visible = downStep > 0,
-            enter = slideInVertically(tween(180)) { it / 2 } + fadeIn(tween(160)),
-            exit = slideOutVertically(tween(170)) { it / 2 } + fadeOut(tween(140)),
+            enter = slideInVertically(tween(200, easing = FastOutSlowInEasing)) { it / 2 } + fadeIn(tween(180, easing = FastOutSlowInEasing)),
+            exit = slideOutVertically(tween(180, easing = FastOutSlowInEasing)) { it / 2 } + fadeOut(tween(150, easing = FastOutSlowInEasing)),
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .fillMaxWidth()
@@ -741,10 +782,11 @@ fun IptvPlayerScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        itemsIndexed(activeStripChannels, key = { idx, ch -> "${activeMode}_${idx}_${ch.id}" }) { idx, ch ->
+                        itemsIndexed(windowedStripChannels, key = { _, ch -> "${activeMode}_${ch.id}" }) { localIdx, ch ->
+                            val globalIdx = windowStart + localIdx
                             val isRunning = ch.id == currentChannel.id
                             val badge = when (activeMode) {
-                                "recent" -> if (isRunning) "PLAYING" else if (idx < activeStripIdx) "LEFT" else "NEXT"
+                                "recent" -> if (isRunning) "PLAYING" else if (globalIdx < activeStripIdx) "LEFT" else "NEXT"
                                 "frequent" -> {
                                     val cnt = watchCounts[ch.id] ?: 0
                                     if (isRunning) "PLAYING" else if (cnt > 0) "${cnt}x" else null
@@ -752,22 +794,23 @@ fun IptvPlayerScreen(
                                 "favorite" -> if (isRunning) "PLAYING" else if (favoriteIds.contains(ch.id)) "★ FAV" else null
                                 "category" -> when {
                                     isRunning -> "PLAYING"
-                                    idx == 0 -> "FIRST"
-                                    idx == activeStripChannels.lastIndex -> "LAST"
+                                    globalIdx == 0 -> "FIRST"
+                                    globalIdx == activeStripChannels.lastIndex -> "LAST"
                                     else -> null
                                 }
                                 "all" -> if (isRunning) "PLAYING" else ch.category
                                 else -> null
                             }
+                            val chEpg = remember(ch.id, epgMap) { CatalogData.findEpgSnapshot(ch, epgMap) }
                             StripChannelCard(
                                 channel = ch,
                                 isRunning = isRunning,
                                 badge = badge,
-                                epg = CatalogData.findEpgSnapshot(ch, epgMap),
+                                epg = chEpg,
                                 accent = accent,
                                 onClick = {
                                     if (activeMode == "recent") {
-                                        sessionIdx = idx
+                                        sessionIdx = globalIdx
                                         playChannel(ch, keepStep = downStep, showToastIfHidden = false, updateTapeFromJump = false)
                                     } else {
                                         playChannel(ch, keepStep = downStep, showToastIfHidden = false, updateTapeFromJump = true)
@@ -873,12 +916,22 @@ private fun StripChannelCard(
     accent: Color,
     onClick: () -> Unit
 ) {
+    val context = LocalContext.current
     val scale by animateFloatAsState(
-        targetValue = if (isRunning) 1.07f else 0.96f,
-        animationSpec = tween(durationMillis = 150),
+        targetValue = if (isRunning) 1.04f else 0.97f,
+        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
         label = "strip_scale"
     )
     val seedColor = remember(channel.name) { Color(CatalogData.colorFor(channel.name)) }
+    val logoRequest = remember(channel.logoUrl) {
+        channel.logoUrl?.takeIf { it.isNotBlank() }?.let { url ->
+            ImageRequest.Builder(context)
+                .data(url)
+                .size(160, 90)
+                .crossfade(false)
+                .build()
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -886,7 +939,7 @@ private fun StripChannelCard(
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
-                alpha = if (isRunning) 1f else 0.84f
+                alpha = if (isRunning) 1f else 0.86f
             }
             .clickable(onClick = onClick)
     ) {
@@ -902,9 +955,9 @@ private fun StripChannelCard(
                     shape = RoundedCornerShape(9.dp)
                 )
         ) {
-            if (!channel.logoUrl.isNullOrBlank()) {
+            if (logoRequest != null) {
                 AsyncImage(
-                    model = channel.logoUrl,
+                    model = logoRequest,
                     contentDescription = channel.name,
                     contentScale = ContentScale.Fit,
                     modifier = Modifier

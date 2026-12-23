@@ -141,14 +141,35 @@ fun PlaylistsIptvScreen(
     var editUrl by remember { mutableStateOf("") }
     var editEpg by remember { mutableStateOf("") }
 
-    var statusFilter by remember { mutableStateOf("offline") } // "offline", "working", "hidden"
+    var statusFilter by remember { mutableStateOf("offline") } // "all", "offline", "working", "hidden"
+    var searchQuery by remember { mutableStateOf("") }
 
     val offlineChannels = remember(channels) { channels.filter { it.status != ChannelStatus.WORKING } }
     val workingChannels = remember(channels) { channels.filter { it.status == ChannelStatus.WORKING } }
-    val shownChannels = when (statusFilter) {
-        "working" -> workingChannels
-        "hidden" -> hiddenChannels
-        else -> offlineChannels
+    val hiddenIdSet = remember(hiddenChannels) { hiddenChannels.map { it.id }.toSet() }
+    val allCombinedChannels = remember(channels, hiddenChannels) {
+        val seen = LinkedHashMap<String, IptvChannel>(channels.size + hiddenChannels.size)
+        for (c in channels) seen[c.id] = c
+        for (c in hiddenChannels) seen.putIfAbsent(c.id, c)
+        seen.values.toList()
+    }
+    val trimmedQuery = searchQuery.trim().lowercase()
+    val shownChannels = remember(statusFilter, trimmedQuery, offlineChannels, workingChannels, hiddenChannels, allCombinedChannels) {
+        if (trimmedQuery.isNotEmpty()) {
+            allCombinedChannels.filter {
+                it.name.lowercase().contains(trimmedQuery) ||
+                    it.category.lowercase().contains(trimmedQuery) ||
+                    it.playlistName.lowercase().contains(trimmedQuery) ||
+                    (it.statusReason?.lowercase()?.contains(trimmedQuery) == true)
+            }
+        } else {
+            when (statusFilter) {
+                "all" -> allCombinedChannels
+                "working" -> workingChannels
+                "hidden" -> hiddenChannels
+                else -> offlineChannels
+            }
+        }
     }
 
     LazyColumn(
@@ -337,61 +358,150 @@ fun PlaylistsIptvScreen(
             }
         }
 
-        // Inspector tabs for Non-working vs Working channels
+        // Search bar inside Playlists — finds online, offline, LAN, and hidden channels
         item {
-            Row(
+            Column(
                 modifier = Modifier.padding(top = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                TvFilterChip(
-                    label = "Non-working (${offlineChannels.size})",
-                    selected = statusFilter == "offline",
-                    onClick = { statusFilter = "offline" },
-                    accent = if (isInc) IncognitoAccent else CinemaText
-                )
-                TvFilterChip(
-                    label = "Working (${workingChannels.size})",
-                    selected = statusFilter == "working",
-                    onClick = { statusFilter = "working" },
-                    accent = if (isInc) IncognitoAccent else CinemaText
-                )
-                TvFilterChip(
-                    label = "Hidden (${hiddenChannels.size})",
-                    selected = statusFilter == "hidden",
-                    onClick = { statusFilter = "hidden" },
-                    accent = if (isInc) IncognitoAccent else CinemaText
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TvTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = "Search all channels (online, offline, hidden)...",
+                        imeAction = ImeAction.Search,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (searchQuery.isNotEmpty()) {
+                        TvActionButton(label = "Clear", onClick = { searchQuery = "" })
+                    }
+                }
+                if (trimmedQuery.isNotEmpty()) {
+                    Text(
+                        text = "Searching all channels (online, offline & hidden) · ${shownChannels.size} found",
+                        color = CinemaMuted,
+                        fontSize = 11.sp
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TvFilterChip(
+                        label = "All (${allCombinedChannels.size})",
+                        selected = trimmedQuery.isEmpty() && statusFilter == "all",
+                        onClick = {
+                            searchQuery = ""
+                            statusFilter = "all"
+                        },
+                        accent = if (isInc) IncognitoAccent else CinemaText
+                    )
+                    TvFilterChip(
+                        label = "Non-working (${offlineChannels.size})",
+                        selected = trimmedQuery.isEmpty() && statusFilter == "offline",
+                        onClick = {
+                            searchQuery = ""
+                            statusFilter = "offline"
+                        },
+                        accent = if (isInc) IncognitoAccent else CinemaText
+                    )
+                    TvFilterChip(
+                        label = "Working (${workingChannels.size})",
+                        selected = trimmedQuery.isEmpty() && statusFilter == "working",
+                        onClick = {
+                            searchQuery = ""
+                            statusFilter = "working"
+                        },
+                        accent = if (isInc) IncognitoAccent else CinemaText
+                    )
+                    TvFilterChip(
+                        label = "Hidden (${hiddenChannels.size})",
+                        selected = trimmedQuery.isEmpty() && statusFilter == "hidden",
+                        onClick = {
+                            searchQuery = ""
+                            statusFilter = "hidden"
+                        },
+                        accent = if (isInc) IncognitoAccent else CinemaText
+                    )
+                }
             }
         }
 
-        items(shownChannels.take(100), key = { "${statusFilter}_${it.id}" }) { ch ->
-            val isFav = favoriteIds.contains(ch.id)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(if (isInc) IncognitoSurface else CinemaSurface)
-                    .padding(horizontal = 12.dp, vertical = 9.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                    Text(text = ch.name, color = CinemaText, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(
-                        text = "${ch.playlistName} · ${ch.category}" + (if (ch.statusReason != null) " · ${ch.statusReason}" else ""),
-                        color = CinemaMuted,
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+        if (shownChannels.isEmpty()) {
+            item {
+                Text(
+                    text = if (trimmedQuery.isNotEmpty()) "No channels matched \"$searchQuery\"." else "No channels in this list yet.",
+                    color = CinemaMuted,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(vertical = 12.dp)
+                )
+            }
+        } else {
+            items(shownChannels.take(120), key = { "${if (trimmedQuery.isNotEmpty()) "q" else statusFilter}_${it.id}" }) { ch ->
+                val isFav = favoriteIds.contains(ch.id)
+                val isHidden = hiddenIdSet.contains(ch.id)
+                val statusLabel = when {
+                    isHidden -> "HIDDEN"
+                    ch.status == ChannelStatus.WORKING -> "LIVE"
+                    else -> "OFFLINE"
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (statusFilter == "hidden") {
-                        TvActionButton(label = "Restore", primary = true, accent = accent, onClick = { onUnhideChannel(ch.id) })
-                    } else {
-                        TvActionButton(label = if (isFav) "★" else "☆", onClick = { onToggleFavorite(ch.id) })
-                        TvActionButton(label = "Retest", onClick = { onRetestChannel(ch) })
-                        TvActionButton(label = "Play", primary = ch.status == ChannelStatus.WORKING, accent = accent, onClick = { onWatchChannel(ch) })
+                val statusColor = when {
+                    isHidden -> Color(0xFFF59E0B)
+                    ch.status == ChannelStatus.WORKING -> Color(0xFF10B981)
+                    else -> Color(0xFF6B7280)
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (isInc) IncognitoSurface else CinemaSurface)
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = ch.name,
+                                color = CinemaText,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            Text(
+                                text = statusLabel,
+                                color = Color.White,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(statusColor.copy(alpha = 0.85f))
+                                    .padding(horizontal = 5.dp, vertical = 1.dp)
+                            )
+                        }
+                        Text(
+                            text = "${ch.playlistName} · ${ch.category}" + (if (ch.statusReason != null) " · ${ch.statusReason}" else ""),
+                            color = CinemaMuted,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (isHidden) {
+                            TvActionButton(label = "Restore", primary = true, accent = accent, onClick = { onUnhideChannel(ch.id) })
+                            TvActionButton(label = "Play", onClick = { onWatchChannel(ch) })
+                        } else {
+                            TvActionButton(label = if (isFav) "★" else "☆", onClick = { onToggleFavorite(ch.id) })
+                            TvActionButton(label = "Retest", onClick = { onRetestChannel(ch) })
+                            TvActionButton(label = "Play", primary = ch.status == ChannelStatus.WORKING, accent = accent, onClick = { onWatchChannel(ch) })
+                        }
                     }
                 }
             }
@@ -459,10 +569,13 @@ fun SearchIptvScreen(
         }
 
         items(results.take(60), key = { it.id }) { ch ->
+            val epg = remember(ch.id, epgMap, nowTick) {
+                com.cinemahub.tv.data.CatalogData.findEpgSnapshot(ch, epgMap, nowTick)
+            }
             YouTubeChannelCard(
                 channel = ch,
                 isFavorite = favoriteIds.contains(ch.id),
-                epg = com.cinemahub.tv.data.CatalogData.findEpgSnapshot(ch, epgMap, nowTick),
+                epg = epg,
                 small = isSmall,
                 onWatch = { onWatchChannel(ch) },
                 onToggleFavorite = { onToggleFavorite(ch.id) },
@@ -637,10 +750,13 @@ fun IncognitoWorkspaceScreen(
                         }
                     } else {
                         items(workingChannels.take(48), key = { it.id }) { ch ->
+                            val epg = remember(ch.id, epgMap, nowTick) {
+                                com.cinemahub.tv.data.CatalogData.findEpgSnapshot(ch, epgMap, nowTick)
+                            }
                             YouTubeChannelCard(
                                 channel = ch,
                                 isFavorite = favoriteIds.contains(ch.id),
-                                epg = com.cinemahub.tv.data.CatalogData.findEpgSnapshot(ch, epgMap, nowTick),
+                                epg = epg,
                                 small = incIsSmall,
                                 incognito = true,
                                 onWatch = { onWatchChannel(ch) },
@@ -668,10 +784,13 @@ fun IncognitoWorkspaceScreen(
                         }
                     } else {
                         items(favoriteChannels, key = { it.id }) { ch ->
+                            val epg = remember(ch.id, epgMap, nowTick) {
+                                com.cinemahub.tv.data.CatalogData.findEpgSnapshot(ch, epgMap, nowTick)
+                            }
                             YouTubeChannelCard(
                                 channel = ch,
                                 isFavorite = true,
-                                epg = com.cinemahub.tv.data.CatalogData.findEpgSnapshot(ch, epgMap, nowTick),
+                                epg = epg,
                                 small = incIsSmall,
                                 incognito = true,
                                 onWatch = { onWatchChannel(ch) },

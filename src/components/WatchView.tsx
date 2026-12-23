@@ -174,25 +174,30 @@ export function WatchView({
     return idx >= 0 ? idx : 0;
   }, [recentStripChannels, channel.id]);
 
+  const frequentBaseChannels = useMemo(
+    () =>
+      Object.entries(watchCounts)
+        .filter(([id, count]) => count > 0 && channelById.has(id))
+        .sort((a, b) => b[1] - a[1])
+        .map(([id]) => channelById.get(id)!)
+        .filter(Boolean),
+    [watchCounts, channelById]
+  );
+
   const frequentStripChannels = useMemo(() => {
-    const sorted = Object.entries(watchCounts)
-      .filter(([id, count]) => count > 0 && channelById.has(id))
-      .sort((a, b) => b[1] - a[1])
-      .map(([id]) => channelById.get(id)!)
-      .filter(Boolean);
-    if (!sorted.some((c) => c.id === channel.id)) {
-      return [channel, ...sorted];
-    }
-    return sorted.length ? sorted : [channel];
-  }, [watchCounts, channelById, channel]);
+    if (frequentBaseChannels.some((c) => c.id === channel.id)) return frequentBaseChannels;
+    return [channel, ...frequentBaseChannels];
+  }, [frequentBaseChannels, channel]);
+
+  const favoriteBaseChannels = useMemo(
+    () => orderedByCategory.filter((c) => favorites.has(c.id)),
+    [orderedByCategory, favorites]
+  );
 
   const favoriteStripChannels = useMemo(() => {
-    const favs = orderedByCategory.filter((c) => favorites.has(c.id));
-    if (!favs.some((c) => c.id === channel.id)) {
-      return [channel, ...favs];
-    }
-    return favs.length ? favs : [channel];
-  }, [orderedByCategory, favorites, channel]);
+    if (favoriteBaseChannels.some((c) => c.id === channel.id)) return favoriteBaseChannels;
+    return [channel, ...favoriteBaseChannels];
+  }, [favoriteBaseChannels, channel]);
 
   const categoryChannels = useMemo(
     () => groupedByCategory.get(stripCategory) ?? [channel],
@@ -221,6 +226,19 @@ export function WatchView({
     const idx = activeStripChannels.findIndex((c) => c.id === channel.id);
     return idx >= 0 ? idx : 0;
   }, [activeMode, activeRecentIdx, activeStripChannels, channel.id]);
+
+  // Centered sliding window (max 33 rendered items) so Favorites & All Channels open instantly
+  const STRIP_WINDOW_RADIUS = 16;
+  const STRIP_WINDOW_SIZE = STRIP_WINDOW_RADIUS * 2 + 1;
+  const windowStart = useMemo(() => {
+    const total = activeStripChannels.length;
+    if (total <= STRIP_WINDOW_SIZE) return 0;
+    return Math.max(0, Math.min(activeStripIdx - STRIP_WINDOW_RADIUS, total - STRIP_WINDOW_SIZE));
+  }, [activeStripChannels.length, activeStripIdx, STRIP_WINDOW_SIZE]);
+  const windowedStripChannels = useMemo(
+    () => activeStripChannels.slice(windowStart, windowStart + STRIP_WINDOW_SIZE),
+    [activeStripChannels, windowStart, STRIP_WINDOW_SIZE]
+  );
 
   const activeAllIdx = useMemo(() => {
     const idx = orderedByCategory.findIndex((c) => c.id === channel.id);
@@ -277,13 +295,20 @@ export function WatchView({
     }
   }, [channel.id, channel.category]);
 
+  const prevScrollMetaRef = useRef<{ mode: string; idx: number }>({ mode: '', idx: -1 });
   useEffect(() => {
     if (downStep >= 2) {
+      const prev = prevScrollMetaRef.current;
+      const modeChanged = prev.mode !== activeMode;
+      const jumpDist = prev.idx < 0 ? 999 : Math.abs(activeStripIdx - prev.idx);
       activeCardRef.current?.scrollIntoView({
-        behavior: 'smooth',
+        behavior: modeChanged || jumpDist > 2 ? 'auto' : 'smooth',
         inline: 'center',
         block: 'nearest',
       });
+      prevScrollMetaRef.current = { mode: activeMode, idx: activeStripIdx };
+    } else {
+      prevScrollMetaRef.current = { mode: '', idx: -1 };
     }
   }, [downStep, activeStripIdx, activeMode, stripCategory]);
 
@@ -679,7 +704,7 @@ export function WatchView({
 
             {/* 4-Step Bottom Overlay: 1=Menu | 2=Recent | 3=Category | 4=All Channels */}
             <div
-              className={`absolute inset-x-0 bottom-0 z-10 flex max-h-[50%] flex-col justify-end bg-gradient-to-t from-black/95 via-black/82 to-transparent px-4 pb-3 pt-10 transition-all duration-200 ${
+              className={`absolute inset-x-0 bottom-0 z-10 flex max-h-[50%] flex-col justify-end bg-gradient-to-t from-black/95 via-black/82 to-transparent px-4 pb-3 pt-10 transition-all duration-200 ease-out ${
                 downStep > 0
                   ? 'translate-y-0 opacity-100'
                   : 'pointer-events-none translate-y-2 opacity-0'
@@ -820,7 +845,8 @@ export function WatchView({
                     </span>
                   </div>
                   <div className="flex gap-2.5 overflow-x-auto pb-1">
-                    {activeStripChannels.map((item, idx) => {
+                    {windowedStripChannels.map((item, localIdx) => {
+                      const idx = windowStart + localIdx;
                       const isRunning = item.id === channel.id;
                       const badge =
                         activeMode === 'recent'
@@ -854,12 +880,12 @@ export function WatchView({
                           : item.category;
                       return (
                         <button
-                          key={`${activeMode}-${idx}-${item.id}`}
+                          key={`${activeMode}-${item.id}`}
                           ref={isRunning ? activeCardRef : undefined}
                           type="button"
                           onClick={() => switchChannelKeepStep(item, downStep, activeMode === 'recent')}
-                          className={`flex w-36 shrink-0 flex-col gap-1 text-left transition-transform ${
-                            isRunning ? 'scale-[1.04]' : 'opacity-80 hover:opacity-100'
+                          className={`flex w-36 shrink-0 flex-col gap-1 text-left transition-all duration-200 ease-out ${
+                            isRunning ? 'scale-[1.03]' : 'opacity-85 hover:opacity-100'
                           }`}
                         >
                           <div
@@ -871,7 +897,14 @@ export function WatchView({
                             }}
                           >
                             {item.logoUrl ? (
-                              <img src={item.logoUrl} alt="" className="max-h-[64%] max-w-[70%] object-contain" />
+                              <img
+                                src={item.logoUrl}
+                                alt=""
+                                loading="lazy"
+                                decoding="async"
+                                referrerPolicy="no-referrer"
+                                className="max-h-[64%] max-w-[70%] object-contain"
+                              />
                             ) : (
                               <span className="font-display text-xs font-bold text-white/90">
                                 {getChannelInitials(item.name)}
@@ -1065,6 +1098,7 @@ export function WatchView({
                                 src={item.logoUrl}
                                 alt=""
                                 loading="lazy"
+                                decoding="async"
                                 referrerPolicy="no-referrer"
                                 className="max-h-[60%] max-w-[70%] object-contain"
                               />

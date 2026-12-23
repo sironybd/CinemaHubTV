@@ -9,6 +9,7 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  Search,
   Star,
   Trash2,
   X,
@@ -36,7 +37,7 @@ interface PlaylistsViewProps {
   profileLabel?: string;
 }
 
-type ChannelTab = 'working' | 'offline' | 'restricted' | 'hidden';
+type ChannelTab = 'all' | 'working' | 'offline' | 'restricted' | 'hidden';
 
 export function PlaylistsView({
   scope,
@@ -75,6 +76,7 @@ export function PlaylistsView({
 
   const [channelTab, setChannelTab] = useState<ChannelTab>('offline');
   const [selectedPlaylistFilter, setSelectedPlaylistFilter] = useState<string>('all');
+  const [channelSearch, setChannelSearch] = useState('');
   const [retestingId, setRetestingId] = useState<string | null>(null);
 
   const accentBtn = incognito
@@ -149,6 +151,17 @@ export function PlaylistsView({
     setEditingId(null);
   };
 
+  const hiddenIdSet = useMemo(() => new Set(hiddenChannels.map((c) => c.id)), [hiddenChannels]);
+
+  const allCombinedChannels = useMemo(() => {
+    const map = new Map<string, IptvChannel>();
+    for (const c of channels) map.set(c.id, c);
+    for (const c of hiddenChannels) {
+      if (!map.has(c.id)) map.set(c.id, c);
+    }
+    return Array.from(map.values());
+  }, [channels, hiddenChannels]);
+
   const tabCounts = useMemo(() => {
     const scoped =
       selectedPlaylistFilter === 'all'
@@ -158,15 +171,40 @@ export function PlaylistsView({
       selectedPlaylistFilter === 'all'
         ? hiddenChannels
         : hiddenChannels.filter((c) => c.playlistId === selectedPlaylistFilter);
+    const combinedScoped =
+      selectedPlaylistFilter === 'all'
+        ? allCombinedChannels
+        : allCombinedChannels.filter((c) => c.playlistId === selectedPlaylistFilter);
     return {
+      all: combinedScoped.length,
       working: scoped.filter((c) => c.status === 'working').length,
       offline: scoped.filter((c) => c.status === 'offline' || c.status === 'untested').length,
       restricted: scoped.filter((c) => c.status === 'restricted').length,
       hidden: hiddenScoped.length,
     };
-  }, [channels, hiddenChannels, selectedPlaylistFilter]);
+  }, [channels, hiddenChannels, allCombinedChannels, selectedPlaylistFilter]);
+
+  const trimmedChannelSearch = channelSearch.trim().toLowerCase();
 
   const filteredChannels = useMemo(() => {
+    if (trimmedChannelSearch) {
+      const scopedAll =
+        selectedPlaylistFilter === 'all'
+          ? allCombinedChannels
+          : allCombinedChannels.filter((c) => c.playlistId === selectedPlaylistFilter);
+      return scopedAll.filter(
+        (c) =>
+          c.name.toLowerCase().includes(trimmedChannelSearch) ||
+          c.category.toLowerCase().includes(trimmedChannelSearch) ||
+          c.playlistName.toLowerCase().includes(trimmedChannelSearch) ||
+          (c.statusReason?.toLowerCase().includes(trimmedChannelSearch) ?? false)
+      );
+    }
+    if (channelTab === 'all') {
+      return selectedPlaylistFilter === 'all'
+        ? allCombinedChannels
+        : allCombinedChannels.filter((c) => c.playlistId === selectedPlaylistFilter);
+    }
     if (channelTab === 'hidden') {
       return selectedPlaylistFilter === 'all'
         ? hiddenChannels
@@ -181,7 +219,7 @@ export function PlaylistsView({
       if (channelTab === 'restricted') return c.status === 'restricted';
       return c.status === 'offline' || c.status === 'untested';
     });
-  }, [channelTab, channels, hiddenChannels, selectedPlaylistFilter]);
+  }, [channelTab, channels, hiddenChannels, allCombinedChannels, selectedPlaylistFilter, trimmedChannelSearch]);
 
   const handleRetest = async (ch: IptvChannel) => {
     setRetestingId(ch.id);
@@ -505,40 +543,35 @@ export function PlaylistsView({
         </div>
       )}
 
-      {/* Channel status inspector: keeps non-working channels accessible outside the Home front page */}
+      {/* Channel status inspector & all-channel search (online, offline, LAN, hidden) */}
       <section className="space-y-3 pt-2">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-2">
-          <div className="flex items-center gap-5 overflow-x-auto">
-            {(
-              [
-                { key: 'offline', label: `Non-working (${tabCounts.offline})` },
-                { key: 'restricted', label: `LAN / BDIX (${tabCounts.restricted})` },
-                { key: 'working', label: `Working (${tabCounts.working})` },
-                { key: 'hidden', label: `Hidden (${tabCounts.hidden})` },
-              ] as Array<{ key: ChannelTab; label: string }>
-            ).map((tab) => (
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="relative min-w-[220px] flex-1">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#8e8e9a]" />
+            <input
+              type="text"
+              value={channelSearch}
+              onChange={(e) => setChannelSearch(e.target.value)}
+              placeholder="Search all channels (online, offline, LAN, hidden)..."
+              aria-label="Search all channels in playlists"
+              className="w-full rounded-lg bg-[#141418] py-2 pl-9 pr-9 text-sm text-white placeholder-[#7d7d8a] outline-none ring-1 ring-white/10 transition-shadow duration-200 focus:ring-white/30"
+            />
+            {channelSearch && (
               <button
-                key={tab.key}
                 type="button"
-                onClick={() => setChannelTab(tab.key)}
-                className={`whitespace-nowrap border-b-2 pb-2 text-sm font-medium tabular-nums transition-colors ${
-                  channelTab === tab.key
-                    ? incognito
-                      ? 'border-indigo-400 text-white'
-                      : 'border-[#e50914] text-white'
-                    : 'border-transparent text-[#9b9ba8] hover:text-white'
-                }`}
+                onClick={() => setChannelSearch('')}
+                aria-label="Clear playlist search"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-[#9b9ba8] hover:bg-white/10 hover:text-white"
               >
-                {tab.label}
+                <X className="h-3.5 w-3.5" />
               </button>
-            ))}
+            )}
           </div>
-
           <select
             value={selectedPlaylistFilter}
             onChange={(e) => setSelectedPlaylistFilter(e.target.value)}
             aria-label="Filter by playlist"
-            className="rounded-lg bg-[#141418] px-3 py-1.5 text-xs text-white outline-none ring-1 ring-white/10"
+            className="rounded-lg bg-[#141418] px-3 py-2 text-xs text-white outline-none ring-1 ring-white/10"
           >
             <option value="all">All playlists</option>
             {playlists.map((pl) => (
@@ -549,21 +582,84 @@ export function PlaylistsView({
           </select>
         </div>
 
+        {trimmedChannelSearch && (
+          <p className="text-xs text-[#9b9ba8] tabular-nums">
+            Searching all channels (online, offline, LAN &amp; hidden) · {filteredChannels.length} found
+          </p>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-2">
+          <div className="flex items-center gap-5 overflow-x-auto">
+            {(
+              [
+                { key: 'all', label: `All (${tabCounts.all})` },
+                { key: 'offline', label: `Non-working (${tabCounts.offline})` },
+                { key: 'restricted', label: `LAN / BDIX (${tabCounts.restricted})` },
+                { key: 'working', label: `Working (${tabCounts.working})` },
+                { key: 'hidden', label: `Hidden (${tabCounts.hidden})` },
+              ] as Array<{ key: ChannelTab; label: string }>
+            ).map((tab) => {
+              const isSelected = !trimmedChannelSearch && channelTab === tab.key;
+              return (
+                <button
+                  key={tab.key}
+                  type="button"
+                  onClick={() => {
+                    setChannelSearch('');
+                    setChannelTab(tab.key);
+                  }}
+                  className={`whitespace-nowrap border-b-2 pb-2 text-sm font-medium tabular-nums transition-colors duration-200 ${
+                    isSelected
+                      ? incognito
+                        ? 'border-indigo-400 text-white'
+                        : 'border-[#e50914] text-white'
+                      : 'border-transparent text-[#9b9ba8] hover:text-white'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         {filteredChannels.length === 0 ? (
           <p className="py-8 text-center text-sm text-[#9b9ba8]">
-            No channels in this list yet.
+            {trimmedChannelSearch
+              ? `No channels matched "${channelSearch}".`
+              : 'No channels in this list yet.'}
           </p>
         ) : (
           <div className="divide-y divide-white/5 overflow-hidden rounded-xl bg-[#141418] ring-1 ring-white/5">
             {filteredChannels.slice(0, 150).map((ch) => {
               const isFav = favorites.has(ch.id);
+              const isHidden = hiddenIdSet.has(ch.id);
+              const statusLabel = isHidden
+                ? 'HIDDEN'
+                : ch.status === 'working'
+                ? 'LIVE'
+                : ch.status === 'restricted'
+                ? 'LAN'
+                : 'OFFLINE';
+              const statusClass = isHidden
+                ? 'bg-amber-600/90 text-white'
+                : ch.status === 'working'
+                ? 'bg-emerald-600/90 text-white'
+                : ch.status === 'restricted'
+                ? 'bg-sky-600/85 text-white'
+                : 'bg-white/12 text-[#d4d4dc]';
               return (
                 <div
                   key={ch.id}
-                  className="flex items-center justify-between gap-3 px-4 py-2.5 hover:bg-white/[0.03]"
+                  className="flex items-center justify-between gap-3 px-4 py-2.5 transition-colors duration-150 hover:bg-white/[0.04]"
                 >
                   <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-medium text-white">{ch.name}</p>
+                    <div className="flex items-center gap-2">
+                      <p className="truncate text-sm font-medium text-white">{ch.name}</p>
+                      <span className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold tracking-wide ${statusClass}`}>
+                        {statusLabel}
+                      </span>
+                    </div>
                     <p className="truncate text-xs text-[#9b9ba8]">
                       {ch.playlistName} · {ch.category}
                       {ch.statusReason && ` · ${ch.statusReason}`}
@@ -571,14 +667,24 @@ export function PlaylistsView({
                     </p>
                   </div>
                   <div className="flex shrink-0 items-center gap-1">
-                    {channelTab === 'hidden' && onUnhideChannel ? (
-                      <button
-                        type="button"
-                        onClick={() => onUnhideChannel(ch.id)}
-                        className="rounded-lg bg-white/10 px-2.5 py-1 text-xs font-medium text-white hover:bg-white/16"
-                      >
-                        Restore
-                      </button>
+                    {isHidden && onUnhideChannel ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => onUnhideChannel(ch.id)}
+                          className="rounded-lg bg-white/10 px-2.5 py-1 text-xs font-medium text-white transition-colors duration-150 hover:bg-white/16"
+                        >
+                          Restore
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onWatchChannel(ch)}
+                          title="Try playing"
+                          className="rounded-lg p-1.5 text-[#b4b4be] hover:bg-white/10 hover:text-white"
+                        >
+                          <Play className="h-4 w-4" />
+                        </button>
+                      </>
                     ) : (
                       <>
                         <button
@@ -616,7 +722,7 @@ export function PlaylistsView({
             })}
             {filteredChannels.length > 150 && (
               <p className="px-4 py-2.5 text-center text-xs text-[#9b9ba8]">
-                Showing first 150 of {filteredChannels.length} channels.
+                Showing first 150 of {filteredChannels.length} channels. Refine your search to see more.
               </p>
             )}
           </div>

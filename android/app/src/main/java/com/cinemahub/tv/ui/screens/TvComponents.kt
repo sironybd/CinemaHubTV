@@ -2,8 +2,11 @@ package com.cinemahub.tv.ui.screens
 
 import android.view.KeyEvent
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.ui.platform.LocalContext
+import coil.request.ImageRequest
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -74,38 +77,38 @@ fun TvActionButton(
 ) {
     var focused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
-        targetValue = if (focused) 1.06f else 1f,
-        animationSpec = tween(durationMillis = 130),
+        targetValue = if (focused) 1.035f else 1f,
+        animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing),
         label = "btn_scale"
     )
     val bg by animateColorAsState(
         targetValue = when {
             primary && focused -> accent
             primary -> accent.copy(alpha = 0.88f)
-            focused -> Color(0xFF3A3A47)
+            focused -> Color(0xFF353542)
             else -> CinemaSurfaceVariant
         },
-        animationSpec = tween(durationMillis = 130),
+        animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing),
         label = "btn_bg"
     )
     val glowBorder by animateColorAsState(
         targetValue = when {
-            focused && primary -> Color.White
-            focused -> Color.White.copy(alpha = 0.96f)
-            primary -> Color.White.copy(alpha = 0.55f)
+            focused && primary -> Color.White.copy(alpha = 0.94f)
+            focused -> Color.White.copy(alpha = 0.86f)
+            primary -> Color.White.copy(alpha = 0.42f)
             else -> Color.White.copy(alpha = 0.08f)
         },
-        animationSpec = tween(durationMillis = 130),
+        animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing),
         label = "btn_border"
     )
     val outerHalo by animateColorAsState(
         targetValue = when {
-            focused && primary -> accent.copy(alpha = 0.55f)
-            focused -> Color.White.copy(alpha = 0.30f)
-            primary -> accent.copy(alpha = 0.28f)
+            focused && primary -> accent.copy(alpha = 0.42f)
+            focused -> Color.White.copy(alpha = 0.20f)
+            primary -> accent.copy(alpha = 0.20f)
             else -> Color.Transparent
         },
-        animationSpec = tween(durationMillis = 130),
+        animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing),
         label = "btn_halo"
     )
 
@@ -122,7 +125,7 @@ fun TvActionButton(
             .clip(RoundedCornerShape(9.dp))
             .background(bg)
             .border(
-                width = if (focused) 2.dp else if (primary) 1.5.dp else 1.dp,
+                width = if (focused) 1.8.dp else if (primary) 1.2.dp else 1.dp,
                 color = glowBorder,
                 shape = RoundedCornerShape(9.dp)
             )
@@ -166,31 +169,31 @@ fun TvFilterChip(
 ) {
     var focused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
-        targetValue = if (focused) 1.06f else 1f,
-        animationSpec = tween(durationMillis = 130),
+        targetValue = if (focused) 1.035f else 1f,
+        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
         label = "chip_scale"
     )
     val bg by animateColorAsState(
         targetValue = when {
             selected -> accent
-            focused -> Color(0xFF333340)
+            focused -> Color(0xFF31313D)
             else -> Color(0xFF1A1A22)
         },
-        animationSpec = tween(durationMillis = 130),
+        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
         label = "chip_bg"
     )
     val fg by animateColorAsState(
         targetValue = if (selected) Color(0xFF0A0A0C) else CinemaText,
-        animationSpec = tween(durationMillis = 130),
+        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
         label = "chip_fg"
     )
     val halo by animateColorAsState(
         targetValue = when {
-            focused -> Color.White.copy(alpha = 0.32f)
-            selected -> accent.copy(alpha = 0.25f)
+            focused -> Color.White.copy(alpha = 0.22f)
+            selected -> accent.copy(alpha = 0.18f)
             else -> Color.Transparent
         },
-        animationSpec = tween(durationMillis = 130),
+        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
         label = "chip_halo"
     )
 
@@ -207,10 +210,10 @@ fun TvFilterChip(
             .clip(RoundedCornerShape(8.dp))
             .background(bg)
             .border(
-                width = if (focused) 2.dp else 1.dp,
+                width = if (focused) 1.8.dp else 1.dp,
                 color = when {
-                    focused -> Color.White
-                    selected -> Color.White.copy(alpha = 0.6f)
+                    focused -> Color.White.copy(alpha = 0.9f)
+                    selected -> Color.White.copy(alpha = 0.5f)
                     else -> Color.White.copy(alpha = 0.08f)
                 },
                 shape = RoundedCornerShape(8.dp)
@@ -249,6 +252,7 @@ fun YouTubeChannelCard(
     onLongPress: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     var cardFocused by remember { mutableStateOf(false) }
     var longPressTriggered by remember { mutableStateOf(false) }
 
@@ -257,18 +261,26 @@ fun YouTubeChannelCard(
     }
     val initials = remember(channel.name) { CatalogData.initialsFor(channel.name) }
     val accentColor = if (incognito) IncognitoAccent else CinemaRed
-    val cornerRadius = if (small) 9.dp else 11.dp
+    val cornerRadius = if (small) 10.dp else 12.dp
 
     val scale by animateFloatAsState(
-        targetValue = if (cardFocused) 1.045f else 1f,
-        animationSpec = tween(durationMillis = 140),
+        targetValue = if (cardFocused) 1.03f else 1f,
+        animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing),
         label = "card_scale"
     )
     val borderColor by animateColorAsState(
-        targetValue = if (cardFocused) Color.White else Color.White.copy(alpha = 0.08f),
-        animationSpec = tween(durationMillis = 140),
+        targetValue = if (cardFocused) Color.White.copy(alpha = 0.92f) else Color.White.copy(alpha = 0.08f),
+        animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing),
         label = "card_border"
     )
+    val logoRequest = remember(channel.logoUrl, small) {
+        if (channel.logoUrl.isNullOrBlank()) null
+        else ImageRequest.Builder(context)
+            .data(channel.logoUrl)
+            .size(if (small) 220 else 320, if (small) 124 else 180)
+            .crossfade(160)
+            .build()
+    }
 
     Column(
         modifier = modifier
@@ -317,7 +329,7 @@ fun YouTubeChannelCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(cornerRadius + 2.dp))
-                .background(if (cardFocused) Color.White.copy(alpha = 0.22f) else Color.Transparent)
+                .background(if (cardFocused) Color.White.copy(alpha = 0.16f) else Color.Transparent)
                 .padding(if (cardFocused) 2.dp else 0.dp)
         ) {
             Box(
@@ -327,18 +339,18 @@ fun YouTubeChannelCard(
                     .clip(RoundedCornerShape(cornerRadius))
                     .background(
                         Brush.radialGradient(
-                            colors = listOf(seedColor.copy(alpha = 0.44f), Color(0xFF111116))
+                            colors = listOf(seedColor.copy(alpha = 0.42f), Color(0xFF111116))
                         )
                     )
                     .border(
-                        width = if (cardFocused) 2.5.dp else 1.dp,
+                        width = if (cardFocused) 2.dp else 1.dp,
                         color = borderColor,
                         shape = RoundedCornerShape(cornerRadius)
                     )
             ) {
-                if (!channel.logoUrl.isNullOrBlank()) {
+                if (logoRequest != null) {
                     AsyncImage(
-                        model = channel.logoUrl,
+                        model = logoRequest,
                         contentDescription = channel.name,
                         contentScale = ContentScale.Fit,
                         modifier = Modifier

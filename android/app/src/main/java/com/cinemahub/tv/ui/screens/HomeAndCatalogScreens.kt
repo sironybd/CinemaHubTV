@@ -51,6 +51,9 @@ fun HomeIptvScreen(
     selectedCategory: String,
     scanProgress: ScanProgress,
     nowTick: Long,
+    searchQuery: String = "",
+    onSearchQueryChange: (String) -> Unit = {},
+    onVoiceSearch: () -> Unit = {},
     onSelectCategory: (String) -> Unit,
     onWatchChannel: (IptvChannel) -> Unit,
     onToggleFavorite: (String) -> Unit,
@@ -69,7 +72,7 @@ fun HomeIptvScreen(
     val recentCap = colCount   // Maximum 1 row on Home
     val pageSize = if (isSmall) 24 else 18
 
-    var visibleLimit by remember(selectedCategory, maxLatencyMs, isSmall) {
+    var visibleLimit by remember(selectedCategory, maxLatencyMs, isSmall, searchQuery) {
         mutableIntStateOf(pageSize)
     }
     var menuTarget by remember { mutableStateOf<Pair<IptvChannel, String>?>(null) }
@@ -87,9 +90,16 @@ fun HomeIptvScreen(
         listOf("All") + top
     }
 
-    val filtered = remember(workingChannels, selectedCategory) {
-        if (selectedCategory == "All") workingChannels
+    val trimmedQuery = searchQuery.trim().lowercase()
+    val filtered = remember(workingChannels, selectedCategory, trimmedQuery) {
+        val byCat = if (selectedCategory == "All") workingChannels
         else workingChannels.filter { it.category == selectedCategory }
+        if (trimmedQuery.isEmpty()) byCat
+        else byCat.filter {
+            it.name.lowercase().contains(trimmedQuery) ||
+                it.category.lowercase().contains(trimmedQuery) ||
+                it.playlistName.lowercase().contains(trimmedQuery)
+        }
     }
 
     val spacing = if (isSmall) 12.dp else 16.dp
@@ -104,35 +114,44 @@ fun HomeIptvScreen(
     ) {
         item(span = { GridItemSpan(colCount) }) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                // YouTube-style top bar with Search + Voice directly on the Main page
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column {
                         Text(
                             text = "IPTV",
                             color = CinemaText,
-                            fontSize = 22.sp,
+                            fontSize = 20.sp,
                             fontWeight = FontWeight.Bold
                         )
                         val subtitle = buildString {
-                            append("${workingChannels.size} working")
-                            if (filteredByLanguageCount > 0) append(" · $filteredByLanguageCount filtered by language")
-                            if (maxLatencyMs > 0) append(" · ≤ ${maxLatencyMs}ms")
-                            if (filteredByLatencyCount > 0) append(" ($filteredByLatencyCount slower hidden)")
-                            if (hiddenCount > 0) append(" · $hiddenCount offline")
+                            append("${workingChannels.size} live")
+                            if (maxLatencyMs > 0) append(" · ≤${maxLatencyMs}ms")
                         }
                         Text(
                             text = subtitle,
                             color = CinemaMuted,
-                            fontSize = 12.sp
+                            fontSize = 11.sp
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TvActionButton(label = "Scan Now", onClick = onRescanAll)
-                        TvActionButton(label = "Playlists", onClick = onOpenPlaylists)
+
+                    TvTextField(
+                        value = searchQuery,
+                        onValueChange = onSearchQueryChange,
+                        placeholder = "Search live channels...",
+                        imeAction = androidx.compose.ui.text.input.ImeAction.Search,
+                        modifier = Modifier.weight(1f)
+                    )
+
+                    if (searchQuery.isNotEmpty()) {
+                        TvActionButton(label = "Clear", onClick = { onSearchQueryChange("") })
                     }
+                    TvActionButton(label = "Voice", primary = true, onClick = onVoiceSearch)
+                    TvActionButton(label = "Scan", onClick = onRescanAll)
+                    TvActionButton(label = "Playlists", onClick = onOpenPlaylists)
                 }
 
                 if (scanProgress.active) {
@@ -158,8 +177,8 @@ fun HomeIptvScreen(
             }
         }
 
-        // Cross-playlist Favorites capped strictly to maximum 2 rows
-        if (favoriteChannels.isNotEmpty() && selectedCategory == "All") {
+        // Cross-playlist Favorites capped strictly to maximum 2 rows (hidden during active search)
+        if (trimmedQuery.isEmpty() && favoriteChannels.isNotEmpty() && selectedCategory == "All") {
             item(span = { GridItemSpan(colCount) }) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -178,10 +197,11 @@ fun HomeIptvScreen(
                 }
             }
             items(favoriteChannels.take(favCap), key = { "fav_${it.id}" }) { ch ->
+                val epg = remember(ch.id, epgMap, nowTick) { CatalogData.findEpgSnapshot(ch, epgMap, nowTick) }
                 YouTubeChannelCard(
                     channel = ch,
                     isFavorite = true,
-                    epg = CatalogData.findEpgSnapshot(ch, epgMap, nowTick),
+                    epg = epg,
                     small = isSmall,
                     onWatch = { onWatchChannel(ch) },
                     onToggleFavorite = { onToggleFavorite(ch.id) },
@@ -191,7 +211,7 @@ fun HomeIptvScreen(
         }
 
         // Recently watched capped strictly to maximum 1 row
-        if (recentChannels.isNotEmpty() && selectedCategory == "All") {
+        if (trimmedQuery.isEmpty() && recentChannels.isNotEmpty() && selectedCategory == "All") {
             item(span = { GridItemSpan(colCount) }) {
                 Text(
                     text = "Recently Watched · Hold OK for options",
@@ -202,10 +222,11 @@ fun HomeIptvScreen(
                 )
             }
             items(recentChannels.take(recentCap), key = { "rec_${it.id}" }) { ch ->
+                val epg = remember(ch.id, epgMap, nowTick) { CatalogData.findEpgSnapshot(ch, epgMap, nowTick) }
                 YouTubeChannelCard(
                     channel = ch,
                     isFavorite = favoriteIds.contains(ch.id),
-                    epg = CatalogData.findEpgSnapshot(ch, epgMap, nowTick),
+                    epg = epg,
                     small = isSmall,
                     onWatch = { onWatchChannel(ch) },
                     onToggleFavorite = { onToggleFavorite(ch.id) },
@@ -215,7 +236,7 @@ fun HomeIptvScreen(
         }
 
         // Frequently watched capped strictly to maximum 1 row
-        if (frequentChannels.isNotEmpty() && selectedCategory == "All") {
+        if (trimmedQuery.isEmpty() && frequentChannels.isNotEmpty() && selectedCategory == "All") {
             item(span = { GridItemSpan(colCount) }) {
                 Text(
                     text = "Frequently Watched · Hold OK for options",
@@ -227,10 +248,11 @@ fun HomeIptvScreen(
             }
             items(frequentChannels.take(recentCap), key = { "freq_${it.id}" }) { ch ->
                 val count = watchCounts[ch.id] ?: 0
+                val epg = remember(ch.id, epgMap, nowTick) { CatalogData.findEpgSnapshot(ch, epgMap, nowTick) }
                 YouTubeChannelCard(
                     channel = ch,
                     isFavorite = favoriteIds.contains(ch.id),
-                    epg = CatalogData.findEpgSnapshot(ch, epgMap, nowTick),
+                    epg = epg,
                     small = isSmall,
                     subtitleExtra = if (count > 0) "${count}× watched" else null,
                     onWatch = { onWatchChannel(ch) },
@@ -241,8 +263,18 @@ fun HomeIptvScreen(
         }
 
         item(span = { GridItemSpan(colCount) }) {
+            val sectionTitle = when {
+                trimmedQuery.isNotEmpty() -> "Search Results (${filtered.size})"
+                selectedCategory == "All" -> "Working Live Channels"
+                else -> selectedCategory
+            }
+            val metaSuffix = buildString {
+                if (trimmedQuery.isEmpty() && filteredByLanguageCount > 0) append(" · $filteredByLanguageCount filtered by language")
+                if (trimmedQuery.isEmpty() && filteredByLatencyCount > 0) append(" · $filteredByLatencyCount slower hidden")
+                if (trimmedQuery.isEmpty() && hiddenCount > 0) append(" · $hiddenCount offline")
+            }
             Text(
-                text = if (selectedCategory == "All") "Working Live Channels" else selectedCategory,
+                text = sectionTitle + metaSuffix,
                 color = CinemaText,
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Bold,
@@ -254,21 +286,25 @@ fun HomeIptvScreen(
             item(span = { GridItemSpan(colCount) }) {
                 EmptyNoticeCard(
                     title = when {
+                        trimmedQuery.isNotEmpty() -> "No live channels match \"$searchQuery\""
                         scanProgress.active -> "Scanning playlists for live channels..."
                         filteredByLatencyCount > 0 -> "No channels meet your latency limit"
                         else -> "No working channels ready yet"
                     },
                     message = when {
+                        trimmedQuery.isNotEmpty() -> "Try searching inside Playlists to also find offline or hidden channels."
                         scanProgress.active -> "Fastest working channels appear here first. Live show schedules appear directly on each thumbnail."
                         filteredByLatencyCount > 0 -> "Adjust your channel latency limit in Settings to display more working channels."
                         else -> "Scan your playlists or open Playlists to inspect offline streams."
                     },
                     actionLabel = when {
+                        trimmedQuery.isNotEmpty() -> "Open Playlists"
                         scanProgress.active -> null
                         filteredByLatencyCount > 0 -> "Open Settings"
                         else -> "Scan playlists"
                     },
                     onAction = when {
+                        trimmedQuery.isNotEmpty() -> onOpenPlaylists
                         scanProgress.active -> null
                         filteredByLatencyCount > 0 -> onOpenSettings
                         else -> onRescanAll
@@ -277,10 +313,11 @@ fun HomeIptvScreen(
             }
         } else {
             items(filtered.take(visibleLimit), key = { it.id }) { ch ->
+                val epg = remember(ch.id, epgMap, nowTick) { CatalogData.findEpgSnapshot(ch, epgMap, nowTick) }
                 YouTubeChannelCard(
                     channel = ch,
                     isFavorite = favoriteIds.contains(ch.id),
-                    epg = CatalogData.findEpgSnapshot(ch, epgMap, nowTick),
+                    epg = epg,
                     small = isSmall,
                     onWatch = { onWatchChannel(ch) },
                     onToggleFavorite = { onToggleFavorite(ch.id) },

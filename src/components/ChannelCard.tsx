@@ -103,7 +103,7 @@ export function ChannelCard({
         onPointerUp={handlePointerEnd}
         onPointerCancel={handlePointerEnd}
         onPointerLeave={handlePointerEnd}
-        className={`relative aspect-video w-full overflow-hidden bg-[#141418] text-left outline-none ring-1 ring-white/8 transition-all duration-150 hover:scale-[1.03] hover:ring-2 hover:ring-white/75 focus-visible:scale-[1.03] focus-visible:ring-2 focus-visible:ring-white ${
+        className={`relative aspect-video w-full overflow-hidden bg-[#141418] text-left outline-none ring-1 ring-white/8 transition-all duration-200 ease-out hover:scale-[1.02] hover:ring-2 hover:ring-white/70 focus-visible:scale-[1.02] focus-visible:ring-2 focus-visible:ring-white ${
           compact ? 'rounded-lg' : 'rounded-xl'
         }`}
         style={{
@@ -116,9 +116,10 @@ export function ChannelCard({
               src={channel.logoUrl}
               alt={channel.name}
               loading="lazy"
+              decoding="async"
               referrerPolicy="no-referrer"
               onError={() => setLogoFailed(true)}
-              className="max-h-[62%] max-w-[70%] object-contain drop-shadow-[0_4px_18px_rgba(0,0,0,0.65)] transition-transform duration-150 group-hover:scale-105"
+              className="max-h-[62%] max-w-[70%] object-contain drop-shadow-[0_4px_18px_rgba(0,0,0,0.65)] transition-transform duration-200 ease-out group-hover:scale-[1.03]"
             />
           ) : (
             <span
@@ -132,9 +133,9 @@ export function ChannelCard({
         </div>
 
         {/* Subtle play affordance on hover */}
-        <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/0 transition-colors duration-150 group-hover:bg-black/28">
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/0 transition-colors duration-200 ease-out group-hover:bg-black/24">
           <div
-            className={`flex scale-90 items-center justify-center rounded-full bg-black/75 text-white opacity-0 transition-all duration-150 group-hover:scale-100 group-hover:opacity-100 ${
+            className={`flex scale-95 items-center justify-center rounded-full bg-black/75 text-white opacity-0 transition-all duration-200 ease-out group-hover:scale-100 group-hover:opacity-100 ${
               compact ? 'h-9 w-9' : 'h-11 w-11'
             }`}
           >
@@ -207,6 +208,7 @@ export function ChannelCard({
                 src={channel.logoUrl}
                 alt=""
                 loading="lazy"
+                decoding="async"
                 referrerPolicy="no-referrer"
                 className="h-full w-full bg-[#18181c] object-contain p-1"
               />
