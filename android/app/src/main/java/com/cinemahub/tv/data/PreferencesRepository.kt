@@ -369,7 +369,7 @@ class PreferencesRepository(private val context: Context) {
                 obj.put("status", c.status.name)
                 if (c.latencyMs != null) obj.put("latencyMs", c.latencyMs)
                 if (c.statusReason != null) obj.put("statusReason", c.statusReason)
-                if (c.lastCheckedAt != null) obj.put("lastCheckedAt", c.lastCheckedAt)
+                if (c.lastCheckedAt > 0L) obj.put("lastCheckedAt", c.lastCheckedAt)
             }
             arr.put(obj)
         }
@@ -386,7 +386,7 @@ class PreferencesRepository(private val context: Context) {
             val statusStr = obj.optString("status")
             val status = ChannelStatus.entries.firstOrNull { it.name == statusStr } ?: ChannelStatus.UNTESTED
             val latency = if (obj.has("latencyMs") && !obj.isNull("latencyMs")) obj.optLong("latencyMs") else null
-            val lastChecked = if (obj.has("lastCheckedAt") && !obj.isNull("lastCheckedAt")) obj.optLong("lastCheckedAt") else null
+            val lastChecked = if (obj.has("lastCheckedAt") && !obj.isNull("lastCheckedAt")) obj.optLong("lastCheckedAt", 0L) else 0L
             out.add(
                 IptvChannel(
                     id = obj.optString("id"),
