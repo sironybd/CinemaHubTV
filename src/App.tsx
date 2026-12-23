@@ -2,10 +2,10 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   Download,
   ExternalLink,
-  EyeOff,
   FolderArchive,
   Home,
   ListVideo,
+  Mail,
   Menu,
   Mic,
   RefreshCw,
@@ -13,7 +13,10 @@ import {
   Search,
   Settings,
   Star,
+  Trash2,
   Tv,
+  User,
+  UserPlus,
   X,
 } from 'lucide-react';
 import { ChannelCard } from './components/ChannelCard';
@@ -22,7 +25,7 @@ import { PlaylistsView } from './components/PlaylistsView';
 import { WatchView } from './components/WatchView';
 import { APK_DOWNLOAD_URL, REPO_URL } from './data/defaultPlaylists';
 import { useIptvStore } from './hooks/useIptvStore';
-import type { IptvChannel, MaxLatencyOption, NavSection, ThumbnailSize } from './types/iptv';
+import type { AutoDeleteDays, IptvChannel, MaxLatencyOption, NavSection, ThumbnailSize } from './types/iptv';
 
 const LATENCY_OPTIONS: Array<{ value: MaxLatencyOption; label: string; desc: string }> = [
   { value: 0, label: 'Any', desc: 'All working channels' },
@@ -45,6 +48,17 @@ export default function App() {
     scope: 'standard' | 'incognito';
   } | null>(null);
   const [voiceActive, setVoiceActive] = useState(false);
+  const [newProfileName, setNewProfileName] = useState('');
+  const [settingsConfirmDeleteProfile, setSettingsConfirmDeleteProfile] = useState(false);
+
+  const AUTO_DELETE_OPTIONS: Array<{ value: AutoDeleteDays; label: string }> = [
+    { value: 0, label: 'Off' },
+    { value: 7, label: '7d' },
+    { value: 14, label: '14d' },
+    { value: 30, label: '30d' },
+    { value: 60, label: '60d' },
+    { value: 90, label: '90d' },
+  ];
 
   const isSmall = store.thumbnailSize === 'small';
   const gridClass = isSmall
@@ -143,17 +157,33 @@ export default function App() {
 
   const openWatch = (channel: IptvChannel, scope: 'standard' | 'incognito') => {
     store.recordWatch(scope, channel.id);
+    if (scope === 'incognito') store.touchProfile2Used();
     setActiveWatch({ channel, scope });
     setMobileMenuOpen(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleNavigate = (section: NavSection) => {
+    if (section === 'incognito') {
+      if (!store.profile2Enabled) {
+        setNav('settings');
+        setMobileMenuOpen(false);
+        return;
+      }
+      store.touchProfile2Used();
+    }
     setActiveWatch(null);
     setNav(section);
     setMobileMenuOpen(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
+
+  useEffect(() => {
+    if (!store.profile2Enabled && nav === 'incognito') {
+      setActiveWatch(null);
+      setNav('home');
+    }
+  }, [nav, store.profile2Enabled]);
 
   const handleVoiceSearch = () => {
     const win = window as unknown as {
@@ -351,7 +381,12 @@ export default function App() {
           <div className="fixed inset-0 bg-black/70" onClick={() => setMobileMenuOpen(false)} />
           <aside className="relative z-10 flex w-64 flex-col bg-[#0e0e13] p-3 ring-1 ring-white/10">
             <div className="mb-3 flex items-center justify-between px-2">
-              <span className="font-display text-base font-bold text-white">IPTV</span>
+              <span className="flex items-center gap-2">
+                <span className="flex h-6 w-6 items-center justify-center rounded-md bg-[#e50914]">
+                  <Tv className="h-3.5 w-3.5 text-white" />
+                </span>
+                <span className="font-display text-base font-bold text-white">IPTV</span>
+              </span>
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen(false)}
@@ -385,16 +420,18 @@ export default function App() {
                 );
               })}
               <div className="my-2 border-t border-white/10" />
-              <button
-                type="button"
-                onClick={() => handleNavigate('incognito')}
-                className={`flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium whitespace-nowrap ${
-                  nav === 'incognito' ? 'bg-indigo-500/20 text-indigo-200' : 'text-[#c8c8d2] hover:bg-white/8'
-                }`}
-              >
-                <EyeOff className="h-4 w-4" />
-                Incognito
-              </button>
+              {store.profile2Enabled && (
+                <button
+                  type="button"
+                  onClick={() => handleNavigate('incognito')}
+                  className={`flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium whitespace-nowrap ${
+                    nav === 'incognito' ? 'bg-indigo-500/20 text-indigo-200' : 'text-[#c8c8d2] hover:bg-white/8'
+                  }`}
+                >
+                  <User className="h-4 w-4" />
+                  <span className="truncate">{store.profile2Name}</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => handleNavigate('settings')}
@@ -446,23 +483,25 @@ export default function App() {
 
             <div className="my-2 border-t border-white/10" />
 
-            <button
-              type="button"
-              onClick={() => handleNavigate('incognito')}
-              title="Incognito Mode"
-              className={`flex items-center whitespace-nowrap rounded-lg text-sm font-medium transition-colors ${
-                sidebarOpen ? 'justify-between px-3 py-2.5' : 'flex-col justify-center gap-1 py-2.5 text-[10px]'
-              } ${
-                nav === 'incognito'
-                  ? 'bg-indigo-500/20 text-indigo-200'
-                  : 'text-[#b4b4be] hover:bg-white/7 hover:text-white'
-              }`}
-            >
-              <span className={`flex items-center ${sidebarOpen ? 'gap-3' : 'flex-col gap-1'}`}>
-                <EyeOff className="h-[18px] w-[18px] shrink-0" />
-                <span>Incognito</span>
-              </span>
-            </button>
+            {store.profile2Enabled && (
+              <button
+                type="button"
+                onClick={() => handleNavigate('incognito')}
+                title={store.profile2Name}
+                className={`flex items-center whitespace-nowrap rounded-lg text-sm font-medium transition-colors ${
+                  sidebarOpen ? 'justify-between px-3 py-2.5' : 'flex-col justify-center gap-1 py-2.5 text-[10px]'
+                } ${
+                  nav === 'incognito'
+                    ? 'bg-indigo-500/20 text-indigo-200'
+                    : 'text-[#b4b4be] hover:bg-white/7 hover:text-white'
+                }`}
+              >
+                <span className={`flex min-w-0 items-center ${sidebarOpen ? 'gap-3' : 'flex-col gap-1'}`}>
+                  <User className="h-[18px] w-[18px] shrink-0" />
+                  <span className="truncate">{store.profile2Name}</span>
+                </span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -868,9 +907,12 @@ export default function App() {
                 </div>
               )}
 
-              {/* INCOGNITO */}
-              {nav === 'incognito' && (
+              {/* SEPARATE 2ND PROFILE */}
+              {nav === 'incognito' && store.profile2Enabled && (
                 <IncognitoView
+                  profileName={store.profile2Name}
+                  autoDeleteDays={store.profile2AutoDeleteDays}
+                  lastUsedAt={store.profile2LastUsedAt}
                   playlists={store.incPlaylists}
                   channels={store.incChannels}
                   workingChannels={store.incWorkingChannels}
@@ -891,6 +933,12 @@ export default function App() {
                     handleNavigate('home');
                   }}
                   onClearAll={store.clearIncognitoAll}
+                  onRenameProfile={store.renameProfile2}
+                  onSetAutoDeleteDays={store.setProfile2AutoDeleteDays}
+                  onDeleteProfile={() => {
+                    store.deleteProfile2();
+                    handleNavigate('home');
+                  }}
                   onAddUrl={(p) => store.addPlaylistUrl('incognito', p)}
                   onAddFile={(p) => store.addPlaylistFile('incognito', p)}
                   onUpdatePlaylist={(id, patch) => store.updatePlaylist('incognito', id, patch)}
@@ -1050,6 +1098,117 @@ export default function App() {
                       </div>
                     )}
 
+                    {/* Optional Separate 2nd Profile */}
+                    <div className="flex flex-col gap-3 p-4">
+                      <div>
+                        <p className="text-sm font-semibold text-white">Separate profile (optional)</p>
+                        <p className="text-xs text-[#9b9ba8]">
+                          Create a 2nd profile with your own name and separate playlists, favorites, and watch lists. It stays hidden from the sidebar unless you create it.
+                        </p>
+                      </div>
+
+                      {!store.profile2Enabled ? (
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            store.createProfile2(newProfileName || 'Profile 2');
+                            setNewProfileName('');
+                          }}
+                          className="flex flex-wrap items-center gap-2"
+                        >
+                          <input
+                            type="text"
+                            value={newProfileName}
+                            onChange={(e) => setNewProfileName(e.target.value)}
+                            placeholder="Profile name (e.g. Profile 2)"
+                            maxLength={28}
+                            className="min-w-[200px] flex-1 rounded-lg bg-[#0a0a0c] px-3 py-2 text-sm text-white outline-none ring-1 ring-white/10 focus:ring-white/30"
+                          />
+                          <button
+                            type="submit"
+                            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-indigo-500 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-400"
+                          >
+                            <UserPlus className="h-3.5 w-3.5" />
+                            Create profile
+                          </button>
+                        </form>
+                      ) : (
+                        <div className="space-y-3 rounded-lg bg-[#0a0a0c] p-3.5 ring-1 ring-white/8">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <User className="h-4 w-4 text-indigo-300" />
+                              <span className="text-sm font-semibold text-white">{store.profile2Name}</span>
+                              <span className="text-xs text-[#9b9ba8]">
+                                · {store.incPlaylists.length} playlist{store.incPlaylists.length === 1 ? '' : 's'}
+                              </span>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => handleNavigate('incognito')}
+                                className="whitespace-nowrap rounded-lg bg-indigo-500 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-400"
+                              >
+                                Open
+                              </button>
+                              {settingsConfirmDeleteProfile ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      store.deleteProfile2();
+                                      setSettingsConfirmDeleteProfile(false);
+                                    }}
+                                    className="whitespace-nowrap rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-500"
+                                  >
+                                    Confirm delete
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setSettingsConfirmDeleteProfile(false)}
+                                    className="whitespace-nowrap rounded-lg bg-white/10 px-2.5 py-1.5 text-xs text-[#d4d4dc] hover:bg-white/15"
+                                  >
+                                    Cancel
+                                  </button>
+                                </>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setSettingsConfirmDeleteProfile(true)}
+                                  className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg bg-red-500/15 px-3 py-1.5 text-xs font-semibold text-red-300 ring-1 ring-red-500/30 hover:bg-red-500/25"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                  Delete
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-xs text-[#a6a6b2]">Auto-delete if unused for:</span>
+                            <div className="flex flex-wrap gap-1.5">
+                              {AUTO_DELETE_OPTIONS.map((opt) => {
+                                const active = store.profile2AutoDeleteDays === opt.value;
+                                return (
+                                  <button
+                                    key={opt.value}
+                                    type="button"
+                                    onClick={() => store.setProfile2AutoDeleteDays(opt.value)}
+                                    className={`whitespace-nowrap rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                                      active
+                                        ? 'bg-indigo-500 text-white'
+                                        : 'bg-white/8 text-[#c8c8d2] hover:bg-white/14'
+                                    }`}
+                                  >
+                                    {opt.label}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
                     {/* Auto-scan toggle */}
                     <div className="flex items-center justify-between gap-4 p-4">
                       <div>
@@ -1134,6 +1293,23 @@ export default function App() {
                       >
                         <ExternalLink className="h-3.5 w-3.5" />
                         GitHub Repo (iptv)
+                      </a>
+                    </div>
+                  </div>
+
+                  {/* About & Developer */}
+                  <div className="rounded-xl bg-[#141418] p-5 ring-1 ring-white/5">
+                    <h2 className="text-sm font-semibold text-white">About &amp; Developer</h2>
+                    <p className="mt-1 text-xs text-[#a6a6b2]">
+                      Credit: <span className="font-semibold text-white">Shahidul Islam</span>
+                    </p>
+                    <div className="mt-3 flex flex-wrap items-center gap-3">
+                      <a
+                        href="mailto:sirony15@gmail.com"
+                        className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg bg-white/10 px-3.5 py-2 text-xs font-semibold text-white hover:bg-white/15"
+                      >
+                        <Mail className="h-3.5 w-3.5" />
+                        sirony15@gmail.com
                       </a>
                     </div>
                   </div>

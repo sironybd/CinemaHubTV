@@ -11,7 +11,7 @@ enum class NavSection(val label: String) {
     FAVORITES("Favorites"),
     PLAYLISTS("Playlists"),
     SEARCH("Search"),
-    INCOGNITO("Incognito"),
+    INCOGNITO("Profile 2"),
     SETTINGS("Settings")
 }
 

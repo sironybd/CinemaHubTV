@@ -9,6 +9,7 @@ import {
   sha256Hex,
 } from '../data/defaultPlaylists';
 import type {
+  AutoDeleteDays,
   ChannelStatus,
   EpgMap,
   IptvChannel,
@@ -39,6 +40,10 @@ const STORAGE = {
   incHidden: 'iptv_inc_hidden_ids_v1',
   incPin: 'cinemahub_incognito_pin_v1',
   incEpg: 'cinemahub_incognito_epg_v1',
+  profile2Enabled: 'iptv_profile2_enabled_v1',
+  profile2Name: 'iptv_profile2_name_v1',
+  profile2AutoDeleteDays: 'iptv_profile2_autodelete_days_v1',
+  profile2LastUsedAt: 'iptv_profile2_last_used_v1',
 };
 
 function readJson<T>(key: string, fallback: T): T {
@@ -175,6 +180,26 @@ export function useIptvStore() {
   );
   const [incUnlocked, setIncUnlocked] = useState(false);
 
+  // Optional separate 2nd profile (not shown until created in Settings)
+  const [profile2Enabled, setProfile2Enabled] = useState<boolean>(() => {
+    const saved = readJson<boolean | null>(STORAGE.profile2Enabled, null);
+    if (saved !== null) return saved;
+    // Preserve if user previously added playlists in the separate workspace
+    const existing = readJson<IptvPlaylist[]>(STORAGE.incPlaylists, []);
+    return Array.isArray(existing) && existing.length > 0;
+  });
+  const [profile2Name, setProfile2Name] = useState<string>(() => {
+    const saved = readJson<string>(STORAGE.profile2Name, '');
+    return saved.trim() || 'Profile 2';
+  });
+  const [profile2AutoDeleteDays, setProfile2AutoDeleteDays] = useState<AutoDeleteDays>(() => {
+    const saved = readJson<number>(STORAGE.profile2AutoDeleteDays, 0);
+    return saved === 7 || saved === 14 || saved === 30 || saved === 60 || saved === 90 ? saved : 0;
+  });
+  const [profile2LastUsedAt, setProfile2LastUsedAt] = useState<number>(() =>
+    readJson<number>(STORAGE.profile2LastUsedAt, 0)
+  );
+
   const [scanProgress, setScanProgress] = useState<ScanProgress>(IDLE_PROGRESS);
   const [incScanProgress, setIncScanProgress] = useState<ScanProgress>(IDLE_PROGRESS);
   const [nowTick, setNowTick] = useState(() => Date.now());
@@ -225,6 +250,10 @@ export function useIptvStore() {
   useEffect(() => writeJson(STORAGE.incWatchCounts, incWatchCounts), [incWatchCounts]);
   useEffect(() => writeJson(STORAGE.incHidden, incHiddenIds), [incHiddenIds]);
   useEffect(() => writeJson(STORAGE.incPin, incPinHash), [incPinHash]);
+  useEffect(() => writeJson(STORAGE.profile2Enabled, profile2Enabled), [profile2Enabled]);
+  useEffect(() => writeJson(STORAGE.profile2Name, profile2Name), [profile2Name]);
+  useEffect(() => writeJson(STORAGE.profile2AutoDeleteDays, profile2AutoDeleteDays), [profile2AutoDeleteDays]);
+  useEffect(() => writeJson(STORAGE.profile2LastUsedAt, profile2LastUsedAt), [profile2LastUsedAt]);
 
   // Update clock every 60 seconds so EPG show progress bars stay live
   useEffect(() => {
@@ -888,7 +917,46 @@ export function useIptvStore() {
     setIncEpgMap({});
     setIncPinHash(null);
     setIncUnlocked(false);
+    try {
+      localStorage.removeItem(STORAGE.incEpg);
+    } catch {
+      // Ignore
+    }
   }, []);
+
+  const createProfile2 = useCallback((name: string) => {
+    const clean = name.trim() || 'Profile 2';
+    setProfile2Name(clean);
+    setProfile2Enabled(true);
+    setProfile2LastUsedAt(Date.now());
+    setIncUnlocked(true);
+  }, []);
+
+  const renameProfile2 = useCallback((name: string) => {
+    const clean = name.trim();
+    if (clean) setProfile2Name(clean);
+  }, []);
+
+  const touchProfile2Used = useCallback(() => {
+    setProfile2LastUsedAt(Date.now());
+  }, []);
+
+  const deleteProfile2 = useCallback(() => {
+    clearIncognitoAll();
+    setProfile2Enabled(false);
+    setProfile2Name('Profile 2');
+    setProfile2AutoDeleteDays(0);
+    setProfile2LastUsedAt(0);
+  }, [clearIncognitoAll]);
+
+  // Automatically delete the 2nd profile if unused beyond the chosen number of days
+  useEffect(() => {
+    if (!profile2Enabled || profile2AutoDeleteDays <= 0 || profile2LastUsedAt <= 0) return;
+    const maxIdleMs = profile2AutoDeleteDays * 24 * 60 * 60 * 1000;
+    if (nowTick - profile2LastUsedAt >= maxIdleMs) {
+      deleteProfile2();
+    }
+  }, [deleteProfile2, nowTick, profile2AutoDeleteDays, profile2Enabled, profile2LastUsedAt]);
 
   const hiddenSet = useMemo(() => new Set(hiddenIds), [hiddenIds]);
   const incHiddenSet = useMemo(() => new Set(incHiddenIds), [incHiddenIds]);
@@ -989,7 +1057,16 @@ export function useIptvStore() {
     setMaxLatencyMs,
     nowTick,
 
-    // Isolated Incognito
+    // Separate Profile 2 (optional, user-named)
+    profile2Enabled,
+    profile2Name,
+    profile2AutoDeleteDays,
+    profile2LastUsedAt,
+    createProfile2,
+    renameProfile2,
+    setProfile2AutoDeleteDays,
+    touchProfile2Used,
+    deleteProfile2,
     incPlaylists,
     incChannels,
     incWorkingChannels,

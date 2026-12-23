@@ -33,6 +33,7 @@ interface PlaylistsViewProps {
   onToggleFavorite: (channelId: string) => void;
   onUnhideChannel?: (channelId: string) => void;
   onResetDefaults?: () => void;
+  profileLabel?: string;
 }
 
 type ChannelTab = 'working' | 'offline' | 'restricted' | 'hidden';
@@ -55,6 +56,7 @@ export function PlaylistsView({
   onToggleFavorite,
   onUnhideChannel,
   onResetDefaults,
+  profileLabel,
 }: PlaylistsViewProps) {
   const incognito = scope === 'incognito';
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -193,11 +195,11 @@ export function PlaylistsView({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="font-display text-2xl font-bold text-white">
-            {incognito ? 'Incognito Playlists' : 'Playlists'}
+            {incognito ? `${profileLabel || 'Profile 2'} Playlists` : 'Playlists'}
           </h1>
           <p className="mt-1 text-sm text-[#a6a6b2]">
             {incognito
-              ? 'Private M3U links and uploaded files stay strictly inside Incognito mode.'
+              ? `M3U links and uploaded files here stay strictly inside ${profileLabel || 'Profile 2'}.`
               : 'Manage M3U links or upload files. Only working channels appear on the Home feed.'}
           </p>
         </div>

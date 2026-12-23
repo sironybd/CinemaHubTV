@@ -14,6 +14,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -35,16 +39,34 @@ fun SettingsScreen(
     availableLanguages: List<Pair<String, Int>>,
     selectedLanguages: Set<String>,
     hiddenChannelsCount: Int,
+    profile2Enabled: Boolean,
+    profile2Name: String,
+    profile2AutoDeleteDays: Int,
     onToggleAutoScan: (Boolean) -> Unit,
     onSelectThumbnailSize: (String) -> Unit,
     onSelectMaxLatency: (Int) -> Unit,
     onToggleLanguage: (String) -> Unit,
     onClearLanguages: () -> Unit,
     onRestoreAllHidden: () -> Unit,
+    onCreateProfile2: (String) -> Unit,
+    onOpenProfile2: () -> Unit,
+    onSetProfile2AutoDeleteDays: (Int) -> Unit,
+    onDeleteProfile2: () -> Unit,
     onRefreshEpg: () -> Unit,
     onRescanAll: () -> Unit,
     onResetDefaultPlaylists: () -> Unit
 ) {
+    var newProfileName by remember { mutableStateOf("") }
+    var confirmDeleteProfile by remember { mutableStateOf(false) }
+
+    val autoDeleteOptions = listOf(
+        0 to "Off",
+        7 to "7d",
+        14 to "14d",
+        30 to "30d",
+        60 to "60d",
+        90 to "90d"
+    )
     val latencyOptions = listOf(
         0 to "Any",
         800 to "≤ 800ms",
@@ -184,6 +206,91 @@ fun SettingsScreen(
             )
         }
 
+        // Optional Separate 2nd Profile
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(CinemaSurface)
+                .border(1.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(12.dp))
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(text = "Separate profile (optional)", color = CinemaText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                text = "Create a 2nd profile with your own name and separate playlists, favorites, and watch lists. Hidden from the sidebar until created.",
+                color = CinemaMuted,
+                fontSize = 12.sp
+            )
+            if (!profile2Enabled) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TvTextField(
+                        value = newProfileName,
+                        onValueChange = { newProfileName = it },
+                        placeholder = "Profile name (e.g. Profile 2)",
+                        modifier = Modifier.weight(1f)
+                    )
+                    TvActionButton(
+                        label = "Create Profile",
+                        primary = true,
+                        accent = IncognitoAccent,
+                        onClick = {
+                            onCreateProfile2(newProfileName.trim().ifBlank { "Profile 2" })
+                            newProfileName = ""
+                        }
+                    )
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(text = profile2Name, color = CinemaText, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TvActionButton(
+                            label = "Open",
+                            primary = true,
+                            accent = IncognitoAccent,
+                            onClick = onOpenProfile2
+                        )
+                        if (confirmDeleteProfile) {
+                            TvActionButton(
+                                label = "Confirm Delete",
+                                primary = true,
+                                accent = Color(0xFFDC2626),
+                                onClick = {
+                                    confirmDeleteProfile = false
+                                    onDeleteProfile2()
+                                }
+                            )
+                            TvActionButton(label = "Cancel", onClick = { confirmDeleteProfile = false })
+                        } else {
+                            TvActionButton(label = "Delete Profile", onClick = { confirmDeleteProfile = true })
+                        }
+                    }
+                }
+                Text(text = "Auto-delete if unused for:", color = CinemaMuted, fontSize = 11.sp)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    autoDeleteOptions.forEach { (days, label) ->
+                        TvActionButton(
+                            label = label,
+                            primary = profile2AutoDeleteDays == days,
+                            accent = IncognitoAccent,
+                            onClick = { onSetProfile2AutoDeleteDays(days) }
+                        )
+                    }
+                }
+            }
+        }
+
         SettingRowCard(
             title = "Auto-scan playlists on launch",
             subtitle = "Verify streams at startup so only working channels show on the Home page.",
@@ -226,6 +333,20 @@ fun SettingsScreen(
             Text(text = "Search uses your TV's default on-screen keyboard and Google TV voice search.", color = CinemaMuted, fontSize = 12.sp)
             Text(text = "D-Pad Up / Down while watching switches to previous / next live channel.", color = CinemaMuted, fontSize = 12.sp)
             Text(text = "D-Pad Right opens the Up Next channel queue; OK toggles info & live schedule.", color = CinemaMuted, fontSize = 12.sp)
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(CinemaSurface)
+                .border(1.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(12.dp))
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(text = "About & Developer", color = CinemaText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Text(text = "Credit: Shahidul Islam", color = CinemaMuted, fontSize = 12.sp)
+            Text(text = "Contact: sirony15@gmail.com", color = CinemaText, fontSize = 12.sp, fontWeight = FontWeight.Medium)
         }
     }
 }

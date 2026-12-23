@@ -55,7 +55,7 @@ import com.cinemahub.tv.ui.theme.CinemaSurface
 import com.cinemahub.tv.ui.theme.CinemaText
 
 @Composable
-private fun TvTextField(
+internal fun TvTextField(
     value: String,
     onValueChange: (String) -> Unit,
     placeholder: String,
@@ -125,7 +125,8 @@ fun PlaylistsIptvScreen(
     onRetestChannel: (IptvChannel) -> Unit,
     onWatchChannel: (IptvChannel) -> Unit,
     onToggleFavorite: (String) -> Unit,
-    onUnhideChannel: (String) -> Unit = {}
+    onUnhideChannel: (String) -> Unit = {},
+    profileLabel: String = "Profile 2"
 ) {
     val isInc = scope == PlaylistScope.INCOGNITO
     val accent = if (isInc) IncognitoAccent else CinemaRed
@@ -163,14 +164,14 @@ fun PlaylistsIptvScreen(
             ) {
                 Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                     Text(
-                        text = if (isInc) "Incognito Playlists" else "Playlists",
+                        text = if (isInc) "$profileLabel Playlists" else "Playlists",
                         color = CinemaText,
                         fontSize = 22.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
                         text = if (isInc) {
-                            "Private M3U links & files stay isolated inside Incognito mode."
+                            "M3U links & files here stay isolated inside $profileLabel."
                         } else {
                             "Edit M3U links or import local files. Non-working channels stay here, off Home."
                         },
@@ -472,6 +473,9 @@ fun SearchIptvScreen(
 
 @Composable
 fun IncognitoWorkspaceScreen(
+    profileName: String,
+    autoDeleteDays: Int,
+    lastUsedAt: Long,
     playlists: List<IptvPlaylist>,
     channels: List<IptvChannel>,
     workingChannels: List<IptvChannel>,
@@ -489,6 +493,9 @@ fun IncognitoWorkspaceScreen(
     onLock: () -> Unit,
     onExit: () -> Unit,
     onClearAll: () -> Unit,
+    onRenameProfile: (String) -> Unit,
+    onSetAutoDeleteDays: (Int) -> Unit,
+    onDeleteProfile: () -> Unit,
     onAddUrl: (name: String, url: String, epgUrl: String) -> Unit,
     onPickFile: () -> Unit,
     onUpdatePlaylist: (id: String, name: String, url: String, epgUrl: String) -> Unit,
@@ -502,10 +509,19 @@ fun IncognitoWorkspaceScreen(
     onToggleFavorite: (String) -> Unit,
     onUnhideChannel: (String) -> Unit = {}
 ) {
-    var tab by remember { mutableStateOf("home") } // "home", "favorites", "playlists", "security"
+    var tab by remember { mutableStateOf("home") } // "home", "favorites", "playlists", "settings"
     var pinInput by remember { mutableStateOf("") }
     var pinError by remember { mutableStateOf("") }
     var newPin by remember { mutableStateOf("") }
+    var renameInput by remember(profileName) { mutableStateOf(profileName) }
+    var confirmClear by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
+
+    val autoDeleteOptions = listOf(0 to "Off", 7 to "7d", 14 to "14d", 30 to "30d", 60 to "60d", 90 to "90d")
+    val daysRemaining = if (autoDeleteDays > 0 && lastUsedAt > 0L) {
+        val leftMs = (lastUsedAt + autoDeleteDays * 86_400_000L) - nowTick
+        kotlin.math.ceil(leftMs.toDouble() / 86_400_000.0).toInt().coerceAtLeast(0)
+    } else null
 
     if (pinSet && !unlocked) {
         Box(
@@ -525,8 +541,8 @@ fun IncognitoWorkspaceScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text(text = "Incognito Mode Locked", color = CinemaText, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                Text(text = "Enter your PIN to view private playlists and channels.", color = CinemaMuted, fontSize = 12.sp)
+                Text(text = "$profileName Locked", color = CinemaText, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Text(text = "Enter your PIN to open this separate profile.", color = CinemaMuted, fontSize = 12.sp)
                 TvTextField(value = pinInput, onValueChange = { pinInput = it }, placeholder = "Enter PIN", password = true)
                 if (pinError.isNotEmpty()) {
                     Text(text = pinError, color = Color(0xFFFCA5A5), fontSize = 12.sp)
@@ -570,14 +586,19 @@ fun IncognitoWorkspaceScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column {
-                Text(text = "Incognito Mode", color = CinemaText, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                Text(text = "Isolated private section · Never appears on Home or normal Favorites", color = CinemaMuted, fontSize = 11.sp)
+                Text(text = profileName, color = CinemaText, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    text = "Separate profile · Kept apart from Home & search" +
+                        (if (daysRemaining != null) " · Auto-deletes in ${daysRemaining}d if unused" else ""),
+                    color = CinemaMuted,
+                    fontSize = 11.sp
+                )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (pinSet) {
                     TvActionButton(label = "Lock", onClick = onLock)
                 }
-                TvActionButton(label = "Exit Incognito", primary = true, accent = IncognitoAccent, onClick = onExit)
+                TvActionButton(label = "Switch to Main", primary = true, accent = IncognitoAccent, onClick = onExit)
             }
         }
 
@@ -588,7 +609,7 @@ fun IncognitoWorkspaceScreen(
             TvFilterChip(label = "Working (${workingChannels.size})", selected = tab == "home", onClick = { tab = "home" }, accent = IncognitoAccent)
             TvFilterChip(label = "Favorites (${favoriteChannels.size})", selected = tab == "favorites", onClick = { tab = "favorites" }, accent = IncognitoAccent)
             TvFilterChip(label = "Playlists (${playlists.size})", selected = tab == "playlists", onClick = { tab = "playlists" }, accent = IncognitoAccent)
-            TvFilterChip(label = "PIN & Clear", selected = tab == "security", onClick = { tab = "security" }, accent = IncognitoAccent)
+            TvFilterChip(label = "Profile Settings", selected = tab == "settings", onClick = { tab = "settings" }, accent = IncognitoAccent)
         }
 
         val incIsSmall = thumbnailSize == "small"
@@ -607,8 +628,8 @@ fun IncognitoWorkspaceScreen(
                     if (workingChannels.isEmpty()) {
                         item(span = { GridItemSpan(incCols) }) {
                             EmptyNoticeCard(
-                                title = "No working Incognito channels",
-                                message = "Add a private M3U link or import a file inside Incognito Playlists.",
+                                title = "No working channels in $profileName",
+                                message = "Add an M3U link or import a file inside $profileName Playlists.",
                                 actionLabel = "Open Playlists",
                                 onAction = { tab = "playlists" }
                             )
@@ -639,8 +660,8 @@ fun IncognitoWorkspaceScreen(
                     if (favoriteChannels.isEmpty()) {
                         item(span = { GridItemSpan(incCols) }) {
                             EmptyNoticeCard(
-                                title = "No Incognito favorites yet",
-                                message = "Star private channels inside Incognito to pin them here."
+                                title = "No favorites in $profileName yet",
+                                message = "Star channels inside $profileName to pin them here."
                             )
                         }
                     } else {
@@ -661,6 +682,7 @@ fun IncognitoWorkspaceScreen(
             "playlists" -> {
                 PlaylistsIptvScreen(
                     scope = PlaylistScope.INCOGNITO,
+                    profileLabel = profileName,
                     playlists = playlists,
                     channels = channels,
                     hiddenChannels = hiddenChannels,
@@ -680,52 +702,155 @@ fun IncognitoWorkspaceScreen(
                     onUnhideChannel = onUnhideChannel
                 )
             }
-            "security" -> {
-                Column(
-                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+            "settings" -> {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 24.dp, vertical = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(IncognitoSurface)
-                            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
-                            .padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Text(text = "Optional PIN Lock", color = CinemaText, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                        TvTextField(value = newPin, onValueChange = { newPin = it }, placeholder = "Enter 4+ digit PIN", password = true)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TvActionButton(
-                                label = if (pinSet) "Update PIN" else "Set PIN",
-                                primary = true,
-                                accent = IncognitoAccent,
-                                onClick = {
-                                    if (newPin.trim().length >= 4) {
-                                        onSetPin(newPin.trim())
-                                        newPin = ""
+                    item {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(IncognitoSurface)
+                                .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(text = "Profile Name", color = CinemaText, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                TvTextField(
+                                    value = renameInput,
+                                    onValueChange = { renameInput = it },
+                                    placeholder = "Profile 2",
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TvActionButton(
+                                    label = "Save Name",
+                                    primary = true,
+                                    accent = IncognitoAccent,
+                                    onClick = {
+                                        if (renameInput.trim().isNotEmpty()) onRenameProfile(renameInput.trim())
                                     }
-                                }
-                            )
-                            if (pinSet) {
-                                TvActionButton(label = "Remove PIN", onClick = { onSetPin(null) })
+                                )
                             }
                         }
                     }
 
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(IncognitoSurface)
-                            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
-                            .padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Text(text = "Clear Incognito Data", color = CinemaText, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                        Text(text = "Deletes all private playlists, favorites, and PIN from this TV.", color = CinemaMuted, fontSize = 12.sp)
-                        TvActionButton(label = "Erase Incognito Data", primary = true, accent = Color(0xFFDC2626), onClick = onClearAll)
+                    item {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(IncognitoSurface)
+                                .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(text = "Optional PIN Lock", color = CinemaText, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                            TvTextField(value = newPin, onValueChange = { newPin = it }, placeholder = "Enter 4+ digit PIN", password = true)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TvActionButton(
+                                    label = if (pinSet) "Update PIN" else "Set PIN",
+                                    primary = true,
+                                    accent = IncognitoAccent,
+                                    onClick = {
+                                        if (newPin.trim().length >= 4) {
+                                            onSetPin(newPin.trim())
+                                            newPin = ""
+                                        }
+                                    }
+                                )
+                                if (pinSet) {
+                                    TvActionButton(label = "Remove PIN", onClick = { onSetPin(null) })
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(IncognitoSurface)
+                                .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(text = "Auto-delete if unused", color = CinemaText, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = "Automatically removes $profileName and all its data if not opened for the chosen number of days.",
+                                color = CinemaMuted,
+                                fontSize = 12.sp
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                autoDeleteOptions.forEach { (days, label) ->
+                                    TvActionButton(
+                                        label = label,
+                                        primary = autoDeleteDays == days,
+                                        accent = IncognitoAccent,
+                                        onClick = { onSetAutoDeleteDays(days) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(IncognitoSurface)
+                                .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(text = "Clear or Delete Profile", color = CinemaText, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = "Clear erases playlists and favorites; Delete removes $profileName completely from the sidebar.",
+                                color = CinemaMuted,
+                                fontSize = 12.sp
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (confirmClear) {
+                                    TvActionButton(
+                                        label = "Confirm Clear",
+                                        primary = true,
+                                        accent = Color(0xFFD97706),
+                                        onClick = {
+                                            confirmClear = false
+                                            onClearAll()
+                                        }
+                                    )
+                                    TvActionButton(label = "Cancel", onClick = { confirmClear = false })
+                                } else {
+                                    TvActionButton(label = "Clear Data", onClick = { confirmClear = true })
+                                }
+
+                                if (confirmDelete) {
+                                    TvActionButton(
+                                        label = "Confirm Delete",
+                                        primary = true,
+                                        accent = Color(0xFFDC2626),
+                                        onClick = {
+                                            confirmDelete = false
+                                            onDeleteProfile()
+                                        }
+                                    )
+                                    TvActionButton(label = "Cancel", onClick = { confirmDelete = false })
+                                } else {
+                                    TvActionButton(
+                                        label = "Delete $profileName",
+                                        primary = true,
+                                        accent = Color(0xFFDC2626),
+                                        onClick = { confirmDelete = true }
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }

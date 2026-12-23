@@ -3,15 +3,20 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23e50914'/%3E%3Cg transform='translate(7,7) scale(0.75)' fill='none' stroke='%23ffffff' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect width='20' height='15' x='2' y='7' rx='2' ry='2'/%3E%3Cpolyline points='17 2 12 7 7 2'/%3E%3C/g%3E%3C/svg%3E"
+    />
     <title>IPTV — Smart Android TV App</title>
     <meta
       name="description"
-      content="IPTV is a YouTube-style Android TV app with 3 pre-loaded editable M3U playlists, file upload, automatic working-channel scanning, latency filtering, thumbnail size choice, live schedule overlays on thumbnails, and private Incognito mode."
+      content="IPTV is a YouTube-style Android TV app with 3 pre-loaded editable M3U playlists, file upload, automatic working-channel scanning, latency filtering, thumbnail size choice, live schedule overlays on thumbnails, and optional separate profiles."
     />
     <meta property="og:title" content="IPTV — Smart Android TV App" />
     <meta
       property="og:description"
-      content="Download the IPTV Android TV APK for Xiaomi TV Box and Google TV with YouTube-style navigation, auto-scanned working channels, Favorites, Incognito mode, and live schedule overlays."
+      content="Download the IPTV Android TV APK for Xiaomi TV Box and Google TV with YouTube-style navigation, auto-scanned working channels, Favorites, optional second profile, and live schedule overlays."
     />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -167,7 +172,15 @@
   <body>
     <div class="wrap">
       <header>
-        <div class="brand"><span class="brand-mark">I</span> IPTV</div>
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect width="20" height="15" x="2" y="7" rx="2" ry="2"></rect>
+              <polyline points="17 2 12 7 7 2"></polyline>
+            </svg>
+          </span>
+          IPTV
+        </div>
         <nav>
           <a href="#preview">Preview</a>
           <a href="#features">Features</a>
@@ -201,12 +214,6 @@
             </a>
             <a
               class="btn btn-secondary"
-              href="https://github.com/sironybd/iptv/releases"
-            >
-              All Releases
-            </a>
-            <a
-              class="btn btn-secondary"
               href="https://github.com/sironybd/iptv"
             >
               GitHub Repository
@@ -227,7 +234,7 @@
               <button class="rail-btn active" onclick="showTab('home', this)">Home</button>
               <button class="rail-btn" onclick="showTab('favorites', this)">Favorites</button>
               <button class="rail-btn" onclick="showTab('playlists', this)">Playlists</button>
-              <button class="rail-btn" onclick="showTab('incognito', this)">Incognito</button>
+              <button class="rail-btn" onclick="showTab('profile2', this)">Profile 2</button>
             </div>
             <div class="tv-body" id="tv-content"></div>
           </div>
@@ -235,7 +242,7 @@
 
         <section id="features" class="block">
           <h2>Key Features</h2>
-          <p class="sub">YouTube-style layout, working-only front page, and isolated private playlists.</p>
+          <p class="sub">YouTube-style layout, working-only front page, and optional separate profiles.</p>
           <div class="features">
             <div class="feat">
               <h3>Fast, Clean Home Feed</h3>
@@ -250,8 +257,8 @@
               <p>Search uses your TV's native default on-screen keyboard and Google TV built-in voice search — no cramped custom keyboard.</p>
             </div>
             <div class="feat">
-              <h3>Isolated Incognito Mode</h3>
-              <p>Add private or adult M3U links and files in a separate Incognito section with optional PIN lock. Never appears on Home or search.</p>
+              <h3>Optional Separate Profile</h3>
+              <p>Create a 2nd profile in Settings with your own name, separate playlists, optional PIN lock, easy delete, and auto-delete if unused for selected days.</p>
             </div>
             <div class="feat">
               <h3>Live Schedule on Thumbnails</h3>
@@ -302,7 +309,7 @@ adb install -r IPTV-AndroidTV.apk</code>
 
       <footer>
         <span>IPTV v2.2.0 · sironybd/iptv · Android TV</span>
-        <span>Authorized media sources only</span>
+        <span>Credit: Shahidul Islam · <a href="mailto:sirony15@gmail.com" style="text-decoration:underline;color:var(--text);">sirony15@gmail.com</a></span>
       </footer>
     </div>
 
@@ -379,9 +386,9 @@ adb install -r IPTV-AndroidTV.apk</code>
               <tr><td>Rokon IPTV</td><td style="font-family:'JetBrains Mono',monospace;font-size:11px;color:#b4b4be;">time2shine/Rokon-IPTV</td><td class="ok">xml.gz</td></tr>
             </tbody>
           </table>`,
-        incognito: `
-          <div style="margin-bottom:10px;font-family:'Outfit',sans-serif;font-weight:600;font-size:15px;color:#c7d2fe;">Incognito Mode (Isolated Workspace)</div>
-          <p style="font-size:12px;color:#b4b4be;line-height:1.6;">Separate section for adult or private M3U links and local file uploads. Supports optional local SHA-256 PIN lock, separate favorites, and a one-tap Exit Incognito / Clear Data action. Nothing inside Incognito ever shows on Home, normal Favorites, or search.</p>`
+        profile2: `
+          <div style="margin-bottom:10px;font-family:'Outfit',sans-serif;font-weight:600;font-size:15px;color:#c7d2fe;">Optional Separate Profile (Profile 2)</div>
+          <p style="font-size:12px;color:#b4b4be;line-height:1.6;">Hidden by default until you create it in Settings with your own name. Keeps its own M3U playlists, files, favorites, and optional SHA-256 PIN lock separate from Home and search. Includes one-tap delete and automatic removal if unused for your chosen number of days.</p>`
       };
 
       function showTab(key, btn) {

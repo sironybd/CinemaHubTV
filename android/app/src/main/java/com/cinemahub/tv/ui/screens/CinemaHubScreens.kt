@@ -20,8 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.List
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
@@ -39,11 +38,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
+import com.cinemahub.tv.R
 import com.cinemahub.tv.data.CatalogData
 import com.cinemahub.tv.data.ChannelStatus
 import com.cinemahub.tv.data.EpgProgram
@@ -104,6 +105,10 @@ fun CinemaHubApp(
     var incPinHash by remember { mutableStateOf<String?>(null) }
     var incUnlocked by remember { mutableStateOf(false) }
     var incScanJob by remember { mutableStateOf<Job?>(null) }
+    var profile2Enabled by remember { mutableStateOf(false) }
+    var profile2Name by remember { mutableStateOf("Profile 2") }
+    var profile2AutoDeleteDays by remember { mutableStateOf(0) }
+    var profile2LastUsedAt by remember { mutableLongStateOf(0L) }
 
     var activeWatch by remember { mutableStateOf<Pair<IptvChannel, PlaylistScope>?>(null) }
 
@@ -396,6 +401,29 @@ fun CinemaHubApp(
         }
     }
 
+    fun deleteProfile2() {
+        incPlaylists = emptyList()
+        incChannels = emptyList()
+        incFavoriteIds = emptySet()
+        incHiddenIds = emptySet()
+        incWatchCounts = emptyMap()
+        incEpgMap = emptyMap()
+        incPinHash = null
+        incUnlocked = false
+        profile2Enabled = false
+        profile2Name = "Profile 2"
+        profile2AutoDeleteDays = 0
+        profile2LastUsedAt = 0L
+        if (nav == NavSection.INCOGNITO) nav = NavSection.HOME
+        scope.launch { prefsRepo.deleteProfile2All() }
+    }
+
+    fun touchProfile2Used() {
+        val now = System.currentTimeMillis()
+        profile2LastUsedAt = now
+        scope.launch { prefsRepo.saveProfile2LastUsedAt(now) }
+    }
+
     // Boot load & auto-scan
     LaunchedEffect(Unit) {
         autoScanOnLaunch = prefsRepo.loadAutoScan()
@@ -410,24 +438,45 @@ fun CinemaHubApp(
         val savedStdFiles = prefsRepo.loadFileChannels(PlaylistScope.STANDARD)
         if (savedStdFiles.isNotEmpty()) channels = savedStdFiles
 
-        incPlaylists = prefsRepo.loadPlaylists(PlaylistScope.INCOGNITO)
-        incFavoriteIds = prefsRepo.loadFavorites(PlaylistScope.INCOGNITO)
-        incHiddenIds = prefsRepo.loadHiddenIds(PlaylistScope.INCOGNITO)
-        incWatchCounts = prefsRepo.loadWatchCounts(PlaylistScope.INCOGNITO)
-        incPinHash = prefsRepo.loadIncognitoPinHash()
-        val savedIncFiles = prefsRepo.loadFileChannels(PlaylistScope.INCOGNITO)
-        if (savedIncFiles.isNotEmpty()) incChannels = savedIncFiles
+        profile2Enabled = prefsRepo.loadProfile2Enabled()
+        profile2Name = prefsRepo.loadProfile2Name()
+        profile2AutoDeleteDays = prefsRepo.loadProfile2AutoDeleteDays()
+        profile2LastUsedAt = prefsRepo.loadProfile2LastUsedAt()
+
+        val expired = profile2Enabled &&
+            profile2AutoDeleteDays > 0 &&
+            profile2LastUsedAt > 0L &&
+            (System.currentTimeMillis() - profile2LastUsedAt) >= profile2AutoDeleteDays * 86_400_000L
+
+        if (expired) {
+            deleteProfile2()
+        } else {
+            incPlaylists = prefsRepo.loadPlaylists(PlaylistScope.INCOGNITO)
+            incFavoriteIds = prefsRepo.loadFavorites(PlaylistScope.INCOGNITO)
+            incHiddenIds = prefsRepo.loadHiddenIds(PlaylistScope.INCOGNITO)
+            incWatchCounts = prefsRepo.loadWatchCounts(PlaylistScope.INCOGNITO)
+            incPinHash = prefsRepo.loadIncognitoPinHash()
+            val savedIncFiles = prefsRepo.loadFileChannels(PlaylistScope.INCOGNITO)
+            if (savedIncFiles.isNotEmpty()) incChannels = savedIncFiles
+        }
 
         if (autoScanOnLaunch && playlists.any { it.enabled }) {
             startScan(PlaylistScope.STANDARD)
         }
     }
 
-    // Periodic EPG clock tick
+    // Periodic EPG clock tick + automatic inactivity expiry check
     LaunchedEffect(Unit) {
         while (true) {
             delay(60_000)
             nowTick = System.currentTimeMillis()
+            if (profile2Enabled &&
+                profile2AutoDeleteDays > 0 &&
+                profile2LastUsedAt > 0L &&
+                (nowTick - profile2LastUsedAt) >= profile2AutoDeleteDays * 86_400_000L
+            ) {
+                deleteProfile2()
+            }
         }
     }
 
@@ -546,14 +595,14 @@ fun CinemaHubApp(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(26.dp)
-                        .clip(RoundedCornerShape(6.dp))
+                        .size(28.dp)
+                        .clip(RoundedCornerShape(8.dp))
                         .background(if (inIncognito) IncognitoAccent else CinemaRed),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.PlayArrow,
-                        contentDescription = null,
+                        painter = painterResource(id = R.drawable.ic_tv_logo),
+                        contentDescription = "IPTV",
                         tint = Color.White,
                         modifier = Modifier.size(16.dp)
                     )
@@ -576,12 +625,17 @@ fun CinemaHubApp(
                     .background(Color.White.copy(alpha = 0.1f))
             )
 
-            SidebarNavItem(
-                label = "Incognito",
-                icon = Icons.Filled.Lock,
-                selected = nav == NavSection.INCOGNITO,
-                activeTint = IncognitoAccent
-            ) { nav = NavSection.INCOGNITO }
+            if (profile2Enabled) {
+                SidebarNavItem(
+                    label = profile2Name,
+                    icon = Icons.Filled.Person,
+                    selected = nav == NavSection.INCOGNITO,
+                    activeTint = IncognitoAccent
+                ) {
+                    touchProfile2Used()
+                    nav = NavSection.INCOGNITO
+                }
+            }
 
             SidebarNavItem(label = "Settings", icon = Icons.Filled.Settings, selected = nav == NavSection.SETTINGS) { nav = NavSection.SETTINGS }
         }
@@ -704,7 +758,10 @@ fun CinemaHubApp(
                     onToggleFavorite = { toggleFav(PlaylistScope.STANDARD, it) }
                 )
 
-                NavSection.INCOGNITO -> IncognitoWorkspaceScreen(
+                NavSection.INCOGNITO -> if (profile2Enabled) IncognitoWorkspaceScreen(
+                    profileName = profile2Name,
+                    autoDeleteDays = profile2AutoDeleteDays,
+                    lastUsedAt = profile2LastUsedAt,
                     playlists = incPlaylists,
                     channels = incVisibleChannels,
                     workingChannels = incWorkingChannels,
@@ -719,7 +776,10 @@ fun CinemaHubApp(
                     unlocked = incUnlocked,
                     onUnlock = { entered ->
                         val ok = incPinHash == CatalogData.sha256Hex(entered.trim())
-                        if (ok) incUnlocked = true
+                        if (ok) {
+                            incUnlocked = true
+                            touchProfile2Used()
+                        }
                         ok
                     },
                     onSetPin = { newPin ->
@@ -744,6 +804,15 @@ fun CinemaHubApp(
                         incUnlocked = false
                         scope.launch { prefsRepo.clearIncognitoAll() }
                     },
+                    onRenameProfile = { nextName ->
+                        profile2Name = nextName
+                        scope.launch { prefsRepo.saveProfile2Name(nextName) }
+                    },
+                    onSetAutoDeleteDays = { days ->
+                        profile2AutoDeleteDays = days
+                        scope.launch { prefsRepo.saveProfile2AutoDeleteDays(days) }
+                    },
+                    onDeleteProfile = { deleteProfile2() },
                     onAddUrl = { name, url, epg -> handleAddUrl(PlaylistScope.INCOGNITO, name, url, epg) },
                     onPickFile = {
                         onPickPlaylistFile { fileName, content ->
@@ -784,7 +853,10 @@ fun CinemaHubApp(
                             incPlaylists = recomputeCounts(incPlaylists, incChannels)
                         }
                     },
-                    onWatchChannel = { activeWatch = it to PlaylistScope.INCOGNITO },
+                    onWatchChannel = {
+                        touchProfile2Used()
+                        activeWatch = it to PlaylistScope.INCOGNITO
+                    },
                     onToggleFavorite = { toggleFav(PlaylistScope.INCOGNITO, it) },
                     onUnhideChannel = { unhideChannel(PlaylistScope.INCOGNITO, it) }
                 )
@@ -796,6 +868,9 @@ fun CinemaHubApp(
                     availableLanguages = availableLanguages,
                     selectedLanguages = selectedLanguages,
                     hiddenChannelsCount = hiddenChannels.size,
+                    profile2Enabled = profile2Enabled,
+                    profile2Name = profile2Name,
+                    profile2AutoDeleteDays = profile2AutoDeleteDays,
                     onToggleAutoScan = { enabled ->
                         autoScanOnLaunch = enabled
                         scope.launch { prefsRepo.saveAutoScan(enabled) }
@@ -818,6 +893,26 @@ fun CinemaHubApp(
                         scope.launch { prefsRepo.saveSelectedLanguages(emptySet()) }
                     },
                     onRestoreAllHidden = { restoreAllHidden(PlaylistScope.STANDARD) },
+                    onCreateProfile2 = { chosenName ->
+                        val clean = chosenName.trim().ifBlank { "Profile 2" }
+                        profile2Name = clean
+                        profile2Enabled = true
+                        incUnlocked = true
+                        touchProfile2Used()
+                        scope.launch {
+                            prefsRepo.saveProfile2Name(clean)
+                            prefsRepo.saveProfile2Enabled(true)
+                        }
+                    },
+                    onOpenProfile2 = {
+                        touchProfile2Used()
+                        nav = NavSection.INCOGNITO
+                    },
+                    onSetProfile2AutoDeleteDays = { days ->
+                        profile2AutoDeleteDays = days
+                        scope.launch { prefsRepo.saveProfile2AutoDeleteDays(days) }
+                    },
+                    onDeleteProfile2 = { deleteProfile2() },
                     onRefreshEpg = { fetchEpgFor(PlaylistScope.STANDARD, playlists) },
                     onRescanAll = { startScan(PlaylistScope.STANDARD) },
                     onResetDefaultPlaylists = {

@@ -3,7 +3,44 @@
     android:height="180dp"
     android:viewportWidth="320"
     android:viewportHeight="180">
-    <path android:fillColor="#0A0A0C" android:pathData="M0,0h320v180h-320z" />
-    <path android:fillColor="#E50914" android:pathData="M118,46h84v88h-84z" />
-    <path android:fillColor="#FFFFFF" android:pathData="M148,68l34,22l-34,22z" />
+    <!-- Dark TV background -->
+    <path
+        android:fillColor="#0A0A0C"
+        android:pathData="M0,0H320V180H0Z" />
+    <!-- Red rounded square matching the web app logo -->
+    <path
+        android:fillColor="#E50914"
+        android:pathData="M73,56H105A18,18 0 0,1 123,74V106A18,18 0 0,1 105,124H73A18,18 0 0,1 55,106V74A18,18 0 0,1 73,56Z" />
+    <!-- Centered white outline TV icon with V antenna -->
+    <group
+        android:scaleX="1.85"
+        android:scaleY="1.85"
+        android:translateX="66.8"
+        android:translateY="67.8">
+        <path
+            android:pathData="M4,7H20A2,2 0 0,1 22,9V20A2,2 0 0,1 20,22H4A2,2 0 0,1 2,20V9A2,2 0 0,1 4,7Z"
+            android:strokeColor="#FFFFFFFF"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:strokeWidth="1.95" />
+        <path
+            android:pathData="M17,2L12,7L7,2"
+            android:strokeColor="#FFFFFFFF"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:strokeWidth="1.95" />
+    </group>
+    <!-- Crisp geometric white "IPTV" wordmark (nonZero winding for API 23+) -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M142,66H153V114H142Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M162,66H180C188.5,66 193,71.2 193,80.5C193,89.8 188.5,95 180,95H172V114H162Z M172,74.5V86.5H178.5C181.8,86.5 183.5,84.4 183.5,80.5C183.5,76.6 181.8,74.5 178.5,74.5Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M197,66H229V75H218.5V114H207.5V75H197Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M232,66H243L249,99L255,66H266L254.5,114H243.5Z" />
 </vector>

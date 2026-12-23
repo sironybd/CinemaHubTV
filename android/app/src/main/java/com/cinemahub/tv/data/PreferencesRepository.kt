@@ -33,6 +33,10 @@ class PreferencesRepository(private val context: Context) {
         val incPinHash = stringPreferencesKey("inc_pin_hash")
         val incFileChannels = stringPreferencesKey("inc_file_channels_json")
         val stdFileChannels = stringPreferencesKey("std_file_channels_json")
+        val profile2Enabled = booleanPreferencesKey("profile2_enabled")
+        val profile2Name = stringPreferencesKey("profile2_name")
+        val profile2AutoDeleteDays = intPreferencesKey("profile2_autodelete_days")
+        val profile2LastUsedAt = stringPreferencesKey("profile2_last_used_at")
     }
 
     suspend fun loadAutoScan(): Boolean =
@@ -161,6 +165,38 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun loadProfile2Enabled(): Boolean {
+        val explicit = context.iptvDataStore.data.map { it[Keys.profile2Enabled] }.first()
+        if (explicit != null) return explicit
+        val raw = context.iptvDataStore.data.map { it[Keys.incPlaylists] }.first()
+        return !raw.isNullOrBlank() && raw != "[]"
+    }
+
+    suspend fun saveProfile2Enabled(enabled: Boolean) {
+        context.iptvDataStore.edit { it[Keys.profile2Enabled] = enabled }
+    }
+
+    suspend fun loadProfile2Name(): String =
+        context.iptvDataStore.data.map { it[Keys.profile2Name] }.first()?.ifBlank { "Profile 2" } ?: "Profile 2"
+
+    suspend fun saveProfile2Name(name: String) {
+        context.iptvDataStore.edit { it[Keys.profile2Name] = name.trim().ifBlank { "Profile 2" } }
+    }
+
+    suspend fun loadProfile2AutoDeleteDays(): Int =
+        context.iptvDataStore.data.map { it[Keys.profile2AutoDeleteDays] ?: 0 }.first()
+
+    suspend fun saveProfile2AutoDeleteDays(days: Int) {
+        context.iptvDataStore.edit { it[Keys.profile2AutoDeleteDays] = days }
+    }
+
+    suspend fun loadProfile2LastUsedAt(): Long =
+        context.iptvDataStore.data.map { it[Keys.profile2LastUsedAt] }.first()?.toLongOrNull() ?: 0L
+
+    suspend fun saveProfile2LastUsedAt(ms: Long) {
+        context.iptvDataStore.edit { it[Keys.profile2LastUsedAt] = ms.toString() }
+    }
+
     suspend fun clearIncognitoAll() {
         context.iptvDataStore.edit {
             it.remove(Keys.incPlaylists)
@@ -170,6 +206,22 @@ class PreferencesRepository(private val context: Context) {
             it.remove(Keys.incHiddenIds)
             it.remove(Keys.incPinHash)
             it.remove(Keys.incFileChannels)
+        }
+    }
+
+    suspend fun deleteProfile2All() {
+        context.iptvDataStore.edit {
+            it.remove(Keys.incPlaylists)
+            it.remove(Keys.incFavorites)
+            it.remove(Keys.incRecent)
+            it.remove(Keys.incWatchCounts)
+            it.remove(Keys.incHiddenIds)
+            it.remove(Keys.incPinHash)
+            it.remove(Keys.incFileChannels)
+            it[Keys.profile2Enabled] = false
+            it.remove(Keys.profile2Name)
+            it[Keys.profile2AutoDeleteDays] = 0
+            it.remove(Keys.profile2LastUsedAt)
         }
     }
 
