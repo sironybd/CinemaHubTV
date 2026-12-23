@@ -3,198 +3,294 @@ package com.cinemahub.tv.data
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
-import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
-import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
 import org.json.JSONObject
 
-private val Context.cinemaStore by preferencesDataStore(name = "cinemahub_prefs_v2")
+private val Context.iptvDataStore by preferencesDataStore(name = "cinemahub_iptv_prefs")
 
 class PreferencesRepository(private val context: Context) {
     private object Keys {
-        val LANG_ORDER = stringPreferencesKey("language_order")
-        val SUBTITLE_LANG = stringPreferencesKey("subtitle_lang")
-        val AUTO_NEXT = booleanPreferencesKey("auto_next_episode")
-        val MY_LIST = stringSetPreferencesKey("my_list_ids")
-        val FAVORITE_CHANNELS = stringSetPreferencesKey("fav_channel_ids")
-        val CUSTOM_SERVERS = stringPreferencesKey("custom_servers_json")
-        val IMPORTED_CHANNELS = stringPreferencesKey("imported_channels_json")
+        val playlists = stringPreferencesKey("std_playlists_json")
+        val favorites = stringPreferencesKey("std_favorites_json")
+        val recent = stringPreferencesKey("std_recent_json")
+        val watchCounts = stringPreferencesKey("std_watch_counts_json")
+        val hiddenIds = stringPreferencesKey("std_hidden_ids_json")
+        val selectedLanguages = stringPreferencesKey("std_selected_languages_json")
+        val autoScan = booleanPreferencesKey("auto_scan_launch")
+        val thumbnailSize = stringPreferencesKey("thumbnail_size")
+        val maxLatencyMs = intPreferencesKey("max_latency_ms")
+
+        val incPlaylists = stringPreferencesKey("inc_playlists_json")
+        val incFavorites = stringPreferencesKey("inc_favorites_json")
+        val incRecent = stringPreferencesKey("inc_recent_json")
+        val incWatchCounts = stringPreferencesKey("inc_watch_counts_json")
+        val incHiddenIds = stringPreferencesKey("inc_hidden_ids_json")
+        val incPinHash = stringPreferencesKey("inc_pin_hash")
+        val incFileChannels = stringPreferencesKey("inc_file_channels_json")
+        val stdFileChannels = stringPreferencesKey("std_file_channels_json")
     }
 
-    val preferences: Flow<UserPreferences> = context.cinemaStore.data.map { prefs ->
-        val orderRaw = prefs[Keys.LANG_ORDER] ?: "hi,bn,en,zh"
-        val order = orderRaw.split(",")
-            .mapNotNull { code -> ContentLanguage.entries.find { it.code == code } }
-            .ifEmpty { ContentLanguage.defaultPriority }
-        UserPreferences(
-            languageOrder = order,
-            defaultSubtitleLang = prefs[Keys.SUBTITLE_LANG] ?: "en",
-            autoNextEpisode = prefs[Keys.AUTO_NEXT] ?: true
-        )
+    suspend fun loadAutoScan(): Boolean =
+        context.iptvDataStore.data.map { it[Keys.autoScan] ?: true }.first()
+
+    suspend fun saveAutoScan(enabled: Boolean) {
+        context.iptvDataStore.edit { it[Keys.autoScan] = enabled }
     }
 
-    val myList: Flow<Set<String>> = context.cinemaStore.data.map { prefs ->
-        prefs[Keys.MY_LIST] ?: setOf("midnight-monsoon", "orbital-horizon", "blade-of-mist")
+    suspend fun loadThumbnailSize(): String =
+        context.iptvDataStore.data.map { it[Keys.thumbnailSize] ?: "medium" }.first()
+
+    suspend fun saveThumbnailSize(size: String) {
+        context.iptvDataStore.edit { it[Keys.thumbnailSize] = if (size == "small") "small" else "medium" }
     }
 
-    val favoriteChannels: Flow<Set<String>> = context.cinemaStore.data.map { prefs ->
-        prefs[Keys.FAVORITE_CHANNELS] ?: setOf("bd_1", "bd_2", "bd_23")
+    suspend fun loadMaxLatencyMs(): Int =
+        context.iptvDataStore.data.map { it[Keys.maxLatencyMs] ?: 0 }.first()
+
+    suspend fun saveMaxLatencyMs(ms: Int) {
+        context.iptvDataStore.edit { it[Keys.maxLatencyMs] = ms }
     }
 
-    val watchProgressMap: Flow<Map<String, WatchProgress>> = context.cinemaStore.data.map { prefs ->
-        val result = mutableMapOf<String, WatchProgress>()
-        prefs.asMap().forEach { (key, value) ->
-            if (key.name.startsWith("pos_") && value is String) {
-                val mediaId = key.name.removePrefix("pos_")
-                val parts = value.split(":")
-                if (parts.size >= 3) {
-                    val pos = parts[0].toLongOrNull() ?: 0L
-                    val dur = parts[1].toLongOrNull() ?: 0L
-                    val updated = parts[2].toLongOrNull() ?: 0L
-                    val epId = parts.getOrNull(3)?.takeIf { it.isNotBlank() }
-                    result[mediaId] = WatchProgress(mediaId, epId, pos, dur, updated)
-                }
+    suspend fun loadPlaylists(scope: PlaylistScope): List<IptvPlaylist> {
+        val key = if (scope == PlaylistScope.INCOGNITO) Keys.incPlaylists else Keys.playlists
+        val raw = context.iptvDataStore.data.map { it[key] }.first()
+        if (raw.isNullOrBlank()) {
+            return if (scope == PlaylistScope.STANDARD) CatalogData.defaultPlaylists else emptyList()
+        }
+        return decodePlaylists(raw, scope).ifEmpty {
+            if (scope == PlaylistScope.STANDARD) CatalogData.defaultPlaylists else emptyList()
+        }
+    }
+
+    suspend fun savePlaylists(scope: PlaylistScope, list: List<IptvPlaylist>) {
+        val key = if (scope == PlaylistScope.INCOGNITO) Keys.incPlaylists else Keys.playlists
+        context.iptvDataStore.edit { it[key] = encodePlaylists(list) }
+    }
+
+    suspend fun loadFavorites(scope: PlaylistScope): Set<String> {
+        val key = if (scope == PlaylistScope.INCOGNITO) Keys.incFavorites else Keys.favorites
+        val raw = context.iptvDataStore.data.map { it[key] }.first() ?: return emptySet()
+        return decodeStringList(raw).toSet()
+    }
+
+    suspend fun saveFavorites(scope: PlaylistScope, favs: Set<String>) {
+        val key = if (scope == PlaylistScope.INCOGNITO) Keys.incFavorites else Keys.favorites
+        context.iptvDataStore.edit { it[key] = encodeStringList(favs.toList()) }
+    }
+
+    suspend fun loadRecent(scope: PlaylistScope): List<String> {
+        val key = if (scope == PlaylistScope.INCOGNITO) Keys.incRecent else Keys.recent
+        val raw = context.iptvDataStore.data.map { it[key] }.first() ?: return emptyList()
+        return decodeStringList(raw)
+    }
+
+    suspend fun saveRecent(scope: PlaylistScope, recent: List<String>) {
+        val key = if (scope == PlaylistScope.INCOGNITO) Keys.incRecent else Keys.recent
+        context.iptvDataStore.edit { it[key] = encodeStringList(recent.take(40)) }
+    }
+
+    suspend fun loadWatchCounts(scope: PlaylistScope): Map<String, Int> {
+        val key = if (scope == PlaylistScope.INCOGNITO) Keys.incWatchCounts else Keys.watchCounts
+        val raw = context.iptvDataStore.data.map { it[key] }.first() ?: return emptyMap()
+        return runCatching {
+            val obj = JSONObject(raw)
+            val out = HashMap<String, Int>()
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = obj.optInt(k, 0)
+                if (v > 0) out[k] = v
             }
+            out
+        }.getOrDefault(emptyMap())
+    }
+
+    suspend fun saveWatchCounts(scope: PlaylistScope, counts: Map<String, Int>) {
+        val key = if (scope == PlaylistScope.INCOGNITO) Keys.incWatchCounts else Keys.watchCounts
+        val obj = JSONObject()
+        counts.entries.sortedByDescending { it.value }.take(200).forEach { (k, v) ->
+            if (v > 0) obj.put(k, v)
         }
-        result.ifEmpty { CatalogData.initialWatchProgress }
+        context.iptvDataStore.edit { it[key] = obj.toString() }
     }
 
-    val customServers: Flow<List<ServerConfig>> = context.cinemaStore.data.map { prefs ->
-        val raw = prefs[Keys.CUSTOM_SERVERS] ?: return@map emptyList()
-        runCatching {
-            val arr = JSONArray(raw)
-            buildList {
-                for (i in 0 until arr.length()) {
-                    val o = arr.getJSONObject(i)
-                    val proto = ServerProtocol.entries.find { it.name == o.optString("protocol") }
-                        ?: ServerProtocol.HTTP_DIR
-                    add(
-                        ServerConfig(
-                            id = o.getString("id"),
-                            name = o.getString("name"),
-                            protocol = proto,
-                            baseUrl = o.getString("baseUrl"),
-                            apiKey = o.optString("apiKey", ""),
-                            enabled = o.optBoolean("enabled", true),
-                            status = ServerStatus.UNTESTED,
-                            isCustom = true
-                        )
-                    )
-                }
-            }
-        }.getOrDefault(emptyList())
+    suspend fun loadHiddenIds(scope: PlaylistScope): Set<String> {
+        val key = if (scope == PlaylistScope.INCOGNITO) Keys.incHiddenIds else Keys.hiddenIds
+        val raw = context.iptvDataStore.data.map { it[key] }.first() ?: return emptySet()
+        return decodeStringList(raw).toSet()
     }
 
-    val importedChannels: Flow<List<LiveChannel>> = context.cinemaStore.data.map { prefs ->
-        val raw = prefs[Keys.IMPORTED_CHANNELS] ?: return@map emptyList()
-        runCatching {
-            val arr = JSONArray(raw)
-            buildList {
-                for (i in 0 until arr.length()) {
-                    val o = arr.getJSONObject(i)
-                    val lang = ContentLanguage.entries.find { it.code == o.optString("language") }
-                        ?: ContentLanguage.ENGLISH
-                    add(
-                        LiveChannel(
-                            id = o.getString("id"),
-                            name = o.getString("name"),
-                            category = o.optString("category", "General"),
-                            language = lang,
-                            logoText = o.optString("logoText", "TV"),
-                            logoUrl = o.optString("logoUrl").takeIf { it.isNotBlank() },
-                            accentColor = o.optLong("accentColor", 0xFFDC2626L),
-                            streamUrl = o.getString("streamUrl"),
-                            serverId = o.optString("serverId", "custom-m3u"),
-                            isBangladeshFeatured = o.optBoolean("isBangladeshFeatured", false)
-                        )
-                    )
-                }
-            }
-        }.getOrDefault(emptyList())
+    suspend fun saveHiddenIds(scope: PlaylistScope, ids: Set<String>) {
+        val key = if (scope == PlaylistScope.INCOGNITO) Keys.incHiddenIds else Keys.hiddenIds
+        context.iptvDataStore.edit { it[key] = encodeStringList(ids.toList()) }
     }
 
-    suspend fun savePreferences(updated: UserPreferences) {
-        context.cinemaStore.edit { prefs ->
-            prefs[Keys.LANG_ORDER] = updated.languageOrder.joinToString(",") { it.code }
-            prefs[Keys.SUBTITLE_LANG] = updated.defaultSubtitleLang
-            prefs[Keys.AUTO_NEXT] = updated.autoNextEpisode
+    suspend fun loadSelectedLanguages(): Set<String> {
+        val raw = context.iptvDataStore.data.map { it[Keys.selectedLanguages] }.first() ?: return emptySet()
+        return decodeStringList(raw).toSet()
+    }
+
+    suspend fun saveSelectedLanguages(langs: Set<String>) {
+        context.iptvDataStore.edit { it[Keys.selectedLanguages] = encodeStringList(langs.toList()) }
+    }
+
+    suspend fun loadFileChannels(scope: PlaylistScope): List<IptvChannel> {
+        val key = if (scope == PlaylistScope.INCOGNITO) Keys.incFileChannels else Keys.stdFileChannels
+        val raw = context.iptvDataStore.data.map { it[key] }.first() ?: return emptyList()
+        return decodeChannels(raw, scope)
+    }
+
+    suspend fun saveFileChannels(scope: PlaylistScope, channels: List<IptvChannel>) {
+        val key = if (scope == PlaylistScope.INCOGNITO) Keys.incFileChannels else Keys.stdFileChannels
+        // Only persist file-imported channels so DataStore remains tiny and fast
+        context.iptvDataStore.edit { it[key] = encodeChannels(channels.take(1200)) }
+    }
+
+    suspend fun loadIncognitoPinHash(): String? =
+        context.iptvDataStore.data.map { it[Keys.incPinHash] }.first()?.ifBlank { null }
+
+    suspend fun saveIncognitoPinHash(hash: String?) {
+        context.iptvDataStore.edit {
+            if (hash.isNullOrBlank()) it.remove(Keys.incPinHash)
+            else it[Keys.incPinHash] = hash
         }
     }
 
-    suspend fun toggleMyList(mediaId: String) {
-        context.cinemaStore.edit { prefs ->
-            val current = (prefs[Keys.MY_LIST] ?: setOf("midnight-monsoon", "orbital-horizon", "blade-of-mist")).toMutableSet()
-            if (!current.add(mediaId)) current.remove(mediaId)
-            prefs[Keys.MY_LIST] = current
+    suspend fun clearIncognitoAll() {
+        context.iptvDataStore.edit {
+            it.remove(Keys.incPlaylists)
+            it.remove(Keys.incFavorites)
+            it.remove(Keys.incRecent)
+            it.remove(Keys.incWatchCounts)
+            it.remove(Keys.incHiddenIds)
+            it.remove(Keys.incPinHash)
+            it.remove(Keys.incFileChannels)
         }
     }
 
-    suspend fun toggleFavoriteChannel(channelId: String) {
-        context.cinemaStore.edit { prefs ->
-            val current = (prefs[Keys.FAVORITE_CHANNELS] ?: setOf("bd_1", "bd_2", "bd_23")).toMutableSet()
-            if (!current.add(channelId)) current.remove(channelId)
-            prefs[Keys.FAVORITE_CHANNELS] = current
-        }
-    }
-
-    suspend fun saveWatchPosition(mediaId: String, posMs: Long, durationMs: Long, episodeId: String? = null) {
-        if (posMs < 1000L) return
-        val key = stringPreferencesKey("pos_$mediaId")
-        context.cinemaStore.edit { prefs ->
-            prefs[key] = "$posMs:$durationMs:${System.currentTimeMillis()}:${episodeId.orEmpty()}"
-        }
-    }
-
-    suspend fun saveCustomServers(servers: List<ServerConfig>) {
+    private fun encodeStringList(list: List<String>): String {
         val arr = JSONArray()
-        servers.filter { it.isCustom }.forEach { s ->
-            arr.put(
-                JSONObject().apply {
-                    put("id", s.id)
-                    put("name", s.name)
-                    put("protocol", s.protocol.name)
-                    put("baseUrl", s.baseUrl)
-                    put("apiKey", s.apiKey)
-                    put("enabled", s.enabled)
+        for (item in list) arr.put(item)
+        return arr.toString()
+    }
+
+    private fun decodeStringList(raw: String): List<String> = runCatching {
+        val arr = JSONArray(raw)
+        val out = ArrayList<String>(arr.length())
+        for (i in 0 until arr.length()) {
+            val v = arr.optString(i)
+            if (v.isNotBlank()) out.add(v)
+        }
+        out
+    }.getOrDefault(emptyList())
+
+    private fun encodePlaylists(list: List<IptvPlaylist>): String {
+        val arr = JSONArray()
+        for (p in list) {
+            val obj = JSONObject()
+            obj.put("id", p.id)
+            obj.put("name", p.name)
+            obj.put("url", p.url)
+            obj.put("sourceType", p.sourceType)
+            if (p.fileName != null) obj.put("fileName", p.fileName)
+            obj.put("enabled", p.enabled)
+            if (p.epgUrl != null) obj.put("epgUrl", p.epgUrl)
+            val epgArr = JSONArray()
+            for (u in p.detectedEpgUrls) epgArr.put(u)
+            obj.put("detectedEpgUrls", epgArr)
+            obj.put("isDefault", p.isDefault)
+            arr.put(obj)
+        }
+        return arr.toString()
+    }
+
+    private fun decodePlaylists(raw: String, scope: PlaylistScope): List<IptvPlaylist> = runCatching {
+        val arr = JSONArray(raw)
+        val out = ArrayList<IptvPlaylist>(arr.length())
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val id = obj.optString("id")
+            val name = obj.optString("name")
+            if (id.isBlank() || name.isBlank()) continue
+            val epgArr = obj.optJSONArray("detectedEpgUrls")
+            val detected = ArrayList<String>()
+            if (epgArr != null) {
+                for (j in 0 until epgArr.length()) {
+                    val u = epgArr.optString(j)
+                    if (u.isNotBlank()) detected.add(u)
                 }
+            }
+            out.add(
+                IptvPlaylist(
+                    id = id,
+                    name = name,
+                    url = obj.optString("url"),
+                    sourceType = obj.optString("sourceType", "url"),
+                    fileName = obj.optString("fileName").ifBlank { null },
+                    scope = scope,
+                    enabled = obj.optBoolean("enabled", true),
+                    epgUrl = obj.optString("epgUrl").ifBlank { null },
+                    detectedEpgUrls = detected,
+                    isDefault = obj.optBoolean("isDefault", false)
+                )
             )
         }
-        context.cinemaStore.edit { prefs ->
-            prefs[Keys.CUSTOM_SERVERS] = arr.toString()
+        out
+    }.getOrDefault(emptyList())
+
+    private fun encodeChannels(list: List<IptvChannel>): String {
+        val arr = JSONArray()
+        for (c in list) {
+            val obj = JSONObject()
+            obj.put("id", c.id)
+            obj.put("playlistId", c.playlistId)
+            obj.put("playlistName", c.playlistName)
+            obj.put("name", c.name)
+            obj.put("category", c.category)
+            if (c.logoUrl != null) obj.put("logoUrl", c.logoUrl)
+            if (c.tvgId != null) obj.put("tvgId", c.tvgId)
+            if (c.tvgName != null) obj.put("tvgName", c.tvgName)
+            if (c.language != null) obj.put("language", c.language)
+            if (c.country != null) obj.put("country", c.country)
+            obj.put("streamUrl", c.streamUrl)
+            if (c.httpReferrer != null) obj.put("httpReferrer", c.httpReferrer)
+            if (c.userAgent != null) obj.put("userAgent", c.userAgent)
+            arr.put(obj)
         }
+        return arr.toString()
     }
 
-    suspend fun saveImportedChannels(channels: List<LiveChannel>) {
-        val arr = JSONArray()
-        channels.take(300).forEach { c ->
-            arr.put(
-                JSONObject().apply {
-                    put("id", c.id)
-                    put("name", c.name)
-                    put("category", c.category)
-                    put("language", c.language.code)
-                    put("logoText", c.logoText)
-                    put("logoUrl", c.logoUrl.orEmpty())
-                    put("accentColor", c.accentColor)
-                    put("streamUrl", c.streamUrl)
-                    put("serverId", c.serverId)
-                    put("isBangladeshFeatured", c.isBangladeshFeatured)
-                }
+    private fun decodeChannels(raw: String, scope: PlaylistScope): List<IptvChannel> = runCatching {
+        val arr = JSONArray(raw)
+        val out = ArrayList<IptvChannel>(arr.length())
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val streamUrl = obj.optString("streamUrl")
+            if (!isSafeHttpUrl(streamUrl)) continue
+            out.add(
+                IptvChannel(
+                    id = obj.optString("id"),
+                    playlistId = obj.optString("playlistId"),
+                    playlistName = obj.optString("playlistName"),
+                    scope = scope,
+                    name = obj.optString("name"),
+                    category = obj.optString("category", "General"),
+                    logoUrl = obj.optString("logoUrl").ifBlank { null },
+                    tvgId = obj.optString("tvgId").ifBlank { null },
+                    tvgName = obj.optString("tvgName").ifBlank { null },
+                    language = obj.optString("language").ifBlank { null },
+                    country = obj.optString("country").ifBlank { null },
+                    streamUrl = streamUrl,
+                    httpReferrer = obj.optString("httpReferrer").ifBlank { null },
+                    userAgent = obj.optString("userAgent").ifBlank { null }
+                )
             )
         }
-        context.cinemaStore.edit { prefs ->
-            prefs[Keys.IMPORTED_CHANNELS] = arr.toString()
-        }
-    }
-
-    suspend fun clearHistoryAndCache() {
-        context.cinemaStore.edit { prefs ->
-            prefs.asMap().keys.filter { it.name.startsWith("pos_") }.forEach { prefs.remove(it) }
-            prefs.remove(Keys.IMPORTED_CHANNELS)
-        }
-        runCatching { context.cacheDir.deleteRecursively() }
-    }
+        out
+    }.getOrDefault(emptyList())
 }

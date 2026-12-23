@@ -1,1005 +1,1148 @@
-/**
- * @license
- * SPDX-License-Identifier: Apache-2.0
- */
-
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
-  Bookmark,
-  ChevronLeft,
-  ChevronRight,
-  Clapperboard,
-  Film,
-  Globe,
+  Download,
+  ExternalLink,
+  EyeOff,
+  FolderArchive,
   Home,
-  Info,
-  Play,
-  Plus,
-  Check,
+  ListVideo,
+  Menu,
+  Mic,
+  RefreshCw,
+  RotateCcw,
   Search,
   Settings,
+  Star,
   Tv,
+  X,
 } from 'lucide-react';
-import {
-  ActivePlayback,
-  ActiveTab,
-  EpisodeItem,
-  LANGUAGE_LABELS,
-  LanguageCode,
-  LiveChannel,
-  MediaItem,
-  MediaSource,
-} from './types/cinema';
-import {
-  ALL_GENRES,
-  formatRuntime,
-  mergeDuplicateCatalog,
-  sortByLanguagePriority,
-} from './data/catalog';
-import { useCinemaStore } from './hooks/useCinemaStore';
-import { PosterCard } from './components/PosterCard';
-import { DetailsModal } from './components/DetailsModal';
-import { VideoPlayerOverlay } from './components/VideoPlayerOverlay';
-import { LiveTvView } from './components/LiveTvView';
-import { SearchView } from './components/SearchView';
-import { SettingsView } from './components/SettingsView';
-import { OverviewPage } from './components/OverviewPage';
-import { LanguageOnboarding } from './components/LanguageOnboarding';
+import { ChannelCard } from './components/ChannelCard';
+import { IncognitoView } from './components/IncognitoView';
+import { PlaylistsView } from './components/PlaylistsView';
+import { WatchView } from './components/WatchView';
+import { APK_DOWNLOAD_URL, REPO_URL } from './data/defaultPlaylists';
+import { useIptvStore } from './hooks/useIptvStore';
+import type { IptvChannel, MaxLatencyOption, NavSection, ThumbnailSize } from './types/iptv';
 
-function HorizontalRow({
-  title,
-  subtitle,
-  children,
-}: {
-  title: string;
-  subtitle?: string;
-  children: React.ReactNode;
-}) {
-  const scrollRef = useRef<HTMLDivElement | null>(null);
-
-  const slide = (dir: -1 | 1) => {
-    scrollRef.current?.scrollBy({ left: dir * 640, behavior: 'smooth' });
-  };
-
-  return (
-    <section className="space-y-3">
-      <div className="flex items-end justify-between gap-4 px-6 sm:px-8">
-        <div>
-          <h2 className="font-display text-lg font-semibold tracking-tight text-[#f5f5f7]">
-            {title}
-          </h2>
-          {subtitle && <p className="text-xs text-[#b4b4be]">{subtitle}</p>}
-        </div>
-        <div className="hidden items-center gap-1.5 sm:flex">
-          <button
-            type="button"
-            onClick={() => slide(-1)}
-            aria-label={`Scroll ${title} left`}
-            className="flex h-8 w-8 items-center justify-center rounded-full border border-white/10 bg-[#141418] text-[#b4b4be] transition-colors hover:border-white/30 hover:text-white"
-          >
-            <ChevronLeft className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => slide(1)}
-            aria-label={`Scroll ${title} right`}
-            className="flex h-8 w-8 items-center justify-center rounded-full border border-white/10 bg-[#141418] text-[#b4b4be] transition-colors hover:border-white/30 hover:text-white"
-          >
-            <ChevronRight className="h-4 w-4" />
-          </button>
-        </div>
-      </div>
-
-      <div
-        ref={scrollRef}
-        className="tv-row-scroll flex gap-4 overflow-x-auto px-6 py-2 sm:px-8"
-      >
-        {children}
-      </div>
-    </section>
-  );
-}
-
-const HOME_CHIPS = [
-  'All',
-  'Hindi',
-  'Bangla',
-  'English',
-  'Chinese',
-  'Movies',
-  'Series',
-  'Thriller',
-  'Drama',
-  'Sci-Fi',
-  'Action',
-] as const;
+const LATENCY_OPTIONS: Array<{ value: MaxLatencyOption; label: string; desc: string }> = [
+  { value: 0, label: 'Any', desc: 'All working channels' },
+  { value: 800, label: '≤ 800ms', desc: 'Good quality' },
+  { value: 400, label: '≤ 400ms', desc: 'Fast & smooth' },
+  { value: 200, label: '≤ 200ms', desc: 'Lowest latency' },
+];
 
 export default function App() {
-  const store = useCinemaStore();
-  const [activeTab, setActiveTab] = useState<ActiveTab>('home');
-  const [settingsSection, setSettingsSection] = useState<'servers' | 'preferences' | 'export'>('servers');
-  const [activeChip, setActiveChip] = useState<string>('All');
-  const [selectedItem, setSelectedItem] = useState<MediaItem | null>(null);
-  const [playback, setPlayback] = useState<ActivePlayback | null>(null);
-  const [searchSeed, setSearchSeed] = useState<{ query: string; genre: string }>({
-    query: '',
-    genre: 'All',
-  });
-  const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
-  const [showLangModal, setShowLangModal] = useState(false);
-  const autoCheckedRef = useRef(false);
+  const store = useIptvStore();
 
-  // Automatically check every untested server on launch so ONLY playable items appear.
+  const [nav, setNav] = useState<NavSection>('home');
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedCategory, setSelectedCategory] = useState('All');
+  const [activeWatch, setActiveWatch] = useState<{
+    channel: IptvChannel;
+    scope: 'standard' | 'incognito';
+  } | null>(null);
+  const [voiceActive, setVoiceActive] = useState(false);
+
+  const isSmall = store.thumbnailSize === 'small';
+  const gridClass = isSmall
+    ? 'grid grid-cols-2 gap-x-3 gap-y-4 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6'
+    : 'grid grid-cols-1 gap-x-4 gap-y-6 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4';
+
+  // Row caps: Favorites max 2 rows, Recently watched max 1 row
+  const favRowCap = isSmall ? 12 : 8;
+  const recentRowCap = isSmall ? 6 : 4;
+  const pageBatchSize = isSmall ? 36 : 24;
+  const [visibleLimit, setVisibleLimit] = useState(pageBatchSize);
+
   useEffect(() => {
-    if (autoCheckedRef.current) return;
-    autoCheckedRef.current = true;
-    const untested = store.servers.filter((s) => s.status === 'untested');
-    untested.forEach((srv) => {
-      void store.probeServerById(srv);
-    });
-  }, [store]);
+    setVisibleLimit(pageBatchSize);
+  }, [selectedCategory, store.maxLatencyMs, pageBatchSize]);
 
-  // Deduplicate across all servers, then STRICTLY keep ONLY titles playable on the current network.
-  const allMerged = useMemo(
-    () => mergeDuplicateCatalog(store.rawCatalog, store.servers),
-    [store.rawCatalog, store.servers]
-  );
+  const standardFavSet = useMemo(() => new Set(store.favorites), [store.favorites]);
+  const incFavSet = useMemo(() => new Set(store.incFavorites), [store.incFavorites]);
 
-  const playableCatalog = useMemo(
-    () => allMerged.filter((item) => item.playable !== false && item.sources.some((s) => s.reachable)),
-    [allMerged]
-  );
-
-  const prioritizedCatalog = useMemo(
-    () => sortByLanguagePriority(playableCatalog, store.prefs.languageOrder),
-    [playableCatalog, store.prefs.languageOrder]
-  );
-
-  // Apply YouTube-style top filter chip on Home
-  const chipFiltered = useMemo(() => {
-    if (activeChip === 'All') return prioritizedCatalog;
-    const langMap: Record<string, LanguageCode> = {
-      Hindi: 'hi',
-      Bangla: 'bn',
-      English: 'en',
-      Chinese: 'zh',
-    };
-    if (langMap[activeChip]) {
-      return prioritizedCatalog.filter((m) => m.originalLanguage === langMap[activeChip]);
-    }
-    if (activeChip === 'Movies') return prioritizedCatalog.filter((m) => m.type === 'movie');
-    if (activeChip === 'Series') return prioritizedCatalog.filter((m) => m.type === 'series');
-    return prioritizedCatalog.filter((m) => m.genres.includes(activeChip));
-  }, [prioritizedCatalog, activeChip]);
-
-  const movies = useMemo(
-    () => prioritizedCatalog.filter((m) => m.type === 'movie'),
-    [prioritizedCatalog]
-  );
-  const series = useMemo(
-    () => prioritizedCatalog.filter((m) => m.type === 'series'),
-    [prioritizedCatalog]
-  );
-
-  const bdFeaturedChannels = useMemo(
-    () => store.channels.filter((c) => c.isBangladeshFeatured !== false),
-    [store.channels]
-  );
-
-  const continueWatchingItems = useMemo(() => {
-    const entries = Object.values(store.progressMap).sort((a, b) => b.updatedAt - a.updatedAt);
-    const items: MediaItem[] = [];
-    for (const p of entries) {
-      const found = chipFiltered.find((m) => m.id === p.mediaId);
-      if (found) items.push(found);
-    }
-    return items;
-  }, [store.progressMap, chipFiltered]);
-
-  const trendingMovies = useMemo(
-    () => chipFiltered.filter((m) => m.type === 'movie').sort((a, b) => b.trendingScore - a.trendingScore),
-    [chipFiltered]
-  );
-  const trendingSeries = useMemo(
-    () => chipFiltered.filter((m) => m.type === 'series').sort((a, b) => b.trendingScore - a.trendingScore),
-    [chipFiltered]
-  );
-  const mostWatchedMovies = useMemo(
-    () => chipFiltered.filter((m) => m.type === 'movie').sort((a, b) => b.watchCount - a.watchCount),
-    [chipFiltered]
-  );
-  const mostWatchedSeries = useMemo(
-    () => chipFiltered.filter((m) => m.type === 'series').sort((a, b) => b.watchCount - a.watchCount),
-    [chipFiltered]
-  );
-  const recentlyAdded = useMemo(
-    () => [...chipFiltered].sort((a, b) => b.addedAt.localeCompare(a.addedAt)),
-    [chipFiltered]
-  );
-  const recommendedItems = useMemo(() => {
-    const savedLangs = new Set(
-      store.myList
-        .map((id) => playableCatalog.find((m) => m.id === id)?.originalLanguage)
-        .filter(Boolean)
+  // Apply user-selected maximum latency threshold to working channels
+  const latencyFilteredWorking = useMemo(() => {
+    if (store.maxLatencyMs === 0) return store.workingChannels;
+    return store.workingChannels.filter(
+      (ch) => ch.latencyMs === null || ch.latencyMs <= store.maxLatencyMs
     );
-    return [...chipFiltered].sort((a, b) => {
-      const aMatch = savedLangs.has(a.originalLanguage) ? 1 : 0;
-      const bMatch = savedLangs.has(b.originalLanguage) ? 1 : 0;
-      if (aMatch !== bMatch) return bMatch - aMatch;
-      return b.rating - a.rating;
+  }, [store.maxLatencyMs, store.workingChannels]);
+
+  const filteredOutByLatency = Math.max(0, store.workingChannels.length - latencyFilteredWorking.length);
+
+  // Categories derived strictly from latency-qualified working standard channels
+  const categories = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const ch of latencyFilteredWorking) {
+      const cat = ch.category || 'General';
+      counts.set(cat, (counts.get(cat) ?? 0) + 1);
+    }
+    const sorted = Array.from(counts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 18)
+      .map(([cat]) => cat);
+    return ['All', ...sorted];
+  }, [latencyFilteredWorking]);
+
+  const filteredHomeWorking = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return latencyFilteredWorking.filter((ch) => {
+      if (selectedCategory !== 'All' && ch.category !== selectedCategory) return false;
+      if (!q) return true;
+      return (
+        ch.name.toLowerCase().includes(q) ||
+        ch.category.toLowerCase().includes(q) ||
+        ch.playlistName.toLowerCase().includes(q)
+      );
     });
-  }, [chipFiltered, store.myList, playableCatalog]);
+  }, [latencyFilteredWorking, searchQuery, selectedCategory]);
 
-  const myListItems = useMemo(
-    () => playableCatalog.filter((m) => store.myList.includes(m.id)),
-    [playableCatalog, store.myList]
-  );
+  const searchResults = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    // Standard search ONLY searches working standard channels (never Incognito)
+    if (!q) return latencyFilteredWorking.slice(0, pageBatchSize);
+    return latencyFilteredWorking.filter(
+      (ch) =>
+        ch.name.toLowerCase().includes(q) ||
+        ch.category.toLowerCase().includes(q) ||
+        ch.playlistName.toLowerCase().includes(q)
+    );
+  }, [latencyFilteredWorking, pageBatchSize, searchQuery]);
 
-  const featuredItem = useMemo(
-    () =>
-      chipFiltered.find((m) => m.featured) ??
-      chipFiltered[0] ??
-      prioritizedCatalog[0],
-    [chipFiltered, prioritizedCatalog]
-  );
+  const workingById = useMemo(() => new Map(store.workingChannels.map((c) => [c.id, c])), [store.workingChannels]);
 
-  const reachableServerCount = useMemo(
-    () => store.servers.filter((s) => s.enabled && s.status === 'available').length,
-    [store.servers]
-  );
+  const recentWorking = useMemo(() => {
+    return store.recentIds
+      .map((id) => workingById.get(id))
+      .filter((c): c is IptvChannel => c !== undefined)
+      .slice(0, recentRowCap);
+  }, [recentRowCap, store.recentIds, workingById]);
 
-  const startPlayback = useCallback(
-    (item: MediaItem, source?: MediaSource, episode?: EpisodeItem) => {
-      const chosenSource =
-        source ??
-        episode?.sources.find((s) => s.reachable) ??
-        item.sources.find((s) => s.reachable) ??
-        item.sources[0];
-      if (!chosenSource) return;
-      setSelectedItem(null);
-      setPlayback({ media: item, source: chosenSource, episode });
-    },
-    []
-  );
+  const frequentWorking = useMemo(() => {
+    return store.frequentChannels
+      .filter((ch) => workingById.has(ch.id))
+      .slice(0, recentRowCap);
+  }, [recentRowCap, store.frequentChannels, workingById]);
 
-  const playLiveChannel = useCallback((channel: LiveChannel) => {
-    const syntheticMedia: MediaItem = {
-      id: `live-${channel.id}`,
-      title: channel.name,
-      type: 'movie',
-      originalLanguage: channel.language,
-      availableAudio: [channel.language],
-      availableSubtitles: [],
-      genres: [channel.category],
-      year: 2026,
-      rating: 0,
-      runtimeMinutes: 0,
-      cast: [],
-      synopsis: 'Live TV channel',
-      posterTheme: { from: '#141418', via: '#1f1f26', to: '#0a0a0c', accent: channel.accent, motif: 'pulse' },
-      sources: [
-        {
-          id: channel.id,
-          serverId: channel.serverId,
-          serverName: 'Live TV',
-          protocol: 'hls',
-          streamUrl: channel.streamUrl,
-          quality: '1080p',
-          reachable: true,
-          latencyMs: 50,
-        },
-      ],
-      trendingScore: 0,
-      watchCount: 0,
-      addedAt: '',
-      playable: true,
-    };
-    setPlayback({
-      media: syntheticMedia,
-      source: syntheticMedia.sources[0],
-      liveChannel: channel,
-    });
-  }, []);
+  const handleHideFromWatch = (scope: 'standard' | 'incognito', channelId: string) => {
+    store.hideChannel(scope, channelId);
+    const pool =
+      scope === 'incognito'
+        ? store.incWorkingChannels.filter((c) => c.id !== channelId)
+        : latencyFilteredWorking.filter((c) => c.id !== channelId);
+    if (pool.length > 0) {
+      setActiveWatch({ channel: pool[0], scope });
+    } else {
+      setActiveWatch(null);
+    }
+  };
 
-  const handleNextEpisode = useMemo(() => {
-    if (!playback?.episode || !playback.media.seasons) return undefined;
-    const flat: EpisodeItem[] = playback.media.seasons.flatMap((s) => s.episodes);
-    const idx = flat.findIndex((e) => e.id === playback.episode?.id);
-    if (idx < 0 || idx >= flat.length - 1) return undefined;
-    const nextEp = flat[idx + 1];
-    return () => {
-      startPlayback(playback.media, nextEp.sources[0] ?? playback.media.sources[0], nextEp);
-    };
-  }, [playback, startPlayback]);
+  const openWatch = (channel: IptvChannel, scope: 'standard' | 'incognito') => {
+    store.recordWatch(scope, channel.id);
+    setActiveWatch({ channel, scope });
+    setMobileMenuOpen(false);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
 
-  const handleBack = useCallback(() => {
-    if (playback) { setPlayback(null); return; }
-    if (selectedItem) { setSelectedItem(null); return; }
-    if (showLangModal) { setShowLangModal(false); return; }
-    if (activeTab !== 'home') { setActiveTab('home'); }
-  }, [playback, selectedItem, showLangModal, activeTab]);
+  const handleNavigate = (section: NavSection) => {
+    setActiveWatch(null);
+    setNav(section);
+    setMobileMenuOpen(false);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
 
-  // Spatial D-pad arrow navigation matching Xiaomi TV Box remote behavior.
-  // Never intercepts Home, Volume +/-, Netflix, Prime Video, YouTube, or Apps.
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (playback) return;
-      const target = e.target as HTMLElement | null;
-      const isTyping =
-        target?.tagName === 'INPUT' ||
-        target?.tagName === 'TEXTAREA' ||
-        target?.tagName === 'SELECT';
-
-      if ((e.key === 'Escape' || e.key === 'Backspace' || e.key === 'BrowserBack') && !isTyping) {
-        if (selectedItem || showLangModal || activeTab !== 'home') {
-          e.preventDefault();
-          handleBack();
-        }
-        return;
-      }
-
-      if (e.key === 'NumpadEnter' && !isTyping) {
-        const active = document.activeElement as HTMLElement | null;
-        if (active && active !== document.body) {
-          e.preventDefault();
-          active.click();
-        }
-        return;
-      }
-
-      if (isTyping) return;
-      if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) return;
-
-      const focusables = Array.from(
-        document.querySelectorAll<HTMLElement>('[data-tv-focusable="true"]')
-      ).filter((el) => {
-        const rect = el.getBoundingClientRect();
-        return rect.width > 0 && rect.height > 0;
-      });
-      if (focusables.length === 0) return;
-
-      const current = document.activeElement as HTMLElement | null;
-      if (!current || !focusables.includes(current)) {
-        e.preventDefault();
-        focusables[0].focus();
-        focusables[0].scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
-        return;
-      }
-
-      const cRect = current.getBoundingClientRect();
-      const cx = cRect.left + cRect.width / 2;
-      const cy = cRect.top + cRect.height / 2;
-
-      let best: HTMLElement | null = null;
-      let bestScore = Infinity;
-
-      for (const el of focusables) {
-        if (el === current) continue;
-        const r = el.getBoundingClientRect();
-        const ex = r.left + r.width / 2;
-        const ey = r.top + r.height / 2;
-        const dx = ex - cx;
-        const dy = ey - cy;
-
-        if (e.key === 'ArrowRight' && dx <= 10) continue;
-        if (e.key === 'ArrowLeft' && dx >= -10) continue;
-        if (e.key === 'ArrowDown' && dy <= 10) continue;
-        if (e.key === 'ArrowUp' && dy >= -10) continue;
-
-        const isHorizontal = e.key === 'ArrowLeft' || e.key === 'ArrowRight';
-        const primary = isHorizontal ? Math.abs(dx) : Math.abs(dy);
-        const secondary = isHorizontal ? Math.abs(dy) : Math.abs(dx);
-        const score = primary + secondary * 2.5;
-
-        if (score < bestScore) {
-          bestScore = score;
-          best = el;
-        }
-      }
-
-      if (best) {
-        e.preventDefault();
-        best.focus();
-        best.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
-      }
-    };
-
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [playback, selectedItem, showLangModal, activeTab, handleBack]);
-
-  const triggerVoiceSearch = (onResult?: (text: string) => void) => {
+  const handleVoiceSearch = () => {
     const win = window as unknown as {
       SpeechRecognition?: new () => {
         lang: string;
         interimResults: boolean;
-        onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
-        onerror: (() => void) | null;
+        onresult: (ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void;
+        onend: () => void;
+        onerror: () => void;
         start: () => void;
       };
       webkitSpeechRecognition?: new () => {
         lang: string;
         interimResults: boolean;
-        onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
-        onerror: (() => void) | null;
+        onresult: (ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void;
+        onend: () => void;
+        onerror: () => void;
         start: () => void;
       };
     };
-    const SpeechRec = win.SpeechRecognition ?? win.webkitSpeechRecognition;
-    if (!SpeechRec) {
-      setVoiceNotice('Voice search is unavailable in this browser. Opening TV keyboard.');
-      setActiveTab('search');
-      window.setTimeout(() => setVoiceNotice(null), 3500);
-      return;
-    }
+    const Rec = win.SpeechRecognition || win.webkitSpeechRecognition;
+    if (!Rec) return;
     try {
-      const rec = new SpeechRec();
-      rec.lang = 'en-US';
-      rec.interimResults = false;
-      rec.onresult = (ev) => {
+      const recognition = new Rec();
+      recognition.lang = 'en-US';
+      recognition.interimResults = false;
+      setVoiceActive(true);
+      recognition.onresult = (ev) => {
         const transcript = ev.results?.[0]?.[0]?.transcript ?? '';
-        if (onResult) onResult(transcript);
-        else {
-          setSearchSeed({ query: transcript, genre: 'All' });
-          setActiveTab('search');
+        if (transcript) {
+          setSearchQuery(transcript);
+          setActiveWatch(null);
+          setNav('search');
         }
       };
-      rec.onerror = () => {
-        setVoiceNotice('Could not capture voice. Use the on-screen keyboard instead.');
-        window.setTimeout(() => setVoiceNotice(null), 3000);
-      };
-      rec.start();
+      recognition.onend = () => setVoiceActive(false);
+      recognition.onerror = () => setVoiceActive(false);
+      recognition.start();
     } catch {
-      setActiveTab('search');
+      setVoiceActive(false);
     }
   };
 
-  const navItems: Array<{ id: ActiveTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
-    { id: 'search', label: 'Search', icon: Search },
+  const watchQueue = useMemo(() => {
+    if (!activeWatch) return [];
+    if (activeWatch.scope === 'incognito') {
+      return store.incWorkingChannels.length > 0 ? store.incWorkingChannels : store.incChannels;
+    }
+    const sameCat = latencyFilteredWorking.filter((c) => c.category === activeWatch.channel.category);
+    const others = latencyFilteredWorking.filter((c) => c.category !== activeWatch.channel.category);
+    return sameCat.length > 0 ? [...sameCat, ...others] : latencyFilteredWorking;
+  }, [activeWatch, latencyFilteredWorking, store.incChannels, store.incWorkingChannels]);
+
+  const navItems: Array<{ id: NavSection; label: string; icon: typeof Home; count?: number }> = [
     { id: 'home', label: 'Home', icon: Home },
-    { id: 'live', label: 'Live TV', icon: Tv },
-    { id: 'movies', label: 'Movies', icon: Film },
-    { id: 'series', label: 'Series', icon: Clapperboard },
-    { id: 'mylist', label: 'My List', icon: Bookmark },
-    { id: 'overview', label: 'Download', icon: Globe },
-    { id: 'settings', label: 'Settings', icon: Settings },
+    { id: 'favorites', label: 'Favorites', icon: Star, count: store.favoriteChannels.length || undefined },
+    { id: 'playlists', label: 'Playlists', icon: ListVideo, count: store.playlists.length || undefined },
+    { id: 'search', label: 'Search', icon: Search },
   ];
 
+  const isIncognitoScreen = nav === 'incognito' || activeWatch?.scope === 'incognito';
+
+  const scanPct =
+    store.scanProgress.total > 0
+      ? Math.min(100, Math.round((store.scanProgress.checked / store.scanProgress.total) * 100))
+      : 0;
+
   return (
-    <div className="min-h-screen bg-[#0a0a0c] text-[#f5f5f7]">
-      {/* YouTube TV Left Navigation Sidebar Rail */}
-      <aside
-        aria-label="Primary navigation"
-        className="fixed inset-y-0 left-0 z-30 hidden w-[76px] flex-col items-center border-r border-white/8 bg-[#0e0e12] py-5 transition-[width] duration-200 hover:w-[196px] md:flex group/rail overflow-hidden"
+    <div
+      className={`min-h-screen transition-colors ${
+        isIncognitoScreen ? 'bg-[#0b0b12] text-[#f5f5f7]' : 'bg-[#0a0a0c] text-[#f5f5f7]'
+      }`}
+    >
+      {/* YouTube-style 3-zone top bar */}
+      <header
+        className={`sticky top-0 z-40 flex h-14 items-center justify-between gap-3 border-b px-3 backdrop-blur-md lg:px-4 ${
+          isIncognitoScreen
+            ? 'border-indigo-400/20 bg-[#0d0d16]/95'
+            : 'border-white/8 bg-[#0a0a0c]/95'
+        }`}
       >
-        <button
-          type="button"
-          onClick={() => setActiveTab('home')}
-          className="mb-6 flex w-full items-center gap-3 px-5 text-left outline-none"
-        >
-          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#e50914] font-display text-sm font-bold text-white">
-            C
-          </span>
-          <span className="whitespace-nowrap font-display text-lg font-bold tracking-tight text-[#f5f5f7] opacity-0 transition-opacity duration-150 group-hover/rail:opacity-100">
-            CinemaHub
-          </span>
-        </button>
+        {/* Left: menu toggle + brand */}
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              if (window.innerWidth < 1024) setMobileMenuOpen((v) => !v);
+              else setSidebarOpen((v) => !v);
+            }}
+            aria-label="Toggle navigation"
+            className="flex h-9 w-9 items-center justify-center rounded-full text-white/85 hover:bg-white/10 hover:text-white"
+          >
+            <Menu className="h-5 w-5" />
+          </button>
 
-        <nav className="flex w-full flex-1 flex-col gap-1.5 px-3">
-          {navItems.map((nav) => {
-            const Icon = nav.icon;
-            const active = activeTab === nav.id;
-            return (
-              <button
-                key={nav.id}
-                type="button"
-                data-tv-focusable="true"
-                onClick={() => {
-                  if (nav.id === 'settings') setSettingsSection('servers');
-                  setActiveTab(nav.id);
-                }}
-                title={nav.label}
-                className={`flex h-11 w-full items-center gap-3.5 rounded-lg px-3.5 text-sm font-medium outline-none transition-colors focus:ring-2 focus:ring-white ${
-                  active
-                    ? 'bg-white/15 text-[#f5f5f7]'
-                    : 'text-[#b4b4be] hover:bg-white/8 hover:text-white'
-                }`}
-              >
-                <Icon className={`h-5 w-5 shrink-0 ${active ? 'text-[#e50914]' : ''}`} />
-                <span className="whitespace-nowrap opacity-0 transition-opacity duration-150 group-hover/rail:opacity-100">
-                  {nav.label}
-                </span>
-              </button>
-            );
-          })}
-        </nav>
-
-        <div className="w-full px-3 pt-4 border-t border-white/8 text-center">
-          <span className="font-mono text-[10px] text-[#71717a] opacity-0 transition-opacity duration-150 group-hover/rail:opacity-100">
-            Mi Remote Ready
-          </span>
-        </div>
-      </aside>
-
-      {/* Mobile Bottom Nav */}
-      <nav className="fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t border-white/10 bg-[#0e0e12]/95 py-2 text-[11px] md:hidden">
-        {navItems.slice(0, 5).map((nav) => {
-          const Icon = nav.icon;
-          const active = activeTab === nav.id;
-          return (
-            <button
-              key={nav.id}
-              type="button"
-              onClick={() => setActiveTab(nav.id)}
-              className={`flex flex-col items-center gap-0.5 ${active ? 'text-[#e50914]' : 'text-[#b4b4be]'}`}
+          <button
+            type="button"
+            onClick={() => handleNavigate('home')}
+            className="flex items-center gap-2 whitespace-nowrap pr-2"
+          >
+            <span
+              className={`flex h-7 w-7 items-center justify-center rounded-lg ${
+                isIncognitoScreen ? 'bg-indigo-500' : 'bg-[#e50914]'
+              }`}
             >
-              <Icon className="h-4 w-4" />
-              <span>{nav.label}</span>
-            </button>
-          );
-        })}
-        <button
-          type="button"
-          onClick={() => setActiveTab('settings')}
-          className={`flex flex-col items-center gap-0.5 ${activeTab === 'settings' ? 'text-[#e50914]' : 'text-[#b4b4be]'}`}
-        >
-          <Settings className="h-4 w-4" />
-          <span>Settings</span>
-        </button>
-      </nav>
-
-      {voiceNotice && (
-        <div className="fixed left-1/2 top-6 z-50 -translate-x-1/2 rounded-lg border border-white/15 bg-[#141418] px-4 py-2 text-xs text-[#f5f5f7] shadow-xl">
-          {voiceNotice}
+              <Tv className="h-4 w-4 text-white" />
+            </span>
+            <span className="font-display text-[17px] font-bold tracking-tight text-white">
+              IPTV
+            </span>
+          </button>
         </div>
-      )}
 
-      {/* Main Content Area shifted beside the YouTube TV left rail */}
-      <div className="md:pl-[76px]">
-        <main className="pb-20">
-          {activeTab === 'home' && (
-            <>
-              {/* YouTube TV Top Filter Chip Strip */}
-              <div className="sticky top-0 z-20 flex items-center justify-between gap-4 border-b border-white/8 bg-[#0a0a0c]/95 px-6 py-3 backdrop-blur-sm sm:px-8">
-                <div className="tv-row-scroll flex items-center gap-2 overflow-x-auto">
-                  {HOME_CHIPS.map((chip) => (
-                    <button
-                      key={chip}
-                      type="button"
-                      data-tv-focusable="true"
-                      onClick={() => setActiveChip(chip)}
-                      className={`whitespace-nowrap shrink-0 rounded-lg px-3.5 py-1.5 text-xs font-medium outline-none transition-colors focus:ring-2 focus:ring-white ${
-                        activeChip === chip
-                          ? 'bg-[#f5f5f7] text-[#0a0a0c]'
-                          : 'bg-[#1a1a20] text-[#b4b4be] hover:bg-white/15 hover:text-white'
-                      }`}
-                    >
-                      {chip}
-                    </button>
-                  ))}
-                </div>
+        {/* Center: YouTube search bar */}
+        {!isIncognitoScreen && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              setActiveWatch(null);
+              setNav('search');
+            }}
+            className="hidden max-w-xl flex-1 items-center gap-2 md:flex"
+          >
+            <div className="flex flex-1 items-center overflow-hidden rounded-full bg-[#141418] ring-1 ring-white/12 focus-within:ring-white/30">
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search working IPTV channels, categories, playlists..."
+                className="w-full bg-transparent px-4 py-1.5 text-sm text-white placeholder-[#8e8e9a] outline-none"
+              />
+              {searchQuery && (
                 <button
                   type="button"
-                  onClick={() => {
-                    setSettingsSection('servers');
-                    setActiveTab('settings');
-                  }}
-                  className="hidden shrink-0 whitespace-nowrap font-mono text-[11px] tabular-nums text-[#b4b4be] hover:text-white lg:inline"
+                  onClick={() => setSearchQuery('')}
+                  aria-label="Clear search"
+                  className="px-2 text-[#9b9ba8] hover:text-white"
                 >
-                  {reachableServerCount}/{store.servers.length} servers playable
+                  <X className="h-4 w-4" />
                 </button>
-              </div>
+              )}
+              <button
+                type="submit"
+                aria-label="Search"
+                className="border-l border-white/10 bg-white/6 px-4 py-1.5 text-white/85 hover:bg-white/12 hover:text-white"
+              >
+                <Search className="h-4 w-4" />
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={handleVoiceSearch}
+              title="Voice search"
+              aria-label="Voice search"
+              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors ${
+                voiceActive ? 'bg-[#e50914] text-white' : 'bg-[#141418] text-white/80 hover:bg-white/12 hover:text-white'
+              }`}
+            >
+              <Mic className="h-4 w-4" />
+            </button>
+          </form>
+        )}
 
-              {/* Compact YouTube TV Widescreen Hero Banner */}
-              {featuredItem && (
-                <section className="px-6 pt-5 sm:px-8">
-                  <div className="relative overflow-hidden rounded-2xl border border-white/10 bg-[#141418]">
-                    <img
-                      src={featuredItem.backdropUrl ?? featuredItem.posterUrl}
-                      alt={featuredItem.title}
-                      referrerPolicy="no-referrer"
-                      className="h-[320px] w-full object-cover sm:h-[380px]"
-                    />
-                    <div className="absolute inset-0 bg-gradient-to-t from-[#0a0a0c] via-[#0a0a0c]/45 to-transparent" />
-                    <div className="absolute inset-0 bg-gradient-to-r from-[#0a0a0c]/90 via-[#0a0a0c]/45 to-transparent" />
+        {/* Right: compact utility controls */}
+        <div className="flex shrink-0 items-center gap-2">
+          {!isIncognitoScreen && (
+            <button
+              type="button"
+              onClick={() => void store.scanScopePlaylists('standard')}
+              disabled={store.scanProgress.active}
+              title="Rescan all enabled playlists"
+              className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-full bg-white/8 px-3 text-xs font-medium text-white hover:bg-white/14 disabled:opacity-60"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${store.scanProgress.active ? 'animate-spin' : ''}`} />
+              <span className="hidden sm:inline">
+                {store.scanProgress.active ? `${scanPct}%` : 'Scan'}
+              </span>
+            </button>
+          )}
+          <a
+            href={APK_DOWNLOAD_URL}
+            target="_blank"
+            rel="noreferrer"
+            className="hidden h-9 items-center gap-1.5 whitespace-nowrap rounded-full bg-[#e50914] px-3.5 text-xs font-semibold text-white hover:bg-[#cc0812] sm:inline-flex"
+          >
+            <Download className="h-3.5 w-3.5" />
+            TV APK
+          </a>
+        </div>
+      </header>
 
-                    <div className="absolute inset-x-0 bottom-0 p-6 sm:p-8">
-                      <div className="max-w-xl">
-                        <p className="font-mono text-xs tabular-nums text-[#f5f5f7]/80">
-                          {LANGUAGE_LABELS[featuredItem.originalLanguage]} · {featuredItem.year} ·{' '}
-                          {formatRuntime(featuredItem.runtimeMinutes)} · Rating {featuredItem.rating.toFixed(1)}
-                        </p>
-                        <h1 className="mt-1.5 font-display text-3xl font-bold tracking-tight text-[#f5f5f7] sm:text-4xl text-balance">
-                          {featuredItem.title}
-                        </h1>
-                        <p className="mt-2 line-clamp-2 text-sm text-[#d4d4d8]">
-                          {featuredItem.synopsis}
-                        </p>
+      {/* Mobile slide-over drawer */}
+      {mobileMenuOpen && (
+        <div className="fixed inset-0 z-50 flex lg:hidden">
+          <div className="fixed inset-0 bg-black/70" onClick={() => setMobileMenuOpen(false)} />
+          <aside className="relative z-10 flex w-64 flex-col bg-[#0e0e13] p-3 ring-1 ring-white/10">
+            <div className="mb-3 flex items-center justify-between px-2">
+              <span className="font-display text-base font-bold text-white">IPTV</span>
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(false)}
+                aria-label="Close menu"
+                className="rounded-lg p-1.5 text-white/80 hover:bg-white/10"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <nav className="flex flex-col gap-1">
+              {navItems.map((item) => {
+                const Icon = item.icon;
+                const active = !activeWatch && nav === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => handleNavigate(item.id)}
+                    className={`flex items-center justify-between rounded-lg px-3 py-2.5 text-sm font-medium whitespace-nowrap ${
+                      active ? 'bg-white/12 text-white' : 'text-[#c8c8d2] hover:bg-white/8'
+                    }`}
+                  >
+                    <span className="flex items-center gap-3">
+                      <Icon className="h-4 w-4" />
+                      {item.label}
+                    </span>
+                    {item.count !== undefined && (
+                      <span className="text-xs text-[#9b9ba8] tabular-nums">{item.count}</span>
+                    )}
+                  </button>
+                );
+              })}
+              <div className="my-2 border-t border-white/10" />
+              <button
+                type="button"
+                onClick={() => handleNavigate('incognito')}
+                className={`flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium whitespace-nowrap ${
+                  nav === 'incognito' ? 'bg-indigo-500/20 text-indigo-200' : 'text-[#c8c8d2] hover:bg-white/8'
+                }`}
+              >
+                <EyeOff className="h-4 w-4" />
+                Incognito
+              </button>
+              <button
+                type="button"
+                onClick={() => handleNavigate('settings')}
+                className={`flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium whitespace-nowrap ${
+                  nav === 'settings' ? 'bg-white/12 text-white' : 'text-[#c8c8d2] hover:bg-white/8'
+                }`}
+              >
+                <Settings className="h-4 w-4" />
+                Settings
+              </button>
+            </nav>
+          </aside>
+        </div>
+      )}
 
-                        <div className="mt-4 flex flex-wrap items-center gap-2.5">
-                          <button
-                            type="button"
-                            data-tv-focusable="true"
-                            onClick={() => startPlayback(featuredItem)}
-                            className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg bg-[#e50914] px-5 py-2.5 text-sm font-semibold text-white outline-none hover:bg-[#c80812] focus:ring-2 focus:ring-white"
-                          >
-                            <Play className="h-4 w-4 fill-current" />
-                            <span>Play Now</span>
-                          </button>
-                          <button
-                            type="button"
-                            data-tv-focusable="true"
-                            onClick={() => setSelectedItem(featuredItem)}
-                            className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg border border-white/25 bg-black/50 px-4 py-2.5 text-sm font-medium text-[#f5f5f7] outline-none hover:bg-white/20 focus:ring-2 focus:ring-white"
-                          >
-                            <Info className="h-4 w-4" />
-                            <span>Details</span>
-                          </button>
-                          <button
-                            type="button"
-                            data-tv-focusable="true"
-                            onClick={() => store.toggleMyList(featuredItem.id)}
-                            className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg border border-white/15 bg-black/50 px-4 py-2.5 text-sm font-medium text-[#f5f5f7] outline-none hover:bg-white/15 focus:ring-2 focus:ring-white"
-                          >
-                            {store.myList.includes(featuredItem.id) ? (
-                              <Check className="h-4 w-4" />
-                            ) : (
-                              <Plus className="h-4 w-4" />
-                            )}
-                            <span>{store.myList.includes(featuredItem.id) ? 'Saved' : 'My List'}</span>
-                          </button>
-                        </div>
-                      </div>
+      {/* Main layout with YouTube collapsible left rail */}
+      <div className="flex min-h-[calc(100vh-56px)]">
+        <aside
+          className={`hidden shrink-0 flex-col border-r border-white/8 py-3 transition-[width] duration-200 lg:flex ${
+            sidebarOpen ? 'w-56 px-2.5' : 'w-[72px] px-1.5'
+          } ${isIncognitoScreen ? 'bg-[#0d0d16]' : 'bg-[#0a0a0c]'}`}
+        >
+          <nav className="sticky top-[68px] flex flex-col gap-1">
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              const active = !activeWatch && nav === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => handleNavigate(item.id)}
+                  title={item.label}
+                  className={`flex items-center whitespace-nowrap rounded-lg text-sm font-medium transition-colors ${
+                    sidebarOpen ? 'justify-between px-3 py-2.5' : 'flex-col justify-center gap-1 py-2.5 text-[10px]'
+                  } ${
+                    active ? 'bg-white/12 text-white' : 'text-[#b4b4be] hover:bg-white/7 hover:text-white'
+                  }`}
+                >
+                  <span className={`flex items-center ${sidebarOpen ? 'gap-3' : 'flex-col gap-1'}`}>
+                    <Icon className="h-[18px] w-[18px] shrink-0" />
+                    <span>{item.label}</span>
+                  </span>
+                  {sidebarOpen && item.count !== undefined && (
+                    <span className="text-xs text-[#9b9ba8] tabular-nums">{item.count}</span>
+                  )}
+                </button>
+              );
+            })}
+
+            <div className="my-2 border-t border-white/10" />
+
+            <button
+              type="button"
+              onClick={() => handleNavigate('incognito')}
+              title="Incognito Mode"
+              className={`flex items-center whitespace-nowrap rounded-lg text-sm font-medium transition-colors ${
+                sidebarOpen ? 'justify-between px-3 py-2.5' : 'flex-col justify-center gap-1 py-2.5 text-[10px]'
+              } ${
+                nav === 'incognito'
+                  ? 'bg-indigo-500/20 text-indigo-200'
+                  : 'text-[#b4b4be] hover:bg-white/7 hover:text-white'
+              }`}
+            >
+              <span className={`flex items-center ${sidebarOpen ? 'gap-3' : 'flex-col gap-1'}`}>
+                <EyeOff className="h-[18px] w-[18px] shrink-0" />
+                <span>Incognito</span>
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleNavigate('settings')}
+              title="Settings"
+              className={`flex items-center whitespace-nowrap rounded-lg text-sm font-medium transition-colors ${
+                sidebarOpen ? 'gap-3 px-3 py-2.5' : 'flex-col justify-center gap-1 py-2.5 text-[10px]'
+              } ${
+                !activeWatch && nav === 'settings'
+                  ? 'bg-white/12 text-white'
+                  : 'text-[#b4b4be] hover:bg-white/7 hover:text-white'
+              }`}
+            >
+              <Settings className="h-[18px] w-[18px] shrink-0" />
+              <span>Settings</span>
+            </button>
+          </nav>
+        </aside>
+
+        {/* Content Area */}
+        <main className="min-w-0 flex-1">
+          {activeWatch ? (
+            <WatchView
+              channel={activeWatch.channel}
+              queue={watchQueue}
+              favorites={activeWatch.scope === 'incognito' ? incFavSet : standardFavSet}
+              epgMap={activeWatch.scope === 'incognito' ? store.incEpgMap : store.epgMap}
+              nowTick={store.nowTick}
+              incognito={activeWatch.scope === 'incognito'}
+              onBack={() => setActiveWatch(null)}
+              onSelectChannel={(ch) => openWatch(ch, activeWatch.scope)}
+              onToggleFavorite={(id) => store.toggleFavorite(activeWatch.scope, id)}
+              onHideChannel={(id) => handleHideFromWatch(activeWatch.scope, id)}
+            />
+          ) : (
+            <div className="mx-auto w-full max-w-[1680px] px-4 py-4 lg:px-6 lg:py-5">
+              {/* Non-blocking live scan bar */}
+              {!isIncognitoScreen && store.scanProgress.active && (
+                <div className="mb-4 rounded-xl bg-[#141418] px-4 py-2.5 ring-1 ring-white/8">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-medium text-white">{store.scanProgress.label}</span>
+                    <div className="flex items-center gap-3 text-[#b4b4be] tabular-nums">
+                      <span>
+                        {store.scanProgress.checked} / {store.scanProgress.total} ({scanPct}%)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => store.cancelScan('standard')}
+                        className="text-white/75 underline hover:text-white"
+                      >
+                        Stop
+                      </button>
                     </div>
                   </div>
-                </section>
+                  <div className="mt-2 h-1 overflow-hidden rounded-full bg-white/10">
+                    <div
+                      className="h-full bg-[#e50914] transition-all duration-200"
+                      style={{ width: `${Math.max(4, scanPct)}%` }}
+                    />
+                  </div>
+                </div>
               )}
 
-              {/* Exact 10 Home Screen Sections in User-Requested Order */}
-              <div className="space-y-9 pt-8">
-                {/* 1. Continue Watching */}
-                <HorizontalRow title="Continue Watching">
-                  {continueWatchingItems.length === 0 ? (
-                    <p className="py-3 text-sm text-[#b4b4be]">
-                      Start watching any playable movie or episode to resume it here.
+              {/* HOME (YouTube-style working-only front page with row caps & direct EPG on thumbnails) */}
+              {nav === 'home' && (
+                <div className="space-y-6">
+                  {/* Interactive category filter strip */}
+                  {categories.length > 1 && (
+                    <div className="tv-row-scroll flex items-center gap-2 overflow-x-auto pb-1">
+                      {categories.map((cat) => {
+                        const active = selectedCategory === cat;
+                        return (
+                          <button
+                            key={cat}
+                            type="button"
+                            onClick={() => setSelectedCategory(cat)}
+                            className={`whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                              active
+                                ? 'bg-[#f5f5f7] text-[#0a0a0c]'
+                                : 'bg-white/8 text-[#d4d4dc] hover:bg-white/14 hover:text-white'
+                            }`}
+                          >
+                            {cat}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* Pinned Favorites (capped to max 2 rows) */}
+                  {store.favoriteChannels.length > 0 && (
+                    <section className="space-y-3">
+                      <div className="flex items-center justify-between">
+                        <h2 className="font-display text-lg font-bold text-white">Favorites</h2>
+                        <button
+                          type="button"
+                          onClick={() => handleNavigate('favorites')}
+                          className="text-xs font-medium text-[#a6a6b2] hover:text-white"
+                        >
+                          View all ({store.favoriteChannels.length})
+                        </button>
+                      </div>
+                      <div className={gridClass}>
+                        {store.favoriteChannels.slice(0, favRowCap).map((ch) => (
+                          <ChannelCard
+                            key={`fav-${ch.id}`}
+                            channel={ch}
+                            isFavorite
+                            epgMap={store.epgMap}
+                            nowTick={store.nowTick}
+                            size={store.thumbnailSize}
+                            onWatch={(c) => openWatch(c, 'standard')}
+                            onToggleFavorite={(id) => store.toggleFavorite('standard', id)}
+                          />
+                        ))}
+                      </div>
+                    </section>
+                  )}
+
+                  {/* Recently watched (capped to max 1 row) */}
+                  {recentWorking.length > 0 && selectedCategory === 'All' && !searchQuery && (
+                    <section className="space-y-3">
+                      <h2 className="font-display text-lg font-bold text-white">Recently watched</h2>
+                      <div className={gridClass}>
+                        {recentWorking.slice(0, recentRowCap).map((ch) => (
+                          <ChannelCard
+                            key={`rec-${ch.id}`}
+                            channel={ch}
+                            isFavorite={standardFavSet.has(ch.id)}
+                            epgMap={store.epgMap}
+                            nowTick={store.nowTick}
+                            size={store.thumbnailSize}
+                            removeTitle="Remove from Recently watched"
+                            onRemove={() => store.removeFromRecent('standard', ch.id)}
+                            onWatch={(c) => openWatch(c, 'standard')}
+                            onToggleFavorite={(id) => store.toggleFavorite('standard', id)}
+                          />
+                        ))}
+                      </div>
+                    </section>
+                  )}
+
+                  {/* Frequently watched (capped to max 1 row) */}
+                  {frequentWorking.length > 0 && selectedCategory === 'All' && !searchQuery && (
+                    <section className="space-y-3">
+                      <h2 className="font-display text-lg font-bold text-white">Frequently watched</h2>
+                      <div className={gridClass}>
+                        {frequentWorking.slice(0, recentRowCap).map((ch) => {
+                          const count = store.watchCounts[ch.id] ?? 0;
+                          return (
+                            <ChannelCard
+                              key={`freq-${ch.id}`}
+                              channel={ch}
+                              isFavorite={standardFavSet.has(ch.id)}
+                              epgMap={store.epgMap}
+                              nowTick={store.nowTick}
+                              size={store.thumbnailSize}
+                              subtitleExtra={count > 0 ? `${count}× watched` : undefined}
+                              removeTitle="Remove from Frequently watched"
+                              onRemove={() => store.removeFromFrequent('standard', ch.id)}
+                              onWatch={(c) => openWatch(c, 'standard')}
+                              onToggleFavorite={(id) => store.toggleFavorite('standard', id)}
+                            />
+                          );
+                        })}
+                      </div>
+                    </section>
+                  )}
+
+                  {/* Working Live Channels (paginated, sorted fastest first) */}
+                  <section className="space-y-3">
+                    <div className="flex flex-wrap items-baseline justify-between gap-2">
+                      <h2 className="font-display text-lg font-bold text-white">
+                        {selectedCategory === 'All' ? 'Working Live Channels' : selectedCategory}
+                      </h2>
+                      <p className="text-xs text-[#9b9ba8] tabular-nums">
+                        Showing {Math.min(visibleLimit, filteredHomeWorking.length)} of {filteredHomeWorking.length}
+                        {store.selectedLanguages.length > 0 && store.filteredOutByLanguage > 0 && (
+                          <>
+                            {' · '}
+                            <button
+                              type="button"
+                              onClick={() => handleNavigate('settings')}
+                              className="underline hover:text-white"
+                            >
+                              {store.filteredOutByLanguage} filtered by language
+                            </button>
+                          </>
+                        )}
+                        {store.maxLatencyMs > 0 && (
+                          <>
+                            {' · '}≤ {store.maxLatencyMs}ms
+                            {filteredOutByLatency > 0 && (
+                              <>
+                                {' '}
+                                (
+                                <button
+                                  type="button"
+                                  onClick={() => handleNavigate('settings')}
+                                  className="underline hover:text-white"
+                                >
+                                  {filteredOutByLatency} slower hidden
+                                </button>
+                                )
+                              </>
+                            )}
+                          </>
+                        )}
+                        {store.nonWorkingChannels.length > 0 && (
+                          <>
+                            {' · '}
+                            <button
+                              type="button"
+                              onClick={() => handleNavigate('playlists')}
+                              className="underline hover:text-white"
+                            >
+                              {store.nonWorkingChannels.length} offline in Playlists
+                            </button>
+                          </>
+                        )}
+                      </p>
+                    </div>
+
+                    {filteredHomeWorking.length === 0 ? (
+                      <div className="rounded-xl bg-[#141418] px-6 py-14 text-center ring-1 ring-white/5">
+                        <Tv className="mx-auto h-9 w-9 text-white/35" />
+                        <p className="mt-3 text-sm font-semibold text-white">
+                          {store.scanProgress.active
+                            ? 'Scanning your playlists for live channels...'
+                            : filteredOutByLatency > 0
+                            ? 'No channels meet your current latency limit'
+                            : 'No working channels ready yet'}
+                        </p>
+                        <p className="mx-auto mt-1 max-w-md text-xs leading-relaxed text-[#9b9ba8]">
+                          {store.scanProgress.active
+                            ? 'Fastest working channels appear here first. Live show info shows directly on each thumbnail when guide data is available.'
+                            : filteredOutByLatency > 0
+                            ? 'Increase your maximum latency limit in Settings to show more working streams.'
+                            : 'Run a scan or check Playlists to inspect offline and BDIX/LAN-only streams.'}
+                        </p>
+                        {!store.scanProgress.active && (
+                          <div className="mt-4 flex flex-wrap justify-center gap-2">
+                            {filteredOutByLatency > 0 ? (
+                              <button
+                                type="button"
+                                onClick={() => store.setMaxLatencyMs(0)}
+                                className="rounded-lg bg-[#e50914] px-4 py-2 text-xs font-semibold text-white hover:bg-[#cc0812]"
+                              >
+                                Show all working speeds
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => void store.scanScopePlaylists('standard')}
+                                className="rounded-lg bg-[#e50914] px-4 py-2 text-xs font-semibold text-white hover:bg-[#cc0812]"
+                              >
+                                Scan playlists now
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleNavigate('playlists')}
+                              className="rounded-lg bg-white/10 px-4 py-2 text-xs font-semibold text-white hover:bg-white/15"
+                            >
+                              Open Playlists
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <>
+                        <div className={gridClass}>
+                          {filteredHomeWorking.slice(0, visibleLimit).map((ch) => (
+                            <ChannelCard
+                              key={ch.id}
+                              channel={ch}
+                              isFavorite={standardFavSet.has(ch.id)}
+                              epgMap={store.epgMap}
+                              nowTick={store.nowTick}
+                              size={store.thumbnailSize}
+                              onWatch={(c) => openWatch(c, 'standard')}
+                              onToggleFavorite={(id) => store.toggleFavorite('standard', id)}
+                            />
+                          ))}
+                        </div>
+
+                        {filteredHomeWorking.length > visibleLimit && (
+                          <div className="flex justify-center pt-2">
+                            <button
+                              type="button"
+                              onClick={() => setVisibleLimit((n) => n + pageBatchSize)}
+                              className="rounded-lg bg-white/10 px-5 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-white/16"
+                            >
+                              Show more channels ({filteredHomeWorking.length - visibleLimit} remaining)
+                            </button>
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </section>
+                </div>
+              )}
+
+              {/* FAVORITES */}
+              {nav === 'favorites' && (
+                <div className="space-y-5">
+                  <div>
+                    <h1 className="font-display text-2xl font-bold text-white">Favorites</h1>
+                    <p className="mt-1 text-sm text-[#a6a6b2]">
+                      Starred channels from any standard playlist (up to 2 rows show pinned on Home).
+                    </p>
+                  </div>
+                  {store.favoriteChannels.length === 0 ? (
+                    <div className="rounded-xl bg-[#141418] px-6 py-12 text-center ring-1 ring-white/5">
+                      <Star className="mx-auto h-9 w-9 text-white/30" />
+                      <p className="mt-3 text-sm font-semibold text-white">No starred channels yet</p>
+                      <p className="mt-1 text-xs text-[#9b9ba8]">
+                        Tap the star icon on any channel card to keep it on your front page.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className={gridClass}>
+                      {store.favoriteChannels.map((ch) => (
+                        <ChannelCard
+                          key={ch.id}
+                          channel={ch}
+                          isFavorite
+                          epgMap={store.epgMap}
+                          nowTick={store.nowTick}
+                          size={store.thumbnailSize}
+                          onWatch={(c) => openWatch(c, 'standard')}
+                          onToggleFavorite={(id) => store.toggleFavorite('standard', id)}
+                        />
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* PLAYLISTS */}
+              {nav === 'playlists' && (
+                <PlaylistsView
+                  scope="standard"
+                  playlists={store.playlists}
+                  channels={store.channels}
+                  hiddenChannels={store.hiddenChannels}
+                  favorites={standardFavSet}
+                  scanProgress={store.scanProgress}
+                  onAddUrl={(p) => store.addPlaylistUrl('standard', p)}
+                  onAddFile={(p) => store.addPlaylistFile('standard', p)}
+                  onUpdatePlaylist={(id, patch) => store.updatePlaylist('standard', id, patch)}
+                  onDeletePlaylist={(id) => store.deletePlaylist('standard', id)}
+                  onScanPlaylist={(id) =>
+                    void store.scanScopePlaylists('standard', undefined, id ? new Set([id]) : undefined)
+                  }
+                  onCancelScan={() => store.cancelScan('standard')}
+                  onRetestChannel={(ch) => store.retestSingleChannel('standard', ch)}
+                  onWatchChannel={(c) => openWatch(c, 'standard')}
+                  onToggleFavorite={(id) => store.toggleFavorite('standard', id)}
+                  onUnhideChannel={(id) => store.unhideChannel('standard', id)}
+                  onResetDefaults={() => store.resetDefaultPlaylists()}
+                />
+              )}
+
+              {/* SEARCH */}
+              {nav === 'search' && (
+                <div className="space-y-5">
+                  <div className="flex items-center gap-2 md:hidden">
+                    <input
+                      type="search"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Search channels..."
+                      className="flex-1 rounded-lg bg-[#141418] px-3 py-2 text-sm text-white outline-none ring-1 ring-white/12"
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <h1 className="font-display text-2xl font-bold text-white">
+                      {searchQuery.trim() ? `Results for "${searchQuery.trim()}"` : 'Browse fastest channels'}
+                    </h1>
+                    <span className="text-xs text-[#9b9ba8] tabular-nums">{searchResults.length} channels</span>
+                  </div>
+                  {searchResults.length === 0 ? (
+                    <p className="py-12 text-center text-sm text-[#9b9ba8]">
+                      No working channels match your search.
                     </p>
                   ) : (
-                    continueWatchingItems.map((item) => (
-                      <PosterCard
-                        key={`cw-${item.id}`}
-                        item={item}
-                        progress={store.progressMap[item.id]}
-                        onSelect={setSelectedItem}
-                        onQuickPlay={(m) => startPlayback(m)}
-                      />
-                    ))
+                    <div className={gridClass}>
+                      {searchResults.slice(0, 60).map((ch) => (
+                        <ChannelCard
+                          key={ch.id}
+                          channel={ch}
+                          isFavorite={standardFavSet.has(ch.id)}
+                          epgMap={store.epgMap}
+                          nowTick={store.nowTick}
+                          size={store.thumbnailSize}
+                          onWatch={(c) => openWatch(c, 'standard')}
+                          onToggleFavorite={(id) => store.toggleFavorite('standard', id)}
+                        />
+                      ))}
+                    </div>
                   )}
-                </HorizontalRow>
+                </div>
+              )}
 
-                {/* 2. Trending Movies */}
-                {trendingMovies.length > 0 && (
-                  <HorizontalRow title="Trending Movies">
-                    {trendingMovies.map((item) => (
-                      <PosterCard key={`tm-${item.id}`} item={item} onSelect={setSelectedItem} />
-                    ))}
-                  </HorizontalRow>
-                )}
+              {/* INCOGNITO */}
+              {nav === 'incognito' && (
+                <IncognitoView
+                  playlists={store.incPlaylists}
+                  channels={store.incChannels}
+                  workingChannels={store.incWorkingChannels}
+                  favoriteChannels={store.incFavoriteChannels}
+                  hiddenChannels={store.incHiddenChannels}
+                  favorites={incFavSet}
+                  epgMap={store.incEpgMap}
+                  scanProgress={store.incScanProgress}
+                  nowTick={store.nowTick}
+                  thumbnailSize={store.thumbnailSize}
+                  pinSet={store.incPinSet}
+                  unlocked={store.incUnlocked}
+                  onVerifyPin={store.verifyIncognitoPin}
+                  onSetPin={store.setIncognitoPin}
+                  onLock={store.lockIncognito}
+                  onExit={() => {
+                    store.lockIncognito();
+                    handleNavigate('home');
+                  }}
+                  onClearAll={store.clearIncognitoAll}
+                  onAddUrl={(p) => store.addPlaylistUrl('incognito', p)}
+                  onAddFile={(p) => store.addPlaylistFile('incognito', p)}
+                  onUpdatePlaylist={(id, patch) => store.updatePlaylist('incognito', id, patch)}
+                  onDeletePlaylist={(id) => store.deletePlaylist('incognito', id)}
+                  onScanPlaylist={(id) =>
+                    void store.scanScopePlaylists('incognito', undefined, id ? new Set([id]) : undefined)
+                  }
+                  onCancelScan={() => store.cancelScan('incognito')}
+                  onRetestChannel={(ch) => store.retestSingleChannel('incognito', ch)}
+                  onWatchChannel={(c) => openWatch(c, 'incognito')}
+                  onToggleFavorite={(id) => store.toggleFavorite('incognito', id)}
+                  onUnhideChannel={(id) => store.unhideChannel('incognito', id)}
+                />
+              )}
 
-                {/* 3. Trending TV Series */}
-                {trendingSeries.length > 0 && (
-                  <HorizontalRow title="Trending TV Series">
-                    {trendingSeries.map((item) => (
-                      <PosterCard key={`ts-${item.id}`} item={item} onSelect={setSelectedItem} />
-                    ))}
-                  </HorizontalRow>
-                )}
+              {/* SETTINGS */}
+              {nav === 'settings' && (
+                <div className="max-w-3xl space-y-5">
+                  <div>
+                    <h1 className="font-display text-2xl font-bold text-white">Settings</h1>
+                    <p className="mt-1 text-sm text-[#a6a6b2]">
+                      Customize thumbnail size, stream latency limit, scanning, and Android TV downloads.
+                    </p>
+                  </div>
 
-                {/* 4. Live TV (Popular Bangladesh Channels First) */}
-                <HorizontalRow
-                  title="Live TV — Bangladesh Top Picks"
-                  subtitle={`Showing popular Bangladeshi channels (${bdFeaturedChannels.length} total in Live TV)`}
-                >
-                  {bdFeaturedChannels.slice(0, 14).map((ch) => (
-                    <div
-                      key={ch.id}
-                      role="button"
-                      tabIndex={0}
-                      data-tv-focusable="true"
-                      onClick={() => playLiveChannel(ch)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          playLiveChannel(ch);
-                        }
-                      }}
-                      className="flex w-[224px] shrink-0 cursor-pointer items-center gap-3 rounded-xl border border-white/10 bg-[#141418] p-3.5 outline-none transition-transform duration-150 hover:scale-[1.03] hover:border-white/25 focus:scale-[1.04] focus:ring-2 focus:ring-[#f5f5f7]"
-                    >
-                      <div
-                        className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg font-display text-sm font-bold text-white"
-                        style={{ backgroundColor: ch.accent }}
-                      >
-                        {ch.logoText}
+                  <div className="divide-y divide-white/8 overflow-hidden rounded-xl bg-[#141418] ring-1 ring-white/5">
+                    {/* Thumbnail Size */}
+                    <div className="flex flex-wrap items-center justify-between gap-4 p-4">
+                      <div>
+                        <p className="text-sm font-semibold text-white">Thumbnail size</p>
+                        <p className="text-xs text-[#9b9ba8]">
+                          Choose Medium (default) or Small to fit more channels on screen.
+                        </p>
                       </div>
-                      <div className="min-w-0">
-                        <p className="truncate font-display text-sm font-semibold text-[#f5f5f7]">
-                          {ch.name}
-                        </p>
-                        <p className="mt-0.5 font-mono text-[11px] text-[#b4b4be]">
-                          {ch.category} · LIVE
-                        </p>
+                      <div className="flex items-center gap-1.5 rounded-lg bg-[#0a0a0c] p-1 ring-1 ring-white/10">
+                        {(['medium', 'small'] as ThumbnailSize[]).map((opt) => (
+                          <button
+                            key={opt}
+                            type="button"
+                            onClick={() => store.setThumbnailSize(opt)}
+                            className={`whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-semibold capitalize transition-colors ${
+                              store.thumbnailSize === opt
+                                ? 'bg-[#e50914] text-white'
+                                : 'text-[#b4b4be] hover:text-white'
+                            }`}
+                          >
+                            {opt}
+                          </button>
+                        ))}
                       </div>
                     </div>
-                  ))}
-                  <button
-                    type="button"
-                    data-tv-focusable="true"
-                    onClick={() => setActiveTab('live')}
-                    className="flex w-[180px] shrink-0 items-center justify-center rounded-xl border border-white/15 bg-[#1a1a20] p-4 text-sm font-semibold text-[#f5f5f7] outline-none hover:bg-white/15 focus:ring-2 focus:ring-white"
-                  >
-                    View All 50 BD &rarr;
-                  </button>
-                </HorizontalRow>
 
-                {/* 5. Most Watched Movies */}
-                {mostWatchedMovies.length > 0 && (
-                  <HorizontalRow title="Most Watched Movies">
-                    {mostWatchedMovies.map((item) => (
-                      <PosterCard key={`mwm-${item.id}`} item={item} onSelect={setSelectedItem} />
-                    ))}
-                  </HorizontalRow>
-                )}
+                    {/* Latency / Stream Quality Limit */}
+                    <div className="flex flex-col gap-3 p-4">
+                      <div>
+                        <p className="text-sm font-semibold text-white">Channel latency filter</p>
+                        <p className="text-xs text-[#9b9ba8]">
+                          Working channels are sorted fastest-first. Pick a latency cap to keep only the best-responding streams on Home.
+                        </p>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                        {LATENCY_OPTIONS.map((opt) => {
+                          const active = store.maxLatencyMs === opt.value;
+                          return (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              onClick={() => store.setMaxLatencyMs(opt.value)}
+                              className={`rounded-lg px-3 py-2 text-left transition-colors ring-1 ${
+                                active
+                                  ? 'bg-[#e50914] text-white ring-[#e50914]'
+                                  : 'bg-[#0a0a0c] text-[#d4d4dc] ring-white/10 hover:bg-white/8'
+                              }`}
+                            >
+                              <span className="block text-xs font-semibold tabular-nums">{opt.label}</span>
+                              <span className={`block text-[11px] ${active ? 'text-white/85' : 'text-[#9b9ba8]'}`}>
+                                {opt.desc}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
 
-                {/* 6. Most Watched Series */}
-                {mostWatchedSeries.length > 0 && (
-                  <HorizontalRow title="Most Watched Series">
-                    {mostWatchedSeries.map((item) => (
-                      <PosterCard key={`mws-${item.id}`} item={item} onSelect={setSelectedItem} />
-                    ))}
-                  </HorizontalRow>
-                )}
+                    {/* Channel Language Filter (dynamic from loaded playlists) */}
+                    <div className="flex flex-col gap-3 p-4">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div>
+                          <p className="text-sm font-semibold text-white">Languages</p>
+                          <p className="text-xs text-[#9b9ba8]">
+                            Select one or more languages detected from your playlists. Unselected languages will be hidden everywhere on Home, Search, and watch lists.
+                          </p>
+                        </div>
+                        {store.selectedLanguages.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => store.clearLanguages()}
+                            className="whitespace-nowrap text-xs font-medium text-[#e50914] hover:underline"
+                          >
+                            Show all languages
+                          </button>
+                        )}
+                      </div>
+                      {store.availableLanguages.length === 0 ? (
+                        <p className="text-xs text-[#8e8e9a]">Scan playlists first to detect available channel languages.</p>
+                      ) : (
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={() => store.clearLanguages()}
+                            className={`whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ring-1 ${
+                              store.selectedLanguages.length === 0
+                                ? 'bg-[#e50914] text-white ring-[#e50914]'
+                                : 'bg-[#0a0a0c] text-[#d4d4dc] ring-white/10 hover:bg-white/8'
+                            }`}
+                          >
+                            All languages
+                          </button>
+                          {store.availableLanguages.map((lang) => {
+                            const active = store.selectedLanguages.includes(lang.name);
+                            return (
+                              <button
+                                key={lang.name}
+                                type="button"
+                                onClick={() => store.toggleLanguage(lang.name)}
+                                className={`whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ring-1 tabular-nums ${
+                                  active
+                                    ? 'bg-[#e50914] text-white ring-[#e50914]'
+                                    : 'bg-[#0a0a0c] text-[#d4d4dc] ring-white/10 hover:bg-white/8'
+                                }`}
+                              >
+                                {lang.name} · {lang.count}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
 
-                {/* 7. Recently Added */}
-                {recentlyAdded.length > 0 && (
-                  <HorizontalRow title="Recently Added">
-                    {recentlyAdded.map((item) => (
-                      <PosterCard key={`ra-${item.id}`} item={item} onSelect={setSelectedItem} />
-                    ))}
-                  </HorizontalRow>
-                )}
+                    {/* Restore hidden ("Not favorite") channels */}
+                    {store.hiddenChannels.length > 0 && (
+                      <div className="flex flex-wrap items-center justify-between gap-4 p-4">
+                        <div>
+                          <p className="text-sm font-semibold text-white">Hidden channels</p>
+                          <p className="text-xs text-[#9b9ba8]">
+                            {store.hiddenChannels.length} channel{store.hiddenChannels.length === 1 ? '' : 's'} marked Not favorite and hidden from Home.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => store.restoreAllHidden('standard')}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-white/10 px-3.5 py-2 text-xs font-semibold text-white hover:bg-white/15"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          Restore all ({store.hiddenChannels.length})
+                        </button>
+                      </div>
+                    )}
 
-                {/* 8. Recommended for You */}
-                {recommendedItems.length > 0 && (
-                  <HorizontalRow
-                    title="Recommended for You"
-                    subtitle={`Language priority: ${store.prefs.languageOrder
-                      .map((c) => LANGUAGE_LABELS[c].split(' ')[0])
-                      .join(' → ')}`}
-                  >
-                    {recommendedItems.map((item) => (
-                      <PosterCard key={`rec-${item.id}`} item={item} onSelect={setSelectedItem} />
-                    ))}
-                  </HorizontalRow>
-                )}
+                    {/* Auto-scan toggle */}
+                    <div className="flex items-center justify-between gap-4 p-4">
+                      <div>
+                        <p className="text-sm font-semibold text-white">Auto-scan playlists on launch</p>
+                        <p className="text-xs text-[#9b9ba8]">
+                          Automatically verify live streams so only working channels show on Home.
+                        </p>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={store.autoScanOnLaunch}
+                        onChange={(e) => store.setAutoScanOnLaunch(e.target.checked)}
+                        className="h-4 w-4 accent-[#e50914]"
+                      />
+                    </div>
 
-                {/* 9. Browse by Genre */}
-                <HorizontalRow title="Browse by Genre">
-                  {ALL_GENRES.map((genre) => (
-                    <button
-                      key={genre}
-                      type="button"
-                      data-tv-focusable="true"
-                      onClick={() => {
-                        setSearchSeed({ query: '', genre });
-                        setActiveTab('search');
-                      }}
-                      className="flex h-[82px] w-[176px] shrink-0 items-end rounded-xl border border-white/10 bg-[#141418] p-4 text-left outline-none transition-transform duration-150 hover:scale-[1.03] hover:border-white/30 focus:scale-[1.04] focus:ring-2 focus:ring-[#f5f5f7]"
-                    >
-                      <span className="font-display text-base font-semibold text-[#f5f5f7]">
-                        {genre}
-                      </span>
-                    </button>
-                  ))}
-                </HorizontalRow>
+                    {/* EPG refresh */}
+                    <div className="flex flex-wrap items-center justify-between gap-4 p-4">
+                      <div>
+                        <p className="text-sm font-semibold text-white">Refresh program guide (EPG)</p>
+                        <p className="text-xs text-[#9b9ba8]">
+                          Updates the running show and time range displayed directly on channel thumbnails.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void store.refreshAllEpg('standard')}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-white/10 px-3.5 py-2 text-xs font-semibold text-white hover:bg-white/15"
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" />
+                        Refresh EPG
+                      </button>
+                    </div>
 
-                {/* 10. My List */}
-                <HorizontalRow title="My List">
-                  {myListItems.length === 0 ? (
-                    <p className="py-3 text-sm text-[#b4b4be]">
-                      Save any movie or series to keep it inside My List.
+                    {/* Reset defaults */}
+                    <div className="flex flex-wrap items-center justify-between gap-4 p-4">
+                      <div>
+                        <p className="text-sm font-semibold text-white">Restore default 3 M3U playlists</p>
+                        <p className="text-xs text-[#9b9ba8]">
+                          Re-loads BDIX IPTV, Mrgify BDIX IPTV, and Rokon IPTV links and rescans.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => store.resetDefaultPlaylists()}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-white/10 px-3.5 py-2 text-xs font-semibold text-white hover:bg-white/15"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        Reset defaults
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl bg-[#141418] p-5 ring-1 ring-white/5">
+                    <h2 className="text-sm font-semibold text-white">Android TV App</h2>
+                    <p className="mt-1 text-xs leading-relaxed text-[#a6a6b2]">
+                      Many BDIX / LAN / HTTP-only IPTV channels play directly on the native Android TV ExoPlayer APK with Google TV voice search and the TV default keyboard.
                     </p>
-                  ) : (
-                    myListItems.map((item) => (
-                      <PosterCard key={`ml-${item.id}`} item={item} onSelect={setSelectedItem} />
-                    ))
-                  )}
-                </HorizontalRow>
-              </div>
-            </>
-          )}
-
-          {activeTab === 'movies' && (
-            <div className="space-y-9 pt-8">
-              <div className="px-6 sm:px-8">
-                <h1 className="font-display text-3xl font-bold tracking-tight text-[#f5f5f7]">
-                  Movies by Language
-                </h1>
-                <p className="mt-1 text-sm text-[#b4b4be]">
-                  Showing only movies playable on your current network.
-                </p>
-              </div>
-              {store.prefs.languageOrder.map((code) => {
-                const langMovies = movies.filter((m) => m.originalLanguage === code);
-                if (langMovies.length === 0) return null;
-                return (
-                  <HorizontalRow key={`mov-${code}`} title={`${LANGUAGE_LABELS[code]} Movies`}>
-                    {langMovies.map((item) => (
-                      <PosterCard key={item.id} item={item} onSelect={setSelectedItem} />
-                    ))}
-                  </HorizontalRow>
-                );
-              })}
-            </div>
-          )}
-
-          {activeTab === 'series' && (
-            <div className="space-y-9 pt-8">
-              <div className="px-6 sm:px-8">
-                <h1 className="font-display text-3xl font-bold tracking-tight text-[#f5f5f7]">
-                  TV Series by Language
-                </h1>
-                <p className="mt-1 text-sm text-[#b4b4be]">
-                  Showing only series playable on your current network.
-                </p>
-              </div>
-              {store.prefs.languageOrder.map((code) => {
-                const langSeries = series.filter((s) => s.originalLanguage === code);
-                if (langSeries.length === 0) return null;
-                return (
-                  <HorizontalRow key={`ser-${code}`} title={`${LANGUAGE_LABELS[code]} Series`}>
-                    {langSeries.map((item) => (
-                      <PosterCard key={item.id} item={item} onSelect={setSelectedItem} />
-                    ))}
-                  </HorizontalRow>
-                );
-              })}
-            </div>
-          )}
-
-          {activeTab === 'mylist' && (
-            <section className="mx-auto max-w-[1440px] px-6 pt-8 sm:px-8">
-              <h1 className="font-display text-3xl font-bold tracking-tight text-[#f5f5f7]">
-                My List
-              </h1>
-              <p className="mt-1 text-sm text-[#b4b4be]">Your saved playable movies and TV series.</p>
-              {myListItems.length === 0 ? (
-                <div className="mt-8 rounded-xl border border-white/10 bg-[#141418] p-10 text-center">
-                  <p className="font-display text-lg font-semibold">Nothing saved yet</p>
-                </div>
-              ) : (
-                <div className="mt-6 grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-                  {myListItems.map((item) => (
-                    <PosterCard key={item.id} item={item} variant="grid" onSelect={setSelectedItem} />
-                  ))}
+                    <div className="mt-4 flex flex-wrap items-center gap-2.5">
+                      <a
+                        href={APK_DOWNLOAD_URL}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg bg-[#e50914] px-4 py-2 text-xs font-semibold text-white hover:bg-[#cc0812]"
+                      >
+                        <Download className="h-4 w-4" />
+                        Download IPTV APK
+                      </a>
+                      <a
+                        href="/api/export-android-project"
+                        download="IPTV-AndroidTV-Project.zip"
+                        className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg bg-white/10 px-4 py-2 text-xs font-semibold text-white hover:bg-white/15"
+                      >
+                        <FolderArchive className="h-4 w-4" />
+                        Download source ZIP
+                      </a>
+                      <a
+                        href={REPO_URL}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-2 text-xs text-[#b4b4be] hover:text-white"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        GitHub Repo (iptv)
+                      </a>
+                    </div>
+                  </div>
                 </div>
               )}
-            </section>
-          )}
-
-          {activeTab === 'live' && (
-            <LiveTvView
-              channels={store.channels}
-              favoriteIds={store.favoriteChannelIds}
-              onPlayChannel={playLiveChannel}
-              onToggleFavorite={store.toggleFavoriteChannel}
-              onOpenM3uSettings={() => {
-                setSettingsSection('servers');
-                setActiveTab('settings');
-              }}
-            />
-          )}
-
-          {activeTab === 'search' && (
-            <SearchView
-              key={`${searchSeed.query}-${searchSeed.genre}`}
-              catalog={prioritizedCatalog}
-              channels={store.channels}
-              languageOrder={store.prefs.languageOrder}
-              initialQuery={searchSeed.query}
-              initialGenre={searchSeed.genre}
-              onSelectItem={setSelectedItem}
-              onPlayChannel={playLiveChannel}
-              onVoiceSearch={triggerVoiceSearch}
-            />
-          )}
-
-          {activeTab === 'overview' && (
-            <OverviewPage
-              playableCount={playableCatalog.length}
-              reachableServerCount={reachableServerCount}
-              totalServerCount={store.servers.length}
-              bdChannelCount={bdFeaturedChannels.length}
-              onLaunchHome={() => setActiveTab('home')}
-              onOpenExport={() => {
-                setSettingsSection('export');
-                setActiveTab('settings');
-              }}
-            />
-          )}
-
-          {activeTab === 'settings' && (
-            <SettingsView
-              prefs={store.prefs}
-              servers={store.servers}
-              initialSection={settingsSection}
-              onUpdatePrefs={store.updatePrefs}
-              onAddServer={store.addServer}
-              onUpdateServer={store.updateServer}
-              onRemoveServer={store.removeServer}
-              onProbeServer={store.probeServerById}
-              onImportChannels={store.importChannels}
-              onImportMedia={store.importMediaItems}
-              onClearHistory={store.clearHistoryAndCache}
-              onOpenOnboarding={() => setShowLangModal(true)}
-            />
+            </div>
           )}
         </main>
-
-        <footer className="border-t border-white/8 px-6 py-6 text-xs text-[#b4b4be] sm:px-8">
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <span>CinemaHub · International Mode · English UI · {reachableServerCount} active servers</span>
-            <div className="flex items-center gap-5">
-              <button type="button" onClick={() => setActiveTab('overview')} className="hover:text-white">
-                Feature Page &amp; APK Download
-              </button>
-              <a
-                href="https://github.com/sironybd/CinemaHubTV"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="hover:text-white"
-              >
-                GitHub Repository
-              </a>
-            </div>
-          </div>
-        </footer>
       </div>
-
-      {showLangModal && (
-        <LanguageOnboarding
-          prefs={store.prefs}
-          onChangePrefs={store.updatePrefs}
-          onFinish={() => setShowLangModal(false)}
-        />
-      )}
-
-      {selectedItem && (
-        <DetailsModal
-          item={selectedItem}
-          inMyList={store.myList.includes(selectedItem.id)}
-          progress={store.progressMap[selectedItem.id]}
-          onClose={() => setSelectedItem(null)}
-          onPlay={(item, source, ep) => startPlayback(item, source, ep)}
-          onToggleMyList={store.toggleMyList}
-        />
-      )}
-
-      {playback && (
-        <VideoPlayerOverlay
-          playback={playback}
-          prefs={store.prefs}
-          initialProgress={store.progressMap[playback.media.id]}
-          allChannels={store.channels}
-          onSaveProgress={store.saveProgress}
-          onUpdatePrefs={store.updatePrefs}
-          onPlayNextEpisode={handleNextEpisode}
-          onSwitchChannel={playLiveChannel}
-          onSwitchSource={(idx) => {
-            const next = playback.media.sources[idx];
-            if (next) setPlayback({ ...playback, source: next });
-          }}
-          onClose={() => setPlayback(null)}
-        />
-      )}
     </div>
   );
 }

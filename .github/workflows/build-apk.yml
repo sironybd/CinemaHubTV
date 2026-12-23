@@ -1,4 +1,4 @@
-name: Build & Publish CinemaHub Android TV APK
+name: Build & Publish IPTV Android TV APK
 
 on:
   push:
@@ -67,7 +67,7 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Build CinemaHub Debug APK
+      - name: Build IPTV Debug APK
         working-directory: android
         shell: bash
         run: |
@@ -87,23 +87,23 @@ jobs:
           fi
 
       - name: Prepare direct download APK filename
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk CinemaHub-AndroidTV.apk
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk IPTV-AndroidTV.apk
 
       - name: Upload APK workflow artifact
         uses: actions/upload-artifact@v6
         with:
-          name: CinemaHub-AndroidTV-APK
-          path: CinemaHub-AndroidTV.apk
+          name: IPTV-AndroidTV-APK
+          path: IPTV-AndroidTV.apk
 
       - name: Publish direct download APK to GitHub Release (latest)
         uses: softprops/action-gh-release@v3
         with:
           tag_name: latest
-          name: CinemaHub Android TV — Latest APK
+          name: IPTV Android TV — Latest APK
           body: |
-            Installable **CinemaHub** Android TV APK built automatically from `android/` for **Xiaomi TV Box** and Android TV.
+            Installable **IPTV** Android TV APK built automatically from `android/` for **Xiaomi TV Box** and **Google TV**.
 
-            Direct download link: `CinemaHub-AndroidTV.apk`
-          files: CinemaHub-AndroidTV.apk
+            Direct download link: `IPTV-AndroidTV.apk`
+          files: IPTV-AndroidTV.apk
           fail_on_unmatched_files: true
           prerelease: false

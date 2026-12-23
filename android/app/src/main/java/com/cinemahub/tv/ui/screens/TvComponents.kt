@@ -1,299 +1,293 @@
 package com.cinemahub.tv.ui.screens
 
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Image
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.FavoriteBorder
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.tv.material3.*
+import androidx.tv.material3.Icon
+import androidx.tv.material3.Text
 import coil.compose.AsyncImage
-import com.cinemahub.tv.data.*
-import com.cinemahub.tv.ui.theme.*
+import com.cinemahub.tv.data.CatalogData
+import com.cinemahub.tv.data.ChannelStatus
+import com.cinemahub.tv.data.EpgSnapshot
+import com.cinemahub.tv.data.IptvChannel
+import com.cinemahub.tv.ui.theme.CinemaMuted
+import com.cinemahub.tv.ui.theme.CinemaRed
+import com.cinemahub.tv.ui.theme.CinemaSurface
+import com.cinemahub.tv.ui.theme.CinemaSurfaceVariant
+import com.cinemahub.tv.ui.theme.CinemaText
+
+val IncognitoAccent = Color(0xFF818CF8)
+val IncognitoSurface = Color(0xFF13131B)
+val IncognitoCanvas = Color(0xFF0B0B12)
 
 @Composable
-fun MediaArtwork(
-    item: MediaItem,
-    modifier: Modifier = Modifier
+fun TvActionButton(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    primary: Boolean = false,
+    accent: Color = CinemaRed
 ) {
-    val remoteUrl = item.backdropUrl ?: item.posterUrl
+    var focused by remember { mutableStateOf(false) }
+    val bg by animateColorAsState(
+        targetValue = when {
+            primary && focused -> accent.copy(alpha = 0.92f)
+            primary -> accent
+            focused -> Color(0xFF33333D)
+            else -> CinemaSurfaceVariant
+        },
+        label = "btn_bg"
+    )
+    val borderColor = if (focused) Color.White else Color.Transparent
+
     Box(
-        modifier = modifier.background(
-            Brush.linearGradient(
-                listOf(
-                    Color(item.accentColor).copy(alpha = 0.45f),
-                    CinemaSurface,
-                    CinemaBlack
-                )
-            )
-        )
+        modifier = modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(bg)
+            .border(if (focused) 2.dp else 1.dp, borderColor.copy(alpha = if (focused) 1f else 0f), RoundedCornerShape(8.dp))
+            .onFocusChanged { focused = it.isFocused }
+            .focusable()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 9.dp),
+        contentAlignment = Alignment.Center
     ) {
-        when {
-            item.artResId != null -> {
-                Image(
-                    painter = painterResource(id = item.artResId),
-                    contentDescription = item.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-            !remoteUrl.isNullOrBlank() -> {
-                AsyncImage(
-                    model = remoteUrl,
-                    contentDescription = item.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-            else -> {
-                Column(
-                    modifier = Modifier.fillMaxSize().padding(14.dp),
-                    verticalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = item.language.shortName,
-                        color = CinemaText.copy(alpha = 0.78f),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = item.title,
-                        color = CinemaText,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-        }
+        Text(
+            text = label,
+            color = CinemaText,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1
+        )
     }
 }
 
-@OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-fun CinemaMediaCard(
-    item: MediaItem,
-    progress: WatchProgress? = null,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit
+fun TvFilterChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    accent: Color = CinemaText
 ) {
     var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (focused) 1.05f else 1f,
-        animationSpec = tween(durationMillis = 120),
-        label = "cardScale"
-    )
-    val pct = if (progress != null && progress.durationMs > 0L) {
-        (progress.positionMs.toFloat() / progress.durationMs.toFloat()).coerceIn(0.05f, 1f)
-    } else 0f
+    val bg = when {
+        selected -> accent
+        focused -> Color(0xFF2E2E38)
+        else -> Color(0xFF1A1A22)
+    }
+    val fg = if (selected) Color(0xFF0A0A0C) else CinemaText
 
-    val bestSource = item.sources.firstOrNull { it.reachable } ?: item.sources.firstOrNull()
-    val mirrorCount = item.sources.count { it.reachable }
-
-    Column(
-        modifier = modifier
-            .width(248.dp)
-            .scale(scale)
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(bg)
+            .border(
+                width = if (focused) 2.dp else 0.dp,
+                color = if (focused) Color.White else Color.Transparent,
+                shape = RoundedCornerShape(8.dp)
+            )
+            .onFocusChanged { focused = it.isFocused }
+            .focusable()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 7.dp)
     ) {
-        Surface(
-            onClick = onClick,
-            shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(12.dp)),
-            colors = ClickableSurfaceDefaults.colors(
-                containerColor = CinemaSurface,
-                focusedContainerColor = CinemaSurfaceVariant
-            ),
+        Text(
+            text = label,
+            color = fg,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+fun YouTubeChannelCard(
+    channel: IptvChannel,
+    isFavorite: Boolean,
+    epg: EpgSnapshot?,
+    small: Boolean = false,
+    incognito: Boolean = false,
+    subtitleExtra: String? = null,
+    onRemove: (() -> Unit)? = null,
+    onWatch: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var thumbFocused by remember { mutableStateOf(false) }
+    var favFocused by remember { mutableStateOf(false) }
+    var removeFocused by remember { mutableStateOf(false) }
+
+    val seedColor = remember(channel.name, channel.category) {
+        Color(CatalogData.colorFor("${channel.name}:${channel.category}"))
+    }
+    val initials = remember(channel.name) { CatalogData.initialsFor(channel.name) }
+    val accentColor = if (incognito) IncognitoAccent else CinemaRed
+    val cornerRadius = if (small) 8.dp else 10.dp
+
+    Column(modifier = modifier.fillMaxWidth()) {
+        // 16:9 Thumbnail with live schedule overlay directly inside
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(16f / 9f)
-                .border(
-                    width = if (focused) 2.5.dp else 1.dp,
-                    color = if (focused) CinemaText else Color.White.copy(alpha = 0.1f),
-                    shape = RoundedCornerShape(12.dp)
+                .clip(RoundedCornerShape(cornerRadius))
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(seedColor.copy(alpha = 0.42f), Color(0xFF111116))
+                    )
                 )
-                .onFocusChanged { focused = it.isFocused }
+                .border(
+                    width = if (thumbFocused) 2.5.dp else 1.dp,
+                    color = if (thumbFocused) Color.White else Color.White.copy(alpha = 0.08f),
+                    shape = RoundedCornerShape(cornerRadius)
+                )
+                .onFocusChanged { thumbFocused = it.isFocused }
+                .focusable()
+                .clickable(onClick = onWatch)
         ) {
-            Box(modifier = Modifier.fillMaxSize()) {
-                MediaArtwork(item = item, modifier = Modifier.fillMaxSize())
-                Box(
+            if (!channel.logoUrl.isNullOrBlank()) {
+                AsyncImage(
+                    model = channel.logoUrl,
+                    contentDescription = channel.name,
+                    contentScale = ContentScale.Fit,
                     modifier = Modifier
-                        .fillMaxSize()
+                        .align(Alignment.Center)
+                        .fillMaxWidth(0.68f)
+                        .fillMaxHeight(0.62f)
+                )
+            } else {
+                Text(
+                    text = initials,
+                    color = Color.White.copy(alpha = 0.9f),
+                    fontSize = if (small) 18.sp else 24.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.align(Alignment.Center)
+                )
+            }
+
+            // LIVE badge positioned cleanly above EPG overlay if present
+            val tagText = when (channel.status) {
+                ChannelStatus.WORKING -> "LIVE"
+                ChannelStatus.RESTRICTED -> "LAN"
+                ChannelStatus.OFFLINE -> "OFF"
+                ChannelStatus.UNTESTED -> "TV"
+            }
+            val tagBg = when (channel.status) {
+                ChannelStatus.WORKING -> accentColor
+                ChannelStatus.RESTRICTED -> Color(0xFFD97706)
+                else -> Color.Black.copy(alpha = 0.78f)
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(tagBg)
+                    .padding(horizontal = 5.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = tagText,
+                    color = Color.White,
+                    fontSize = if (small) 8.sp else 9.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            // Live running show & time range displayed directly on the thumbnail when real XMLTV data exists
+            if (epg != null) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
                         .background(
                             Brush.verticalGradient(
-                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f))
+                                colors = listOf(Color.Transparent, Color(0xDD000000))
                             )
                         )
-                )
-
-                // Resume play badge
-                if (progress != null) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(8.dp)
-                            .size(26.dp)
-                            .clip(CircleShape)
-                            .background(Color.Black.copy(alpha = 0.75f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.PlayArrow,
-                            contentDescription = "Resume",
-                            tint = CinemaText,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                }
-
-                // Bottom-right duration / seasons label (YouTube TV style)
-                val badge = if (item.type == MediaType.SERIES) {
-                    "${item.seasons.size.coerceAtLeast(1)}S"
-                } else {
-                    formatRuntime(item.runtimeMinutes)
-                }
-                if (badge.isNotBlank()) {
+                        .padding(start = 7.dp, end = 7.dp, top = 12.dp, bottom = 5.dp)
+                ) {
                     Text(
-                        text = badge,
-                        color = CinemaText,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(end = 8.dp, bottom = if (progress != null) 10.dp else 8.dp)
-                            .background(Color.Black.copy(alpha = 0.82f), RoundedCornerShape(4.dp))
-                            .padding(horizontal = 5.dp, vertical = 2.dp)
+                        text = "${epg.now.title} · ${CatalogData.formatTimeRange(epg.now.startMs, epg.now.stopMs)}",
+                        color = Color.White,
+                        fontSize = if (small) 9.sp else 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                }
-
-                // Bottom red progress bar
-                if (progress != null && pct > 0f) {
                     Box(
                         modifier = Modifier
-                            .align(Alignment.BottomStart)
                             .fillMaxWidth()
+                            .padding(top = 3.dp)
                             .height(3.dp)
+                            .clip(RoundedCornerShape(2.dp))
                             .background(Color.White.copy(alpha = 0.25f))
                     ) {
                         Box(
                             modifier = Modifier
                                 .fillMaxHeight()
-                                .fillMaxWidth(pct)
-                                .background(CinemaRed)
+                                .fillMaxWidth(epg.progressFraction)
+                                .background(accentColor)
                         )
                     }
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(7.dp))
-        Text(
-            text = item.title,
-            color = if (focused) Color.White else CinemaText,
-            fontSize = 13.5.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        val subLine = buildString {
-            append("${item.language.shortName} · ${item.year}")
-            if (progress != null) {
-                append(" · Resume ${formatTimeMs(progress.positionMs)}")
-            } else if (bestSource != null) {
-                append(" · ${bestSource.serverName}")
-            }
-            if (mirrorCount > 1) append(" · $mirrorCount mirrors")
-        }
-        Text(
-            text = subLine,
-            color = CinemaMuted,
-            fontSize = 11.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
-}
-
-@OptIn(ExperimentalTvMaterial3Api::class)
-@Composable
-fun LiveChannelCard(
-    channel: LiveChannel,
-    indexNumber: Int? = null,
-    isFavorite: Boolean = false,
-    modifier: Modifier = Modifier,
-    onPlay: () -> Unit,
-    onToggleFavorite: (() -> Unit)? = null
-) {
-    var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (focused) 1.04f else 1f,
-        animationSpec = tween(durationMillis = 120),
-        label = "chScale"
-    )
-
-    Surface(
-        onClick = onPlay,
-        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(10.dp)),
-        colors = ClickableSurfaceDefaults.colors(
-            containerColor = CinemaSurface,
-            focusedContainerColor = CinemaSurfaceVariant
-        ),
-        modifier = modifier
-            .height(68.dp)
-            .scale(scale)
-            .border(
-                width = if (focused) 2.dp else 1.dp,
-                color = if (focused) CinemaText else Color.White.copy(alpha = 0.08f),
-                shape = RoundedCornerShape(10.dp)
-            )
-            .onFocusChanged { focused = it.isFocused }
-    ) {
+        // Bottom YouTube-style metadata row
         Row(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                .fillMaxWidth()
+                .padding(top = if (small) 5.dp else 8.dp, start = 2.dp, end = 2.dp),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(if (small) 6.dp else 8.dp)
         ) {
-            // Channel Logo Tile
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Color(channel.accentColor)),
-                contentAlignment = Alignment.Center
-            ) {
-                if (!channel.logoUrl.isNullOrBlank()) {
-                    AsyncImage(
-                        model = channel.logoUrl,
-                        contentDescription = channel.name,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
+            if (!small) {
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(seedColor),
+                    contentAlignment = Alignment.Center
+                ) {
                     Text(
-                        text = channel.logoText,
+                        text = initials,
                         color = Color.White,
-                        fontSize = 13.sp,
+                        fontSize = 10.sp,
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -301,78 +295,161 @@ fun LiveChannelCard(
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = if (indexNumber != null) "$indexNumber. ${channel.name}" else channel.name,
+                    text = channel.name,
                     color = CinemaText,
-                    fontSize = 13.sp,
+                    fontSize = if (small) 12.sp else 14.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                val meta = buildString {
+                    append(channel.playlistName)
+                    append(" · ")
+                    append(channel.category)
+                    if (channel.latencyMs != null && channel.status == ChannelStatus.WORKING) {
+                        append(" · ${channel.latencyMs}ms")
+                    }
+                    if (!subtitleExtra.isNullOrBlank()) {
+                        append(" · $subtitleExtra")
+                    }
+                }
                 Text(
-                    text = "${channel.category} · LIVE",
+                    text = meta,
                     color = CinemaMuted,
-                    fontSize = 10.5.sp,
+                    fontSize = if (small) 10.sp else 11.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
 
-            if (onToggleFavorite != null) {
-                Icon(
-                    imageVector = if (isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                    contentDescription = "Favorite",
-                    tint = if (isFavorite) CinemaRed else CinemaMuted,
-                    modifier = Modifier.size(16.dp)
-                )
+            Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (onRemove != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(if (small) 24.dp else 28.dp)
+                            .clip(CircleShape)
+                            .background(if (removeFocused) Color(0x55DC2626) else Color.Transparent)
+                            .border(
+                                width = if (removeFocused) 1.5.dp else 0.dp,
+                                color = if (removeFocused) Color.White else Color.Transparent,
+                                shape = CircleShape
+                            )
+                            .onFocusChanged { removeFocused = it.isFocused }
+                            .focusable()
+                            .clickable(onClick = onRemove),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "Remove from list",
+                            tint = if (removeFocused) Color.White else Color(0xFF7B7B88),
+                            modifier = Modifier.size(if (small) 13.dp else 15.dp)
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(if (small) 24.dp else 28.dp)
+                        .clip(CircleShape)
+                        .background(if (favFocused) Color.White.copy(alpha = 0.16f) else Color.Transparent)
+                        .border(
+                            width = if (favFocused) 1.5.dp else 0.dp,
+                            color = if (favFocused) Color.White else Color.Transparent,
+                            shape = CircleShape
+                        )
+                        .onFocusChanged { favFocused = it.isFocused }
+                        .focusable()
+                        .clickable(onClick = onToggleFavorite),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Star,
+                        contentDescription = if (isFavorite) "Remove favorite" else "Favorite",
+                        tint = if (isFavorite) Color(0xFFFBBF24) else Color(0xFF7B7B88),
+                        modifier = Modifier.size(if (small) 13.dp else 15.dp)
+                    )
+                }
             }
         }
     }
 }
 
-@OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-fun TvFilterChip(
+fun ScanProgressBanner(
     label: String,
-    selected: Boolean,
-    accentSelected: Boolean = false,
-    onClick: () -> Unit
+    checked: Int,
+    total: Int,
+    accent: Color = CinemaRed,
+    onCancel: () -> Unit
 ) {
-    var focused by remember { mutableStateOf(false) }
-    val bg = when {
-        selected && accentSelected -> CinemaRed
-        selected -> CinemaText
-        else -> CinemaSurfaceVariant
-    }
-    val fg = when {
-        selected && accentSelected -> Color.White
-        selected -> CinemaBlack
-        else -> CinemaText.copy(alpha = 0.85f)
-    }
-
-    Button(
-        onClick = onClick,
-        shape = ButtonDefaults.shape(RoundedCornerShape(8.dp)),
-        colors = ButtonDefaults.colors(
-            containerColor = bg,
-            contentColor = fg,
-            focusedContainerColor = if (selected && accentSelected) CinemaRed else CinemaText,
-            focusedContentColor = if (selected && accentSelected) Color.White else CinemaBlack
-        ),
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp),
+    val pct = if (total > 0) (checked.toFloat() / total.toFloat()).coerceIn(0.03f, 1f) else 0.08f
+    Column(
         modifier = Modifier
-            .height(34.dp)
-            .border(
-                width = if (focused) 2.dp else 0.dp,
-                color = if (focused) Color.White else Color.Transparent,
-                shape = RoundedCornerShape(8.dp)
-            )
-            .onFocusChanged { focused = it.isFocused }
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(CinemaSurface)
+            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(10.dp))
+            .padding(horizontal = 14.dp, vertical = 10.dp)
     ) {
-        Text(
-            text = label,
-            fontSize = 12.sp,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            maxLines = 1
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(text = label, color = CinemaText, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "$checked / $total",
+                    color = CinemaMuted,
+                    fontSize = 12.sp
+                )
+                TvActionButton(label = "Stop", onClick = onCancel)
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 8.dp)
+                .height(4.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(Color.White.copy(alpha = 0.12f))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .fillMaxWidth(pct)
+                    .background(accent)
+            )
+        }
+    }
+}
+
+@Composable
+fun EmptyNoticeCard(
+    title: String,
+    message: String,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(CinemaSurface)
+            .border(1.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(12.dp))
+            .padding(28.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(text = title, color = CinemaText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        Text(text = message, color = CinemaMuted, fontSize = 13.sp)
+        if (actionLabel != null && onAction != null) {
+            Box(modifier = Modifier.width(4.dp).height(4.dp))
+            TvActionButton(label = actionLabel, primary = true, onClick = onAction)
+        }
     }
 }

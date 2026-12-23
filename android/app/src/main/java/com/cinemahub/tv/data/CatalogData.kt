@@ -1,513 +1,356 @@
 package com.cinemahub.tv.data
 
-import com.cinemahub.tv.R
+import java.security.MessageDigest
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 object CatalogData {
-    private const val SINTEL_HLS = "https://bitdash-a.akamaihd.net/content/sintel/hls/playlist.m3u8"
-    private const val MUX_HLS = "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8"
-    private const val BIPBOP_HLS = "https://devstreaming-cdn.apple.com/videos/streaming/examples/img_bipbop_adv_example_fmp4/master.m3u8"
-    private const val TEARS_MP4 = "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/TearsOfSteel.mp4"
-    private const val BUNNY_MP4 = "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4"
-    private const val ELEPHANTS_MP4 = "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ElephantsDream.mp4"
-    private const val BLAZES_MP4 = "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4"
-
-    val allGenres = listOf(
-        "Thriller", "Drama", "Crime", "Sci-Fi", "Action", "Mystery", "Adventure", "Historical", "Fantasy"
-    )
-
-    val homeChips = listOf(
-        "All", "Hindi", "Bangla", "English", "Chinese", "Movies", "Series", "Thriller", "Drama", "Sci-Fi", "Action"
-    )
-
-    val defaultServers = listOf(
-        ServerConfig(
-            id = "public-hls",
-            name = "Open Cinema HLS",
-            protocol = ServerProtocol.HLS,
-            baseUrl = MUX_HLS,
-            status = ServerStatus.AVAILABLE,
-            detectedConnector = ConnectorType.HLS,
-            latencyMs = 38,
-            statusNote = "Global adaptive HLS stream"
+    val defaultPlaylists: List<IptvPlaylist> = listOf(
+        IptvPlaylist(
+            id = "pl-bdix-iptv",
+            name = "BDIX IPTV",
+            url = "https://raw.githubusercontent.com/saeidrahmanbd/BDIX-IPTV/main/IPTV-Playlist.m3u",
+            sourceType = "url",
+            scope = PlaylistScope.STANDARD,
+            enabled = true,
+            detectedEpgUrls = listOf("https://raw.githubusercontent.com/saeidrahmanbd/BDIX-IPTV/main/epg/epg.xml"),
+            isDefault = true
         ),
-        ServerConfig(
-            id = "open-archive",
-            name = "Open Film Mirror",
-            protocol = ServerProtocol.HTTP_DIR,
-            baseUrl = TEARS_MP4,
-            status = ServerStatus.AVAILABLE,
-            detectedConnector = ConnectorType.DIRECT_FILE,
-            latencyMs = 54,
-            statusNote = "Open-license MP4 cinema mirror"
+        IptvPlaylist(
+            id = "pl-mrgify-bdix",
+            name = "Mrgify BDIX IPTV",
+            url = "https://github.com/abusaeeidx/Mrgify-BDIX-IPTV/raw/main/playlist.m3u",
+            sourceType = "url",
+            scope = PlaylistScope.STANDARD,
+            enabled = true,
+            detectedEpgUrls = emptyList(),
+            isDefault = true
         ),
-        ServerConfig(
-            id = "akamai-hls",
-            name = "Akamai Adaptive CDN",
-            protocol = ServerProtocol.HLS,
-            baseUrl = SINTEL_HLS,
-            status = ServerStatus.AVAILABLE,
-            detectedConnector = ConnectorType.HLS,
-            latencyMs = 46,
-            statusNote = "Secondary global HLS mirror"
-        ),
-        ServerConfig(
-            id = "sample-m3u",
-            name = "Authorized Live TV Feed",
-            protocol = ServerProtocol.M3U_IPTV,
-            baseUrl = BIPBOP_HLS,
-            status = ServerStatus.AVAILABLE,
-            detectedConnector = ConnectorType.HLS,
-            latencyMs = 59,
-            statusNote = "Replace or expand with your M3U playlist"
-        ),
-        ServerConfig(
-            id = "bdix-dhakaflix",
-            name = "DhakaFlix (BDIX / h5ai)",
-            protocol = ServerProtocol.BDIX_HTTP,
-            baseUrl = "http://172.16.50.4/",
-            status = ServerStatus.UNTESTED,
-            detectedConnector = ConnectorType.H5AI,
-            statusNote = "Auto-checked on launch (BD ISP only)"
-        ),
-        ServerConfig(
-            id = "bdix-ftpbd",
-            name = "FTPBD (BDIX)",
-            protocol = ServerProtocol.BDIX_HTTP,
-            baseUrl = "http://103.58.73.8/",
-            status = ServerStatus.UNTESTED,
-            detectedConnector = ConnectorType.AUTOINDEX,
-            statusNote = "Auto-checked on launch (BD ISP only)"
-        ),
-        ServerConfig(
-            id = "bdix-circleftp",
-            name = "Circle FTP (BDIX)",
-            protocol = ServerProtocol.BDIX_HTTP,
-            baseUrl = "http://new.circleftp.net/",
-            status = ServerStatus.UNTESTED,
-            detectedConnector = ConnectorType.CMS_PORTAL,
-            statusNote = "Auto-checked on launch (BD ISP only)"
-        ),
-        ServerConfig(
-            id = "bdix-roarzone",
-            name = "RoarZone (BDIX)",
-            protocol = ServerProtocol.BDIX_HTTP,
-            baseUrl = "http://roarzone.info/",
-            status = ServerStatus.UNTESTED,
-            detectedConnector = ConnectorType.CMS_PORTAL,
-            statusNote = "Auto-checked on launch (BD ISP only)"
-        ),
-        ServerConfig(
-            id = "bdix-iccftp",
-            name = "ICC FTP (BDIX)",
-            protocol = ServerProtocol.BDIX_HTTP,
-            baseUrl = "http://10.16.100.244/",
-            status = ServerStatus.UNTESTED,
-            detectedConnector = ConnectorType.AUTOINDEX,
-            statusNote = "Auto-checked on launch (BD ISP only)"
+        IptvPlaylist(
+            id = "pl-rokon-iptv",
+            name = "Rokon IPTV",
+            url = "https://raw.githubusercontent.com/time2shine/Rokon-IPTV/main/playlist.m3u",
+            sourceType = "url",
+            scope = PlaylistScope.STANDARD,
+            enabled = true,
+            detectedEpgUrls = listOf("https://rokon-iptv.pages.dev/epg.xml.gz"),
+            isDefault = true
         )
     )
 
-    val catalog = listOf(
-        MediaItem(
-            id = "midnight-monsoon",
-            title = "Midnight Monsoon",
-            type = MediaType.MOVIE,
-            language = ContentLanguage.HINDI,
-            audioLanguages = listOf(ContentLanguage.HINDI, ContentLanguage.BANGLA, ContentLanguage.ENGLISH),
-            subtitleLanguages = ContentLanguage.defaultPriority,
-            genres = listOf("Thriller", "Crime", "Drama"),
-            year = 2025,
-            rating = 8.6,
-            runtimeMinutes = 134,
-            cast = listOf("Rohan Deshmukh", "Ananya Sen", "Vikram Kapoor"),
-            synopsis = "When a blackout paralyzes South Mumbai during the heaviest storm of the decade, a retired investigator traces a coded radio broadcast across rain-soaked rooftops before dawn.",
-            artResId = R.drawable.hero_midnight_monsoon,
-            accentColor = 0xFFF59E0BL,
-            sources = listOf(
-                MediaSource("mm-1", "public-hls", "Open Cinema HLS", SINTEL_HLS, "1080p", true, 38),
-                MediaSource("mm-2", "open-archive", "Open Film Mirror", TEARS_MP4, "4K", true, 54)
-            ),
-            popularityScore = 99,
-            watchCount = 48200,
-            addedAt = "2026-12-10",
-            featured = true
-        ),
-        MediaItem(
-            id = "river-of-brass",
-            title = "River of Brass",
-            type = MediaType.MOVIE,
-            language = ContentLanguage.BANGLA,
-            audioLanguages = listOf(ContentLanguage.BANGLA, ContentLanguage.HINDI),
-            subtitleLanguages = ContentLanguage.defaultPriority,
-            genres = listOf("Drama", "Mystery"),
-            year = 2024,
-            rating = 8.4,
-            runtimeMinutes = 118,
-            cast = listOf("Tahmid Rahman", "Mehnaz Chowdhury", "Arifur Islam"),
-            synopsis = "A boatman crossing the Padma discovers a sealed brass dispatch box carrying letters from 1971, pulling two rival river towns back into an unfinished promise.",
-            artResId = R.drawable.poster_bangla_river,
-            accentColor = 0xFFD97706L,
-            sources = listOf(
-                MediaSource("rob-1", "akamai-hls", "Akamai Adaptive CDN", MUX_HLS, "1080p", true, 46),
-                MediaSource("rob-2", "open-archive", "Open Film Mirror", ELEPHANTS_MP4, "720p", true, 68)
-            ),
-            popularityScore = 94,
-            watchCount = 39100,
-            addedAt = "2026-12-08"
-        ),
-        MediaItem(
-            id = "orbital-horizon",
-            title = "Orbital Horizon",
-            type = MediaType.MOVIE,
-            language = ContentLanguage.ENGLISH,
-            audioLanguages = listOf(ContentLanguage.ENGLISH, ContentLanguage.HINDI, ContentLanguage.CHINESE),
-            subtitleLanguages = ContentLanguage.defaultPriority,
-            genres = listOf("Sci-Fi", "Adventure", "Thriller"),
-            year = 2026,
-            rating = 8.8,
-            runtimeMinutes = 146,
-            cast = listOf("Clara Vance", "Devon Brooks", "Kenji Takahashi"),
-            synopsis = "Stranded on a volcanic moon orbiting a ringed gas giant, a salvage engineer decodes a repeating distress beacon older than human spaceflight.",
-            artResId = R.drawable.poster_english_scifi,
-            accentColor = 0xFF60A5FAL,
-            sources = listOf(
-                MediaSource("oh-1", "public-hls", "Open Cinema HLS", SINTEL_HLS, "4K", true, 39),
-                MediaSource("oh-2", "open-archive", "Open Film Mirror", TEARS_MP4, "1080p", true, 58)
-            ),
-            popularityScore = 97,
-            watchCount = 54600,
-            addedAt = "2026-12-14"
-        ),
-        MediaItem(
-            id = "blade-of-mist",
-            title = "Blade of Mist",
-            type = MediaType.MOVIE,
-            language = ContentLanguage.CHINESE,
-            audioLanguages = listOf(ContentLanguage.CHINESE, ContentLanguage.ENGLISH, ContentLanguage.HINDI),
-            subtitleLanguages = ContentLanguage.defaultPriority,
-            genres = listOf("Action", "Drama", "Historical"),
-            year = 2025,
-            rating = 8.5,
-            runtimeMinutes = 129,
-            cast = listOf("Lin Wei", "Zhou Mei", "Chen Hao"),
-            synopsis = "Inside a quiet northern bamboo valley, a disgraced swordsmith protects the last ledger of a vanished imperial archive as rival clans close in at sunrise.",
-            artResId = R.drawable.poster_chinese_wuxia,
-            accentColor = 0xFFC2410CL,
-            sources = listOf(
-                MediaSource("bom-1", "akamai-hls", "Akamai Adaptive CDN", BIPBOP_HLS, "1080p", true, 49),
-                MediaSource("bom-2", "open-archive", "Open Film Mirror", BUNNY_MP4, "720p", true, 65)
-            ),
-            popularityScore = 92,
-            watchCount = 31800,
-            addedAt = "2026-12-05"
-        ),
-        MediaItem(
-            id = "desert-meridian",
-            title = "Desert Meridian",
-            type = MediaType.SERIES,
-            language = ContentLanguage.HINDI,
-            audioLanguages = listOf(ContentLanguage.HINDI, ContentLanguage.ENGLISH, ContentLanguage.BANGLA),
-            subtitleLanguages = ContentLanguage.defaultPriority,
-            genres = listOf("Thriller", "Drama"),
-            year = 2025,
-            rating = 8.7,
-            runtimeMinutes = 48,
-            cast = listOf("Kabir Malhotra", "Neha Nair", "Tariq Al-Mansoor"),
-            synopsis = "Across Dubai and Mumbai, a forensic marine insurer uncovers a missing cargo route connecting offshore ports, shell syndicates, and a midnight courier.",
-            artResId = R.drawable.backdrop_series_desert,
-            accentColor = 0xFFF59E0BL,
-            sources = listOf(MediaSource("dm-1", "public-hls", "Open Cinema HLS", MUX_HLS, "1080p", true, 41)),
-            seasons = listOf(
-                SeasonGroup(
-                    1, "Season 1",
-                    listOf(
-                        EpisodeItem("dm-s1e1", 1, 1, "Glass Harbor", 48, "A vanished container manifest pulls Kabir from Mumbai straight to Creekside Port at dusk.",
-                            listOf(
-                                MediaSource("dm-e1-a", "public-hls", "Open Cinema HLS", SINTEL_HLS, "1080p", true, 39),
-                                MediaSource("dm-e1-b", "open-archive", "Open Film Mirror", TEARS_MP4, "720p", true, 56)
-                            )),
-                        EpisodeItem("dm-s1e2", 1, 2, "Low Tide Signal", 46, "Satellite pings expose a shadow transponder crossing international waters after midnight.",
-                            listOf(MediaSource("dm-e2-a", "akamai-hls", "Akamai Adaptive CDN", MUX_HLS, "1080p", true, 45))),
-                        EpisodeItem("dm-s1e3", 1, 3, "North Pier", 51, "Neha confronts a port broker whose alibi unravels inside an empty hangar.",
-                            listOf(MediaSource("dm-e3-a", "open-archive", "Open Film Mirror", BLAZES_MP4, "1080p", true, 52)))
-                    )
-                ),
-                SeasonGroup(
-                    2, "Season 2",
-                    listOf(
-                        EpisodeItem("dm-s2e1", 2, 1, "Dust Line", 49, "Six months later, a second vessel surfaces with the exact same registration markings.",
-                            listOf(MediaSource("dm-e4-a", "public-hls", "Open Cinema HLS", BIPBOP_HLS, "1080p", true, 42)))
-                    )
-                )
-            ),
-            popularityScore = 96,
-            watchCount = 44100,
-            addedAt = "2026-12-13"
-        ),
-        MediaItem(
-            id = "dhaka-night-line",
-            title = "Dhaka Night Line",
-            type = MediaType.SERIES,
-            language = ContentLanguage.BANGLA,
-            audioLanguages = listOf(ContentLanguage.BANGLA, ContentLanguage.ENGLISH),
-            subtitleLanguages = ContentLanguage.defaultPriority,
-            genres = listOf("Crime", "Mystery", "Drama"),
-            year = 2025,
-            rating = 8.5,
-            runtimeMinutes = 42,
-            cast = listOf("Zarin Tasnim", "Farhan Hossain", "Rafiq Ahmed"),
-            synopsis = "Every late-night commuter rail carries one unscheduled stop. A junior reporter boards after midnight to trace a pattern of missing journalists.",
-            artResId = R.drawable.poster_hindi_thriller,
-            accentColor = 0xFFE50914L,
-            sources = listOf(MediaSource("dnl-1", "public-hls", "Open Cinema HLS", SINTEL_HLS, "1080p", true, 43)),
-            seasons = listOf(
-                SeasonGroup(
-                    1, "Season 1",
-                    listOf(
-                        EpisodeItem("dnl-s1e1", 1, 1, "Platform Four", 41, "An unsigned cassette arrives at the newsroom moments before the final bell.",
-                            listOf(MediaSource("dnl-e1-a", "public-hls", "Open Cinema HLS", MUX_HLS, "1080p", true, 43))),
-                        EpisodeItem("dnl-s1e2", 1, 2, "Red Lantern Crossing", 44, "CCTV archives from the river bridge reveal an unexpected witness.",
-                            listOf(MediaSource("dnl-e2-a", "open-archive", "Open Film Mirror", ELEPHANTS_MP4, "720p", true, 62)))
-                    )
-                )
-            ),
-            popularityScore = 93,
-            watchCount = 36800,
-            addedAt = "2026-12-12"
-        ),
-        MediaItem(
-            id = "glass-circuit",
-            title = "Glass Circuit",
-            type = MediaType.SERIES,
-            language = ContentLanguage.ENGLISH,
-            audioLanguages = listOf(ContentLanguage.ENGLISH, ContentLanguage.HINDI, ContentLanguage.CHINESE),
-            subtitleLanguages = ContentLanguage.defaultPriority,
-            genres = listOf("Sci-Fi", "Thriller"),
-            year = 2024,
-            rating = 8.3,
-            runtimeMinutes = 50,
-            cast = listOf("Elena Rostova", "Marcus Thorne", "Sora Kim"),
-            synopsis = "An independent security researcher uncovers a dormant transit mesh silently rerouting autonomous freight across coastal megacities.",
-            artResId = R.drawable.poster_english_scifi,
-            accentColor = 0xFF38BDF8L,
-            sources = listOf(MediaSource("gc-1", "akamai-hls", "Akamai Adaptive CDN", BIPBOP_HLS, "1080p", true, 47)),
-            seasons = listOf(
-                SeasonGroup(
-                    1, "Season 1",
-                    listOf(
-                        EpisodeItem("gc-s1e1", 1, 1, "Zero Hop", 50, "A ghost packet bounces between three harbors with impossible timestamps.",
-                            listOf(MediaSource("gc-e1-a", "akamai-hls", "Akamai Adaptive CDN", BIPBOP_HLS, "1080p", true, 47))),
-                        EpisodeItem("gc-s1e2", 1, 2, "Cold Relay", 48, "Elena traces the dormant firmware key to an abandoned sea tower.",
-                            listOf(MediaSource("gc-e2-a", "open-archive", "Open Film Mirror", TEARS_MP4, "1080p", true, 55)))
-                    )
-                )
-            ),
-            popularityScore = 89,
-            watchCount = 28400,
-            addedAt = "2026-11-29"
-        ),
-        MediaItem(
-            id = "harbor-of-jade",
-            title = "Harbor of Jade",
-            type = MediaType.SERIES,
-            language = ContentLanguage.CHINESE,
-            audioLanguages = listOf(ContentLanguage.CHINESE, ContentLanguage.ENGLISH),
-            subtitleLanguages = ContentLanguage.defaultPriority,
-            genres = listOf("Mystery", "Historical", "Drama"),
-            year = 2025,
-            rating = 8.6,
-            runtimeMinutes = 45,
-            cast = listOf("Wang Jun", "Su Ling", "Zhang Yu"),
-            synopsis = "In a misty southern port, a tea appraiser and a maritime clerk decode smuggled shipping ledgers written in disappearing ink.",
-            artResId = R.drawable.poster_chinese_wuxia,
-            accentColor = 0xFF10B981L,
-            sources = listOf(MediaSource("hoj-1", "public-hls", "Open Cinema HLS", MUX_HLS, "1080p", true, 40)),
-            seasons = listOf(
-                SeasonGroup(
-                    1, "Season 1",
-                    listOf(
-                        EpisodeItem("hoj-s1e1", 1, 1, "Salt and Porcelain", 45, "A damaged crate reveals a cipher hidden under a century-old kiln mark.",
-                            listOf(MediaSource("hoj-e1-a", "public-hls", "Open Cinema HLS", SINTEL_HLS, "1080p", true, 40))),
-                        EpisodeItem("hoj-s1e2", 1, 2, "The Second Lantern", 44, "Lantern signals along the inner dock guide a midnight auction.",
-                            listOf(MediaSource("hoj-e2-a", "open-archive", "Open Film Mirror", BUNNY_MP4, "720p", true, 63)))
-                    )
-                )
-            ),
-            popularityScore = 91,
-            watchCount = 30200,
-            addedAt = "2026-12-03"
-        ),
-        MediaItem(
-            id = "jaipur-echo",
-            title = "Jaipur Echo",
-            type = MediaType.MOVIE,
-            language = ContentLanguage.HINDI,
-            audioLanguages = listOf(ContentLanguage.HINDI, ContentLanguage.ENGLISH),
-            subtitleLanguages = ContentLanguage.defaultPriority,
-            genres = listOf("Drama", "Mystery"),
-            year = 2024,
-            rating = 8.1,
-            runtimeMinutes = 122,
-            cast = listOf("Siddharth Rao", "Meera Joshi", "Aarav Patel"),
-            synopsis = "While restoring an acoustic courtyard in the old city, a sound archivist uncovers a 1962 recording that reshapes a family legacy.",
-            artResId = R.drawable.backdrop_series_desert,
-            accentColor = 0xFFF97316L,
-            sources = listOf(MediaSource("je-1", "open-archive", "Open Film Mirror", BLAZES_MP4, "1080p", true, 51)),
-            popularityScore = 86,
-            watchCount = 25900,
-            addedAt = "2026-11-22"
-        ),
-        MediaItem(
-            id = "sundarbans-watch",
-            title = "Sundarbans Watch",
-            type = MediaType.MOVIE,
-            language = ContentLanguage.BANGLA,
-            audioLanguages = listOf(ContentLanguage.BANGLA, ContentLanguage.HINDI, ContentLanguage.ENGLISH),
-            subtitleLanguages = ContentLanguage.defaultPriority,
-            genres = listOf("Adventure", "Thriller"),
-            year = 2026,
-            rating = 8.3,
-            runtimeMinutes = 112,
-            cast = listOf("Shakil Ahmed", "Nusrat Karim", "Imran Malik"),
-            synopsis = "Two wildlife rangers race incoming cyclone tides to guide a stranded research vessel through narrow mangrove channels.",
-            artResId = R.drawable.poster_bangla_river,
-            accentColor = 0xFF22C55EL,
-            sources = listOf(MediaSource("sw-1", "akamai-hls", "Akamai Adaptive CDN", MUX_HLS, "1080p", true, 44)),
-            popularityScore = 90,
-            watchCount = 27300,
-            addedAt = "2026-12-09"
-        ),
-        MediaItem(
-            id = "sintel-open",
-            title = "Sintel",
-            type = MediaType.MOVIE,
-            language = ContentLanguage.ENGLISH,
-            audioLanguages = listOf(ContentLanguage.ENGLISH),
-            subtitleLanguages = ContentLanguage.defaultPriority,
-            genres = listOf("Adventure", "Fantasy", "Action"),
-            year = 2010,
-            rating = 8.1,
-            runtimeMinutes = 15,
-            cast = listOf("Halina Reijn", "Thom Hoffman"),
-            synopsis = "A lonely young woman travels across harsh deserts and frozen peaks in search of her lost dragon companion.",
-            artResId = R.drawable.hero_midnight_monsoon,
-            accentColor = 0xFFEF4444L,
-            sources = listOf(
-                MediaSource("sin-1", "akamai-hls", "Akamai Adaptive CDN", SINTEL_HLS, "1080p", true, 42),
-                MediaSource("sin-2", "open-archive", "Open Film Mirror", BUNNY_MP4, "720p", true, 69)
-            ),
-            popularityScore = 84,
-            watchCount = 41200,
-            addedAt = "2026-11-15"
-        ),
-        MediaItem(
-            id = "shanghai-echoes",
-            title = "Shanghai Echoes",
-            type = MediaType.MOVIE,
-            language = ContentLanguage.CHINESE,
-            audioLanguages = listOf(ContentLanguage.CHINESE, ContentLanguage.ENGLISH),
-            subtitleLanguages = ContentLanguage.defaultPriority,
-            genres = listOf("Drama", "Crime"),
-            year = 2024,
-            rating = 8.0,
-            runtimeMinutes = 116,
-            cast = listOf("Gao Fei", "Qian Yi", "Wu Liang"),
-            synopsis = "A nocturnal jazz pianist living above a riverside repair shop becomes the unlikely witness to an art heist along the Bund.",
-            artResId = R.drawable.poster_hindi_thriller,
-            accentColor = 0xFFA855F7L,
-            sources = listOf(MediaSource("se-1", "open-archive", "Open Film Mirror", TEARS_MP4, "1080p", true, 53)),
-            popularityScore = 83,
-            watchCount = 22100,
-            addedAt = "2026-11-18"
-        )
+    private val cardPalette = listOf(
+        0xFF991B1B,
+        0xFF1E3A8A,
+        0xFF166534,
+        0xFF6B21A8,
+        0xFF9A3412,
+        0xFF115E59,
+        0xFF9F1239,
+        0xFF3730A3,
+        0xFF075985,
+        0xFF3F6212
     )
 
-    val initialWatchProgress = mapOf(
-        "midnight-monsoon" to WatchProgress("midnight-monsoon", null, 420_000L, 888_000L, System.currentTimeMillis() - 14_400_000L),
-        "desert-meridian" to WatchProgress("desert-meridian", "dm-s1e1", 310_000L, 888_000L, System.currentTimeMillis() - 32_400_000L),
-        "river-of-brass" to WatchProgress("river-of-brass", null, 185_000L, 634_000L, System.currentTimeMillis() - 64_800_000L)
-    )
-
-    private data class BdSeed(val name: String, val category: String, val accent: Long)
-
-    private val bdSeeds = listOf(
-        BdSeed("Somoy TV", "News", 0xFFB91C1CL),
-        BdSeed("Jamuna TV", "News", 0xFF0369A1L),
-        BdSeed("Independent TV", "News", 0xFFDC2626L),
-        BdSeed("Ekattor TV", "News", 0xFF1D4ED8L),
-        BdSeed("Channel 24", "News", 0xFFBE123CL),
-        BdSeed("DBC News", "News", 0xFF0F766EL),
-        BdSeed("News24 BD", "News", 0xFFC2410CL),
-        BdSeed("NTV Bangladesh", "Entertainment", 0xFF0284C7L),
-        BdSeed("Rtv", "Entertainment", 0xFFCA8A04L),
-        BdSeed("ATN Bangla", "Entertainment", 0xFF15803DL),
-        BdSeed("ATN News", "News", 0xFF166534L),
-        BdSeed("Channel i", "Entertainment", 0xFFE11D48L),
-        BdSeed("Banglavision", "Entertainment", 0xFF2563EBL),
-        BdSeed("Boishakhi TV", "Entertainment", 0xFFD97706L),
-        BdSeed("Maasranga TV", "Entertainment", 0xFF0891B2L),
-        BdSeed("Ekushey TV", "Entertainment", 0xFF7C3AEDL),
-        BdSeed("Desh TV", "News", 0xFF059669L),
-        BdSeed("Mohona TV", "Entertainment", 0xFFEA580CL),
-        BdSeed("BTV National", "General", 0xFF16A34AL),
-        BdSeed("BTV World", "General", 0xFF0D9488L),
-        BdSeed("BTV Chittagong", "Regional", 0xFF0F766EL),
-        BdSeed("Sangsad TV", "General", 0xFF334155L),
-        BdSeed("T Sports", "Sports", 0xFFDC2626L),
-        BdSeed("Gazi TV (GTV)", "Sports", 0xFF2563EBL),
-        BdSeed("Nagorik TV", "Entertainment", 0xFF9333EAL),
-        BdSeed("Deepto TV", "Entertainment", 0xFFC026D3L),
-        BdSeed("Duronto TV", "Kids", 0xFFF59E0BL),
-        BdSeed("Nexus TV", "Entertainment", 0xFF4F46E5L),
-        BdSeed("Ekhon TV", "News", 0xFFE50914L),
-        BdSeed("Green TV", "Entertainment", 0xFF16A34AL),
-        BdSeed("Global TV BD", "Entertainment", 0xFF0284C7L),
-        BdSeed("Bangla TV", "Entertainment", 0xFFB45309L),
-        BdSeed("Bijoy TV", "Entertainment", 0xFFBE185DL),
-        BdSeed("Asian TV", "Entertainment", 0xFF0891B2L),
-        BdSeed("SATV", "Entertainment", 0xFF475569L),
-        BdSeed("My TV", "Entertainment", 0xFFDB2777L),
-        BdSeed("Ananda TV", "Entertainment", 0xFFD97706L),
-        BdSeed("Channel 9 BD", "Sports", 0xFF1D4ED8L),
-        BdSeed("Channel S BD", "News", 0xFF991B1BL),
-        BdSeed("GTV Sports Plus", "Sports", 0xFF0369A1L),
-        BdSeed("Gaan Bangla", "Music", 0xFFE11D48L),
-        BdSeed("Sangeet Bangla", "Music", 0xFFA21CAFL),
-        BdSeed("Islamic TV BD", "Islamic", 0xFF15803DL),
-        BdSeed("Peace TV Bangla", "Islamic", 0xFF047857L),
-        BdSeed("Madani Bangla", "Islamic", 0xFF065F46L),
-        BdSeed("Qtv Bangla", "Islamic", 0xFF0F766EL),
-        BdSeed("Sonar Bangla TV", "Regional", 0xFFB45309L),
-        BdSeed("Sylhet TV", "Regional", 0xFF4D7C0FL),
-        BdSeed("Ctg TV", "Regional", 0xFF0369A1L),
-        BdSeed("Padma TV", "Regional", 0xFF7C2D12L)
-    )
-
-    private fun makeLogoText(name: String): String {
-        val parts = name.replace("(", "").replace(")", "").trim().split(Regex("\\s+"))
-        return if (parts.size >= 2) "${parts[0].first()}${parts[1].first()}".uppercase()
-        else parts[0].take(2).uppercase()
+    fun colorFor(seed: String): Long {
+        var sum = 0
+        for (c in seed) sum += c.code
+        return cardPalette[kotlin.math.abs(sum) % cardPalette.size]
     }
 
-    val liveChannels: List<LiveChannel> = bdSeeds.mapIndexed { idx, seed ->
-        val stream = when (idx % 3) { 0 -> MUX_HLS; 1 -> BIPBOP_HLS; else -> SINTEL_HLS }
-        LiveChannel(
-            id = "bd_${idx + 1}",
-            name = seed.name,
-            category = seed.category,
-            language = ContentLanguage.BANGLA,
-            logoText = makeLogoText(seed.name),
-            accentColor = seed.accent,
-            streamUrl = stream,
-            serverId = "sample-m3u",
-            isBangladeshFeatured = true
-        )
-    } + listOf(
-        LiveChannel("intl_1", "Hindi Cinema Live", "Movies", ContentLanguage.HINDI, "HC", null, 0xFFE50914L, MUX_HLS, "sample-m3u", false),
-        LiveChannel("intl_2", "South Asia Music", "Music", ContentLanguage.HINDI, "SM", null, 0xFFEC4899L, SINTEL_HLS, "sample-m3u", false),
-        LiveChannel("intl_3", "Open Documentary", "Documentary", ContentLanguage.ENGLISH, "OD", null, 0xFF3B82F6L, SINTEL_HLS, "sample-m3u", false),
-        LiveChannel("intl_4", "Global Sports Feed", "Sports", ContentLanguage.ENGLISH, "GS", null, 0xFFEF4444L, BIPBOP_HLS, "sample-m3u", false),
-        LiveChannel("intl_5", "Mandarin Arts TV", "Culture", ContentLanguage.CHINESE, "MA", null, 0xFFF59E0BL, MUX_HLS, "sample-m3u", false),
-        LiveChannel("intl_6", "Global Mandarin News", "News", ContentLanguage.CHINESE, "MN", null, 0xFF0891B2L, BIPBOP_HLS, "sample-m3u", false)
+    fun initialsFor(name: String): String {
+        val cleaned = name.replace(Regex("[()\\[\\]|/\\\\_-]+"), " ").trim()
+        val parts = cleaned.split(Regex("\\s+")).filter { it.isNotBlank() }
+        return when {
+            parts.size >= 2 -> "${parts[0][0]}${parts[1][0]}".uppercase(Locale.US)
+            parts.size == 1 -> parts[0].take(2).uppercase(Locale.US)
+            else -> "TV"
+        }
+    }
+
+    fun makeChannelId(playlistId: String, streamUrl: String, name: String): String {
+        val raw = "$streamUrl|$name"
+        var h = 2166136261L
+        for (c in raw) {
+            h = h xor c.code.toLong()
+            h = (h * 16777619L) and 0xFFFFFFFFL
+        }
+        return "ch_${playlistId}_${h.toString(36)}"
+    }
+
+    fun normalizeEpgKey(raw: String): String {
+        return raw.lowercase(Locale.US).replace(Regex("[^a-z0-9]+"), "")
+    }
+
+    fun findEpgSnapshot(
+        channel: IptvChannel,
+        epgMap: Map<String, List<EpgProgram>>,
+        nowMs: Long = System.currentTimeMillis()
+    ): EpgSnapshot? {
+        val list = findPrograms(channel, epgMap) ?: return null
+        val idx = list.indexOfFirst { nowMs >= it.startMs && nowMs < it.stopMs }
+        if (idx == -1) return null
+        val now = list[idx]
+        val duration = (now.stopMs - now.startMs).coerceAtLeast(1L)
+        val fraction = ((nowMs - now.startMs).toFloat() / duration.toFloat()).coerceIn(0.02f, 1f)
+        val next = list.getOrNull(idx + 1)
+        return EpgSnapshot(now = now, next = next, progressFraction = fraction)
+    }
+
+    fun findUpcomingPrograms(
+        channel: IptvChannel,
+        epgMap: Map<String, List<EpgProgram>>,
+        nowMs: Long = System.currentTimeMillis()
+    ): List<EpgProgram> {
+        val list = findPrograms(channel, epgMap) ?: return emptyList()
+        return list.filter { it.stopMs > nowMs }.take(6)
+    }
+
+    private fun findPrograms(
+        channel: IptvChannel,
+        epgMap: Map<String, List<EpgProgram>>
+    ): List<EpgProgram>? {
+        if (epgMap.isEmpty()) return null
+        val keys = ArrayList<String>(4)
+        if (!channel.tvgId.isNullOrBlank()) {
+            keys.add(channel.tvgId.lowercase(Locale.US))
+            keys.add(normalizeEpgKey(channel.tvgId))
+        }
+        if (!channel.tvgName.isNullOrBlank()) {
+            keys.add(normalizeEpgKey(channel.tvgName))
+        }
+        keys.add(normalizeEpgKey(channel.name))
+
+        for (k in keys) {
+            if (k.isNotBlank()) {
+                val found = epgMap[k]
+                if (!found.isNullOrEmpty()) return found
+            }
+        }
+        return null
+    }
+
+    fun formatTimeRange(startMs: Long, stopMs: Long): String {
+        val fmt = SimpleDateFormat("h:mm a", Locale.getDefault())
+        return "${fmt.format(Date(startMs))} – ${fmt.format(Date(stopMs))}"
+    }
+
+    fun sha256Hex(input: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    private val noiseRegex = Regex(
+        "\\b(fhd|uhd|hd|sd|4k|8k|1080p|720p|480p|360p|hevc|h264|h265|live|tv|backup|mirror|alt|server|srv|bdix|bd|vip|hq|lq|multi|audio|sub)\\b"
     )
+    private val bracketRegex = Regex("\\([^)]*\\)|\\[[^]]*]")
+    private val nonAlnumSpaceRegex = Regex("[^a-z0-9]+")
+
+    fun normalizeStreamUrl(raw: String): String {
+        return raw.trim().substringBefore('#').trimEnd('/').lowercase(Locale.US)
+    }
+
+    fun normalizeChannelStem(name: String): String {
+        return name
+            .lowercase(Locale.US)
+            .replace(bracketRegex, " ")
+            .replace(noiseRegex, " ")
+            .replace(nonAlnumSpaceRegex, " ")
+            .trim()
+    }
+
+    private fun qualityScore(ch: IptvChannel, favIds: Set<String>): Int {
+        var score = 0
+        when (ch.status) {
+            ChannelStatus.WORKING -> score += 10000
+            ChannelStatus.RESTRICTED -> score += 4000
+            ChannelStatus.UNTESTED -> score += 2000
+            ChannelStatus.OFFLINE -> Unit
+        }
+        if (ch.status == ChannelStatus.WORKING && ch.latencyMs != null) {
+            score += (3000L - ch.latencyMs.coerceIn(0L, 3000L)).toInt()
+        }
+        if (!ch.logoUrl.isNullOrBlank()) score += 200
+        if (!ch.tvgId.isNullOrBlank()) score += 150
+        if (favIds.contains(ch.id)) score += 500
+        return score
+    }
+
+    /**
+     * Removes duplicate channels across playlists (by normalized stream URL and normalized name).
+     * Keeps the fastest working copy, preferring logos, EPG IDs, and favorites.
+     */
+    fun dedupeChannels(list: List<IptvChannel>, favIds: Set<String>): Pair<List<IptvChannel>, Int> {
+        val byUrl = LinkedHashMap<String, IptvChannel>()
+        for (ch in list) {
+            val key = normalizeStreamUrl(ch.streamUrl)
+            val prev = byUrl[key]
+            if (prev == null || qualityScore(ch, favIds) > qualityScore(prev, favIds)) {
+                byUrl[key] = ch
+            }
+        }
+
+        val out = ArrayList<IptvChannel>(byUrl.size)
+        val idxByStem = HashMap<String, Int>()
+        val bestByStem = HashMap<String, IptvChannel>()
+
+        for (ch in byUrl.values) {
+            val stem = normalizeChannelStem(ch.name)
+            if (stem.length < 3) {
+                out.add(ch)
+                continue
+            }
+            val existing = bestByStem[stem]
+            if (existing == null) {
+                bestByStem[stem] = ch
+                idxByStem[stem] = out.size
+                out.add(ch)
+            } else if (qualityScore(ch, favIds) > qualityScore(existing, favIds)) {
+                bestByStem[stem] = ch
+                val idx = idxByStem[stem]
+                if (idx != null) out[idx] = ch
+            }
+        }
+
+        return out to (list.size - out.size).coerceAtLeast(0)
+    }
+
+    /**
+     * YouTube-style related channel ordering:
+     * 1) Same base name / leading brand keyword
+     * 2) Same category (fastest first)
+     * 3) Other working channels (fastest first)
+     */
+    fun rankRelatedChannels(
+        current: IptvChannel,
+        pool: List<IptvChannel>
+    ): List<Pair<IptvChannel, String>> {
+        val currentStem = normalizeChannelStem(current.name)
+        val currentWords = currentStem.split(' ').filter { it.length >= 3 }
+        val leadWord = currentWords.firstOrNull() ?: ""
+        val currentCat = current.category.trim().lowercase(Locale.US)
+
+        val sameName = ArrayList<IptvChannel>()
+        val sameCat = ArrayList<IptvChannel>()
+        val others = ArrayList<IptvChannel>()
+
+        for (ch in pool) {
+            if (ch.id == current.id) continue
+            val stem = normalizeChannelStem(ch.name)
+            val stemMatch = (currentStem.length >= 3 && (stem.contains(currentStem) || currentStem.contains(stem))) ||
+                (leadWord.length >= 4 && stem.startsWith(leadWord))
+            when {
+                stemMatch -> sameName.add(ch)
+                currentCat.isNotEmpty() && ch.category.trim().lowercase(Locale.US) == currentCat -> sameCat.add(ch)
+                else -> others.add(ch)
+            }
+        }
+
+        val byFast = compareBy<IptvChannel> { it.latencyMs ?: 99999L }
+        sameName.sortWith(byFast)
+        sameCat.sortWith(byFast)
+        others.sortWith(byFast)
+
+        val result = ArrayList<Pair<IptvChannel, String>>(sameName.size + sameCat.size + others.size)
+        for (c in sameName) result.add(c to "Same name")
+        for (c in sameCat) result.add(c to "Same category")
+        for (c in others) result.add(c to "More channels")
+        return result
+    }
+
+    private val languageAliases: List<Pair<Regex, String>> = listOf(
+        Regex("\\b(bn|ben|bengali|bangla|bdix|bangladesh)\\b", RegexOption.IGNORE_CASE) to "Bangla",
+        Regex("\\b(hi|hin|hindi|bollywood|desi)\\b", RegexOption.IGNORE_CASE) to "Hindi",
+        Regex("\\b(en|eng|english|usa|uk|british|american|hollywood)\\b", RegexOption.IGNORE_CASE) to "English",
+        Regex("\\b(ru|rus|russian|russia)\\b", RegexOption.IGNORE_CASE) to "Russian",
+        Regex("\\b(ar|ara|arabic|arab)\\b", RegexOption.IGNORE_CASE) to "Arabic",
+        Regex("\\b(ur|urd|urdu|pakistan)\\b", RegexOption.IGNORE_CASE) to "Urdu",
+        Regex("\\b(ta|tam|tamil)\\b", RegexOption.IGNORE_CASE) to "Tamil",
+        Regex("\\b(te|tel|telugu)\\b", RegexOption.IGNORE_CASE) to "Telugu",
+        Regex("\\b(pa|pan|punjabi)\\b", RegexOption.IGNORE_CASE) to "Punjabi",
+        Regex("\\b(ml|mal|malayalam)\\b", RegexOption.IGNORE_CASE) to "Malayalam",
+        Regex("\\b(kn|kan|kannada)\\b", RegexOption.IGNORE_CASE) to "Kannada",
+        Regex("\\b(mr|mar|marathi)\\b", RegexOption.IGNORE_CASE) to "Marathi",
+        Regex("\\b(zh|zho|chi|chinese|mandarin|cantonese|cctv|china)\\b", RegexOption.IGNORE_CASE) to "Chinese",
+        Regex("\\b(tr|tur|turkish|turkey)\\b", RegexOption.IGNORE_CASE) to "Turkish",
+        Regex("\\b(fa|per|fas|persian|farsi|iran)\\b", RegexOption.IGNORE_CASE) to "Persian",
+        Regex("\\b(ko|kor|korean|korea)\\b", RegexOption.IGNORE_CASE) to "Korean",
+        Regex("\\b(ja|jpn|japanese|japan)\\b", RegexOption.IGNORE_CASE) to "Japanese",
+        Regex("\\b(fr|fra|fre|french|france)\\b", RegexOption.IGNORE_CASE) to "French",
+        Regex("\\b(es|spa|spanish|spain|latino)\\b", RegexOption.IGNORE_CASE) to "Spanish",
+        Regex("\\b(de|deu|ger|german|germany)\\b", RegexOption.IGNORE_CASE) to "German",
+        Regex("\\b(it|ita|italian|italy)\\b", RegexOption.IGNORE_CASE) to "Italian",
+        Regex("\\b(pt|por|portuguese|brazil)\\b", RegexOption.IGNORE_CASE) to "Portuguese",
+        Regex("\\b(id|ind|indonesian|indonesia)\\b", RegexOption.IGNORE_CASE) to "Indonesian",
+        Regex("\\b(ms|msa|malay|malaysia)\\b", RegexOption.IGNORE_CASE) to "Malay",
+        Regex("\\b(th|tha|thai|thailand)\\b", RegexOption.IGNORE_CASE) to "Thai",
+        Regex("\\b(ne|nep|nepali|nepal)\\b", RegexOption.IGNORE_CASE) to "Nepali"
+    )
+
+    private val countryToLang: Map<String, String> = mapOf(
+        "bd" to "Bangla",
+        "in" to "Hindi",
+        "pk" to "Urdu",
+        "us" to "English",
+        "gb" to "English",
+        "uk" to "English",
+        "ca" to "English",
+        "au" to "English",
+        "ru" to "Russian",
+        "tr" to "Turkish",
+        "sa" to "Arabic",
+        "ae" to "Arabic",
+        "eg" to "Arabic",
+        "cn" to "Chinese",
+        "jp" to "Japanese",
+        "kr" to "Korean",
+        "fr" to "French",
+        "es" to "Spanish",
+        "de" to "German",
+        "it" to "Italian",
+        "pt" to "Portuguese",
+        "br" to "Portuguese",
+        "id" to "Indonesian",
+        "my" to "Malay",
+        "th" to "Thai",
+        "np" to "Nepali",
+        "ir" to "Persian"
+    )
+
+    fun inferChannelLanguage(ch: IptvChannel): String {
+        val explicit = ch.language?.trim().orEmpty()
+        if (explicit.isNotEmpty()) {
+            for ((rx, label) in languageAliases) {
+                if (rx.containsMatchIn(explicit)) return label
+            }
+            val clean = explicit.lowercase(Locale.US).replaceFirstChar { it.uppercase(Locale.US) }
+            if (clean.length in 2..20) return clean
+        }
+
+        val countryCode = ch.country?.trim()?.lowercase(Locale.US).orEmpty()
+        if (countryCode.isNotEmpty()) {
+            countryToLang[countryCode]?.let { return it }
+        }
+
+        val combined = "${ch.category} ${ch.name}"
+        for ((rx, label) in languageAliases) {
+            if (rx.containsMatchIn(combined)) return label
+        }
+        return "Other"
+    }
+
+    fun getAvailableLanguages(channels: List<IptvChannel>): List<Pair<String, Int>> {
+        val counts = HashMap<String, Int>()
+        for (ch in channels) {
+            val lang = inferChannelLanguage(ch)
+            counts[lang] = (counts[lang] ?: 0) + 1
+        }
+        return counts.entries
+            .map { it.key to it.value }
+            .sortedWith { a, b ->
+                if (a.first == "Other") 1
+                else if (b.first == "Other") -1
+                else b.second.compareTo(a.second)
+            }
+    }
 }

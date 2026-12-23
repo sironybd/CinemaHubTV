@@ -1,4 +1,4 @@
 <resources>
-    <string name="app_name">CinemaHub</string>
-    <string name="voice_search_prompt">Search movies, series, actors, or Live TV</string>
+    <string name="app_name">IPTV</string>
+    <string name="voice_search_prompt">Speak channel name to search</string>
 </resources>

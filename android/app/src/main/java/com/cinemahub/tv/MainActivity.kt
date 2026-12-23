@@ -2,7 +2,9 @@ package com.cinemahub.tv
 
 import android.app.Activity
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.speech.RecognizerIntent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -13,11 +15,11 @@ import com.cinemahub.tv.ui.screens.CinemaHubApp
 import com.cinemahub.tv.ui.theme.CinemaHubTheme
 
 /**
- * CinemaHub Android TV Entry Point (optimized for physical Xiaomi TV Box remote).
- * Home, Netflix, Prime Video, YouTube, Apps, and Volume +/- are never intercepted.
+ * CinemaHub IPTV Android TV Entry Point (optimized for physical Xiaomi TV Box remote).
  */
 class MainActivity : ComponentActivity() {
     private var voiceQueryCallback: ((String) -> Unit)? = null
+    private var filePickedCallback: ((String, String) -> Unit)? = null
 
     private val voiceLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -25,6 +27,27 @@ class MainActivity : ComponentActivity() {
         if (result.resultCode == Activity.RESULT_OK) {
             val matches = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
             matches?.firstOrNull()?.let { query -> voiceQueryCallback?.invoke(query) }
+        }
+    }
+
+    private val documentLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri == null) return@registerForActivityResult
+        runCatching {
+            val name = resolveFileName(uri) ?: "playlist.m3u"
+            val text = contentResolver.openInputStream(uri)?.use { stream ->
+                val bytes = stream.readBytes()
+                if (bytes.size > 5 * 1024 * 1024) return@use null
+                String(bytes, Charsets.UTF_8)
+            } ?: return@registerForActivityResult
+            filePickedCallback?.invoke(name, text)
+        }
+    }
+
+    private fun resolveFileName(uri: Uri): String? {
+        return contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else null
         }
     }
 
@@ -37,6 +60,13 @@ class MainActivity : ComponentActivity() {
         runCatching { voiceLauncher.launch(intent) }
     }
 
+    private fun launchPlaylistFilePicker(onPicked: (String, String) -> Unit) {
+        filePickedCallback = onPicked
+        runCatching {
+            documentLauncher.launch(arrayOf("*/*"))
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val prefsRepo = PreferencesRepository(applicationContext)
@@ -47,7 +77,8 @@ class MainActivity : ComponentActivity() {
                 CinemaHubApp(
                     prefsRepo = prefsRepo,
                     serverClient = serverClient,
-                    onVoiceSearch = { callback -> launchVoiceSearch(callback) }
+                    onVoiceSearch = { callback -> launchVoiceSearch(callback) },
+                    onPickPlaylistFile = { callback -> launchPlaylistFilePicker(callback) }
                 )
             }
         }

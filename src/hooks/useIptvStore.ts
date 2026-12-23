@@ -1,0 +1,1031 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  DEFAULT_PLAYLISTS,
+  dedupeChannels,
+  getAvailableLanguages,
+  inferChannelLanguage,
+  isValidHttpUrl,
+  makeChannelId,
+  sha256Hex,
+} from '../data/defaultPlaylists';
+import type {
+  ChannelStatus,
+  EpgMap,
+  IptvChannel,
+  IptvPlaylist,
+  MaxLatencyOption,
+  PlaylistScope,
+  ScanProgress,
+  ThumbnailSize,
+} from '../types/iptv';
+
+const STORAGE = {
+  playlists: 'cinemahub_iptv_playlists_v1',
+  channels: 'cinemahub_iptv_channels_v1',
+  favorites: 'cinemahub_iptv_favorites_v1',
+  recent: 'cinemahub_iptv_recent_v1',
+  watchCounts: 'iptv_watch_counts_v1',
+  hidden: 'iptv_hidden_ids_v1',
+  languages: 'iptv_selected_languages_v1',
+  epg: 'cinemahub_iptv_epg_v1',
+  autoScan: 'cinemahub_iptv_autoscan_v1',
+  thumbnailSize: 'iptv_thumbnail_size_v1',
+  maxLatency: 'iptv_max_latency_v1',
+  incPlaylists: 'cinemahub_incognito_playlists_v1',
+  incChannels: 'cinemahub_incognito_channels_v1',
+  incFavorites: 'cinemahub_incognito_favorites_v1',
+  incRecent: 'cinemahub_incognito_recent_v1',
+  incWatchCounts: 'iptv_inc_watch_counts_v1',
+  incHidden: 'iptv_inc_hidden_ids_v1',
+  incPin: 'cinemahub_incognito_pin_v1',
+  incEpg: 'cinemahub_incognito_epg_v1',
+};
+
+function readJson<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeJson(key: string, value: unknown) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Ignore storage quota errors cleanly
+  }
+}
+
+function mergeDefaultPlaylists(saved: IptvPlaylist[]): IptvPlaylist[] {
+  if (!Array.isArray(saved) || saved.length === 0) return DEFAULT_PLAYLISTS;
+  const byId = new Set(saved.map((p) => p.id));
+  const missingDefaults = DEFAULT_PLAYLISTS.filter((d) => !byId.has(d.id));
+  // Only re-add defaults if nothing was loaded yet; respect user deletions after first seed
+  return saved.length > 0 ? saved : [...saved, ...missingDefaults];
+}
+
+function recomputePlaylistCounts(playlists: IptvPlaylist[], channels: IptvChannel[]): IptvPlaylist[] {
+  const counts = new Map<string, { total: number; working: number; offline: number; restricted: number }>();
+  for (const ch of channels) {
+    const entry = counts.get(ch.playlistId) ?? { total: 0, working: 0, offline: 0, restricted: 0 };
+    entry.total++;
+    if (ch.status === 'working') entry.working++;
+    else if (ch.status === 'offline') entry.offline++;
+    else if (ch.status === 'restricted') entry.restricted++;
+    counts.set(ch.playlistId, entry);
+  }
+  return playlists.map((p) => {
+    const c = counts.get(p.id) ?? { total: 0, working: 0, offline: 0, restricted: 0 };
+    return {
+      ...p,
+      channelCount: c.total,
+      workingCount: c.working,
+      offlineCount: c.offline,
+      restrictedCount: c.restricted,
+    };
+  });
+}
+
+interface RawParsedChannel {
+  name: string;
+  category: string;
+  logoUrl?: string;
+  tvgId?: string;
+  tvgName?: string;
+  language?: string;
+  country?: string;
+  streamUrl: string;
+  httpReferrer?: string;
+  userAgent?: string;
+}
+
+const IDLE_PROGRESS: ScanProgress = {
+  active: false,
+  phase: 'idle',
+  label: '',
+  checked: 0,
+  total: 0,
+  workingFound: 0,
+};
+
+export function useIptvStore() {
+  const [playlists, setPlaylists] = useState<IptvPlaylist[]>(() =>
+    mergeDefaultPlaylists(readJson<IptvPlaylist[]>(STORAGE.playlists, []))
+  );
+  const [channels, setChannels] = useState<IptvChannel[]>(() =>
+    readJson<IptvChannel[]>(STORAGE.channels, [])
+  );
+  const [favorites, setFavorites] = useState<string[]>(() =>
+    readJson<string[]>(STORAGE.favorites, [])
+  );
+  const [recentIds, setRecentIds] = useState<string[]>(() =>
+    readJson<string[]>(STORAGE.recent, [])
+  );
+  const [watchCounts, setWatchCounts] = useState<Record<string, number>>(() =>
+    readJson<Record<string, number>>(STORAGE.watchCounts, {})
+  );
+  const [hiddenIds, setHiddenIds] = useState<string[]>(() =>
+    readJson<string[]>(STORAGE.hidden, [])
+  );
+  const [selectedLanguages, setSelectedLanguages] = useState<string[]>(() =>
+    readJson<string[]>(STORAGE.languages, [])
+  );
+  const [epgMap, setEpgMap] = useState<EpgMap>(() =>
+    readJson<EpgMap>(STORAGE.epg, {})
+  );
+  const [autoScanOnLaunch, setAutoScanOnLaunch] = useState<boolean>(() =>
+    readJson<boolean>(STORAGE.autoScan, true)
+  );
+  const [thumbnailSize, setThumbnailSize] = useState<ThumbnailSize>(() => {
+    const saved = readJson<string>(STORAGE.thumbnailSize, 'medium');
+    return saved === 'small' ? 'small' : 'medium';
+  });
+  const [maxLatencyMs, setMaxLatencyMs] = useState<MaxLatencyOption>(() => {
+    const saved = readJson<number>(STORAGE.maxLatency, 0);
+    return saved === 200 || saved === 400 || saved === 800 ? saved : 0;
+  });
+
+  // Completely isolated Incognito storage
+  const [incPlaylists, setIncPlaylists] = useState<IptvPlaylist[]>(() =>
+    readJson<IptvPlaylist[]>(STORAGE.incPlaylists, [])
+  );
+  const [incChannels, setIncChannels] = useState<IptvChannel[]>(() =>
+    readJson<IptvChannel[]>(STORAGE.incChannels, [])
+  );
+  const [incFavorites, setIncFavorites] = useState<string[]>(() =>
+    readJson<string[]>(STORAGE.incFavorites, [])
+  );
+  const [incRecentIds, setIncRecentIds] = useState<string[]>(() =>
+    readJson<string[]>(STORAGE.incRecent, [])
+  );
+  const [incWatchCounts, setIncWatchCounts] = useState<Record<string, number>>(() =>
+    readJson<Record<string, number>>(STORAGE.incWatchCounts, {})
+  );
+  const [incHiddenIds, setIncHiddenIds] = useState<string[]>(() =>
+    readJson<string[]>(STORAGE.incHidden, [])
+  );
+  const [incEpgMap, setIncEpgMap] = useState<EpgMap>(() =>
+    readJson<EpgMap>(STORAGE.incEpg, {})
+  );
+  const [incPinHash, setIncPinHash] = useState<string | null>(() =>
+    readJson<string | null>(STORAGE.incPin, null)
+  );
+  const [incUnlocked, setIncUnlocked] = useState(false);
+
+  const [scanProgress, setScanProgress] = useState<ScanProgress>(IDLE_PROGRESS);
+  const [incScanProgress, setIncScanProgress] = useState<ScanProgress>(IDLE_PROGRESS);
+  const [nowTick, setNowTick] = useState(() => Date.now());
+
+  const cancelScanRef = useRef<{ standard: boolean; incognito: boolean }>({
+    standard: false,
+    incognito: false,
+  });
+  const bootScannedRef = useRef(false);
+
+  // Persist changes
+  useEffect(() => writeJson(STORAGE.playlists, playlists), [playlists]);
+  useEffect(() => {
+    // Store compact snapshot (avoid blowing 5 MB localStorage quota on giant playlists)
+    try {
+      const compact = channels.slice(0, 2500);
+      localStorage.setItem(STORAGE.channels, JSON.stringify(compact));
+    } catch {
+      // If quota exceeded, keep working channels first
+      try {
+        const workingOnly = channels.filter((c) => c.status === 'working').slice(0, 1200);
+        localStorage.setItem(STORAGE.channels, JSON.stringify(workingOnly));
+      } catch {
+        // Ignore
+      }
+    }
+  }, [channels]);
+  useEffect(() => writeJson(STORAGE.favorites, favorites), [favorites]);
+  useEffect(() => writeJson(STORAGE.recent, recentIds.slice(0, 40)), [recentIds]);
+  useEffect(() => writeJson(STORAGE.watchCounts, watchCounts), [watchCounts]);
+  useEffect(() => writeJson(STORAGE.hidden, hiddenIds), [hiddenIds]);
+  useEffect(() => writeJson(STORAGE.languages, selectedLanguages), [selectedLanguages]);
+  useEffect(() => writeJson(STORAGE.autoScan, autoScanOnLaunch), [autoScanOnLaunch]);
+  useEffect(() => writeJson(STORAGE.thumbnailSize, thumbnailSize), [thumbnailSize]);
+  useEffect(() => writeJson(STORAGE.maxLatency, maxLatencyMs), [maxLatencyMs]);
+
+  // Persist isolated Incognito storage
+  useEffect(() => writeJson(STORAGE.incPlaylists, incPlaylists), [incPlaylists]);
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE.incChannels, JSON.stringify(incChannels.slice(0, 1500)));
+    } catch {
+      // Ignore quota
+    }
+  }, [incChannels]);
+  useEffect(() => writeJson(STORAGE.incFavorites, incFavorites), [incFavorites]);
+  useEffect(() => writeJson(STORAGE.incRecent, incRecentIds.slice(0, 40)), [incRecentIds]);
+  useEffect(() => writeJson(STORAGE.incWatchCounts, incWatchCounts), [incWatchCounts]);
+  useEffect(() => writeJson(STORAGE.incHidden, incHiddenIds), [incHiddenIds]);
+  useEffect(() => writeJson(STORAGE.incPin, incPinHash), [incPinHash]);
+
+  // Update clock every 60 seconds so EPG show progress bars stay live
+  useEffect(() => {
+    const id = window.setInterval(() => setNowTick(Date.now()), 60_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const fetchEpgUrls = useCallback(async (urls: string[], scope: PlaylistScope) => {
+    const unique = Array.from(new Set(urls.filter(isValidHttpUrl))).slice(0, 3);
+    if (!unique.length) return;
+    const setter = scope === 'incognito' ? setIncEpgMap : setEpgMap;
+
+    for (const url of unique) {
+      try {
+        const res = await fetch('/api/fetch-epg', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url }),
+        });
+        if (!res.ok) continue;
+        const data = (await res.json()) as { programsByKey?: EpgMap };
+        if (data.programsByKey && Object.keys(data.programsByKey).length > 0) {
+          setter((prev) => {
+            const next: EpgMap = { ...prev };
+            for (const [k, progs] of Object.entries(data.programsByKey!)) {
+              const existing = next[k];
+              if (!existing || progs.length >= existing.length) {
+                next[k] = progs;
+              }
+            }
+            // Cache lightly in localStorage
+            try {
+              const storageKey = scope === 'incognito' ? STORAGE.incEpg : STORAGE.epg;
+              const serialized = JSON.stringify(next);
+              if (serialized.length < 1_200_000) {
+                localStorage.setItem(storageKey, serialized);
+              }
+            } catch {
+              // Ignore quota errors on large EPG caches
+            }
+            return next;
+          });
+        }
+      } catch {
+        // Silently skip unreachable EPG feeds — app works cleanly without EPG
+      }
+    }
+  }, []);
+
+  const probeChannels = useCallback(
+    async (
+      targetChannels: IptvChannel[],
+      scope: PlaylistScope,
+      onProgress: (p: ScanProgress) => void
+    ) => {
+      const setTargetChannels = scope === 'incognito' ? setIncChannels : setChannels;
+      const setTargetPlaylists = scope === 'incognito' ? setIncPlaylists : setPlaylists;
+
+      // Deduplicate by exact streamUrl so shared channels across playlists probe once
+      const uniqueItemsMap = new Map<
+        string,
+        { url: string; httpReferrer?: string; userAgent?: string }
+      >();
+      for (const ch of targetChannels) {
+        if (!uniqueItemsMap.has(ch.streamUrl)) {
+          uniqueItemsMap.set(ch.streamUrl, {
+            url: ch.streamUrl,
+            httpReferrer: ch.httpReferrer,
+            userAgent: ch.userAgent,
+          });
+        }
+      }
+
+      const uniqueList = Array.from(uniqueItemsMap.values());
+      const total = uniqueList.length;
+      if (total === 0) return;
+
+      const batchSize = 20;
+      const batches: (typeof uniqueList)[] = [];
+      for (let i = 0; i < uniqueList.length; i += batchSize) {
+        batches.push(uniqueList.slice(i, i + batchSize));
+      }
+
+      let checked = 0;
+      let workingUnique = 0;
+      const resultMap = new Map<
+        string,
+        { status: ChannelStatus; latencyMs: number | null; reason?: string }
+      >();
+
+      onProgress({
+        active: true,
+        phase: 'probing',
+        label: `Checking live streams (${total} unique channels)...`,
+        checked: 0,
+        total,
+        workingFound: 0,
+      });
+
+      const applyResults = (
+        batchUpdates: Array<{
+          url: string;
+          status: ChannelStatus;
+          latencyMs: number | null;
+          reason?: string;
+        }>
+      ) => {
+        const now = Date.now();
+        for (const r of batchUpdates) {
+          resultMap.set(r.url, r);
+          if (r.status === 'working') workingUnique++;
+        }
+        checked += batchUpdates.length;
+
+        const activeFavs = scope === 'incognito' ? incFavorites : favorites;
+        setTargetChannels((prev) => {
+          const updated = prev.map((ch) => {
+            const match = resultMap.get(ch.streamUrl);
+            if (!match) return ch;
+            return {
+              ...ch,
+              status: match.status,
+              latencyMs: match.latencyMs,
+              statusReason: match.reason,
+              lastCheckedAt: now,
+            };
+          });
+          const { unique, removed } = dedupeChannels(updated, activeFavs);
+          setTargetPlaylists((pls) => recomputePlaylistCounts(pls, unique));
+          onProgress({
+            active: true,
+            phase: 'probing',
+            label:
+              removed > 0
+                ? `Checking streams… ${workingUnique} working · ${removed} duplicates removed`
+                : `Checking streams… ${workingUnique} working so far`,
+            checked: Math.min(checked, total),
+            total,
+            workingFound: workingUnique,
+          });
+          return unique;
+        });
+      };
+
+      // Run 2 batches in parallel for snappy first-launch scanning
+      let cursor = 0;
+      const worker = async () => {
+        while (cursor < batches.length) {
+          if (cancelScanRef.current[scope]) return;
+          const idx = cursor++;
+          const batch = batches[idx];
+          try {
+            const res = await fetch('/api/probe-batch', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ items: batch }),
+            });
+            if (!res.ok) {
+              applyResults(batch.map((b) => ({ url: b.url, status: 'offline', latencyMs: null, reason: 'Probe request failed' })));
+              continue;
+            }
+            const data = (await res.json()) as {
+              results?: Array<{
+                url: string;
+                status: 'working' | 'offline' | 'restricted';
+                latencyMs: number | null;
+                reason?: string;
+              }>;
+            };
+            applyResults(data.results ?? []);
+          } catch {
+            applyResults(batch.map((b) => ({ url: b.url, status: 'offline', latencyMs: null, reason: 'Network error' })));
+          }
+        }
+      };
+
+      await Promise.all([worker(), worker()]);
+    },
+    [favorites, incFavorites]
+  );
+
+  const scanScopePlaylists = useCallback(
+    async (scope: PlaylistScope, overridePlaylists?: IptvPlaylist[], onlyIds?: Set<string>) => {
+      cancelScanRef.current[scope] = false;
+      const setProgress = scope === 'incognito' ? setIncScanProgress : setScanProgress;
+      const setTargetPlaylists = scope === 'incognito' ? setIncPlaylists : setPlaylists;
+      const setTargetChannels = scope === 'incognito' ? setIncChannels : setChannels;
+      const sourcePlaylists = overridePlaylists ?? (scope === 'incognito' ? incPlaylists : playlists);
+      const targets = sourcePlaylists.filter((p) => p.enabled && (!onlyIds || onlyIds.has(p.id)));
+
+      if (targets.length === 0) {
+        setProgress(IDLE_PROGRESS);
+        return;
+      }
+
+      setProgress({
+        active: true,
+        phase: 'playlists',
+        label: `Loading ${targets.length} playlist${targets.length > 1 ? 's' : ''}...`,
+        checked: 0,
+        total: targets.length,
+        workingFound: 0,
+      });
+
+      const currentChannels = scope === 'incognito' ? incChannels : channels;
+      const newByPlaylist = new Map<string, IptvChannel[]>();
+      const epgUrlsToFetch: string[] = [];
+
+      let loadedCount = 0;
+      await Promise.all(
+        targets.map(async (pl) => {
+          if (pl.sourceType === 'file' || !pl.url) {
+            // Uploaded file playlists already store their channels locally
+            const existing = currentChannels.filter((c) => c.playlistId === pl.id);
+            newByPlaylist.set(pl.id, existing);
+            if (pl.epgUrl) epgUrlsToFetch.push(pl.epgUrl);
+            if (pl.detectedEpgUrls?.length) epgUrlsToFetch.push(...pl.detectedEpgUrls);
+            loadedCount++;
+            setProgress((p) => ({ ...p, checked: loadedCount }));
+            return;
+          }
+
+          try {
+            const res = await fetch('/api/parse-m3u', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ url: pl.url }),
+            });
+            const data = (await res.json()) as {
+              channels?: RawParsedChannel[];
+              epgUrls?: string[];
+              error?: string;
+            };
+            if (!res.ok || !Array.isArray(data.channels)) {
+              setTargetPlaylists((prev) =>
+                prev.map((item) =>
+                  item.id === pl.id
+                    ? { ...item, lastScannedAt: Date.now(), lastError: data.error ?? 'Could not load playlist.' }
+                    : item
+                )
+              );
+              return;
+            }
+
+            const detectedEpg = data.epgUrls ?? [];
+            const mapped: IptvChannel[] = data.channels.map((raw) => ({
+              id: makeChannelId(pl.id, raw.streamUrl, raw.name),
+              playlistId: pl.id,
+              playlistName: pl.name,
+              scope,
+              name: raw.name,
+              category: raw.category || 'General',
+              logoUrl: raw.logoUrl,
+              tvgId: raw.tvgId,
+              tvgName: raw.tvgName,
+              language: raw.language,
+              country: raw.country,
+              streamUrl: raw.streamUrl,
+              httpReferrer: raw.httpReferrer,
+              userAgent: raw.userAgent,
+              status: 'untested',
+              latencyMs: null,
+            }));
+
+            newByPlaylist.set(pl.id, mapped);
+            if (pl.epgUrl) epgUrlsToFetch.push(pl.epgUrl);
+            if (detectedEpg.length) epgUrlsToFetch.push(...detectedEpg);
+
+            setTargetPlaylists((prev) =>
+              prev.map((item) =>
+                item.id === pl.id
+                  ? {
+                      ...item,
+                      detectedEpgUrls: detectedEpg.length ? detectedEpg : item.detectedEpgUrls,
+                      lastScannedAt: Date.now(),
+                      lastError: undefined,
+                    }
+                  : item
+              )
+            );
+          } catch {
+            setTargetPlaylists((prev) =>
+              prev.map((item) =>
+                item.id === pl.id
+                  ? { ...item, lastScannedAt: Date.now(), lastError: 'Network error while fetching playlist.' }
+                  : item
+              )
+            );
+          } finally {
+            loadedCount++;
+            setProgress((p) => ({ ...p, checked: loadedCount }));
+          }
+        })
+      );
+
+      // Merge fresh playlist channels while preserving untouched playlists (and preserving previous status on file playlists)
+      const replacedIds = new Set(newByPlaylist.keys());
+      const mergedChannels = [
+        ...currentChannels.filter((c) => !replacedIds.has(c.playlistId)),
+        ...Array.from(newByPlaylist.values()).flat(),
+      ];
+
+      // Preserve prior status briefly while re-probing and deduplicate immediately
+      const prevStatusByUrl = new Map(currentChannels.map((c) => [c.streamUrl, c]));
+      const hydrated = mergedChannels.map((c) => {
+        if (!replacedIds.has(c.playlistId)) return c;
+        const old = prevStatusByUrl.get(c.streamUrl);
+        return old && old.status === 'working'
+          ? { ...c, status: old.status, latencyMs: old.latencyMs, lastCheckedAt: old.lastCheckedAt }
+          : c;
+      });
+      const activeFavs = scope === 'incognito' ? incFavorites : favorites;
+      const { unique: deduped } = dedupeChannels(hydrated, activeFavs);
+
+      setTargetChannels(deduped);
+      setTargetPlaylists((prev) => recomputePlaylistCounts(prev, deduped));
+
+      // Fetch EPG feeds in the background so probing starts right away
+      if (epgUrlsToFetch.length > 0) {
+        void fetchEpgUrls(epgUrlsToFetch, scope);
+      }
+
+      const toProbe = deduped.filter((c) => replacedIds.has(c.playlistId));
+      await probeChannels(toProbe, scope, setProgress);
+      setProgress(IDLE_PROGRESS);
+    },
+    [channels, favorites, fetchEpgUrls, incChannels, incFavorites, incPlaylists, playlists, probeChannels]
+  );
+
+  // First-launch auto-scan of all enabled standard playlists
+  useEffect(() => {
+    if (bootScannedRef.current) return;
+    bootScannedRef.current = true;
+    if (autoScanOnLaunch && playlists.some((p) => p.enabled)) {
+      const hasAnyData = channels.some((c) => c.status === 'working');
+      // Always auto-scan on first launch (no working data yet) or when enabled
+      if (!hasAnyData || autoScanOnLaunch) {
+        void scanScopePlaylists('standard', playlists);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const cancelScan = useCallback((scope: PlaylistScope) => {
+    cancelScanRef.current[scope] = true;
+    if (scope === 'incognito') setIncScanProgress(IDLE_PROGRESS);
+    else setScanProgress(IDLE_PROGRESS);
+  }, []);
+
+  const addPlaylistUrl = useCallback(
+    async (
+      scope: PlaylistScope,
+      payload: { name: string; url: string; epgUrl?: string }
+    ): Promise<{ ok: boolean; error?: string }> => {
+      const url = payload.url.trim();
+      if (!isValidHttpUrl(url)) {
+        return { ok: false, error: 'Enter a valid http:// or https:// playlist link.' };
+      }
+      const newPl: IptvPlaylist = {
+        id: `pl-${scope}-${Date.now()}`,
+        name: payload.name.trim() || 'Custom Playlist',
+        url,
+        sourceType: 'url',
+        scope,
+        enabled: true,
+        epgUrl: payload.epgUrl?.trim() && isValidHttpUrl(payload.epgUrl.trim()) ? payload.epgUrl.trim() : undefined,
+        detectedEpgUrls: [],
+        channelCount: 0,
+        workingCount: 0,
+        offlineCount: 0,
+        restrictedCount: 0,
+      };
+      const setter = scope === 'incognito' ? setIncPlaylists : setPlaylists;
+      const current = scope === 'incognito' ? incPlaylists : playlists;
+      const next = [newPl, ...current];
+      setter(next);
+      void scanScopePlaylists(scope, next, new Set([newPl.id]));
+      return { ok: true };
+    },
+    [incPlaylists, playlists, scanScopePlaylists]
+  );
+
+  const addPlaylistFile = useCallback(
+    async (
+      scope: PlaylistScope,
+      payload: { name: string; fileName: string; rawText: string; epgUrl?: string }
+    ): Promise<{ ok: boolean; error?: string; count?: number }> => {
+      try {
+        const res = await fetch('/api/parse-m3u', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ rawText: payload.rawText }),
+        });
+        const data = (await res.json()) as {
+          channels?: RawParsedChannel[];
+          epgUrls?: string[];
+          error?: string;
+        };
+        if (!res.ok || !Array.isArray(data.channels) || data.channels.length === 0) {
+          return { ok: false, error: data.error ?? 'No valid IPTV stream URLs found in this file.' };
+        }
+        const plId = `pl-${scope}-file-${Date.now()}`;
+        const plName = payload.name.trim() || payload.fileName.replace(/\.(m3u8?|txt)$/i, '') || 'Uploaded Playlist';
+        const newPl: IptvPlaylist = {
+          id: plId,
+          name: plName,
+          url: '',
+          sourceType: 'file',
+          fileName: payload.fileName,
+          scope,
+          enabled: true,
+          epgUrl: payload.epgUrl?.trim() && isValidHttpUrl(payload.epgUrl.trim()) ? payload.epgUrl.trim() : undefined,
+          detectedEpgUrls: data.epgUrls ?? [],
+          lastScannedAt: Date.now(),
+          channelCount: data.channels.length,
+          workingCount: 0,
+          offlineCount: 0,
+          restrictedCount: 0,
+        };
+        const mapped: IptvChannel[] = data.channels.map((raw) => ({
+          id: makeChannelId(plId, raw.streamUrl, raw.name),
+          playlistId: plId,
+          playlistName: plName,
+          scope,
+          name: raw.name,
+          category: raw.category || 'General',
+          logoUrl: raw.logoUrl,
+          tvgId: raw.tvgId,
+          tvgName: raw.tvgName,
+          language: raw.language,
+          country: raw.country,
+          streamUrl: raw.streamUrl,
+          httpReferrer: raw.httpReferrer,
+          userAgent: raw.userAgent,
+          status: 'untested',
+          latencyMs: null,
+        }));
+
+        if (scope === 'incognito') {
+          setIncPlaylists((prev) => [newPl, ...prev]);
+          setIncChannels((prev) => [...prev, ...mapped]);
+          if (newPl.epgUrl || newPl.detectedEpgUrls.length) {
+            void fetchEpgUrls([newPl.epgUrl ?? '', ...newPl.detectedEpgUrls].filter(Boolean), 'incognito');
+          }
+          void probeChannels(mapped, 'incognito', setIncScanProgress).then(() =>
+            setIncScanProgress(IDLE_PROGRESS)
+          );
+        } else {
+          setPlaylists((prev) => [newPl, ...prev]);
+          setChannels((prev) => [...prev, ...mapped]);
+          if (newPl.epgUrl || newPl.detectedEpgUrls.length) {
+            void fetchEpgUrls([newPl.epgUrl ?? '', ...newPl.detectedEpgUrls].filter(Boolean), 'standard');
+          }
+          void probeChannels(mapped, 'standard', setScanProgress).then(() =>
+            setScanProgress(IDLE_PROGRESS)
+          );
+        }
+        return { ok: true, count: mapped.length };
+      } catch {
+        return { ok: false, error: 'Failed to read playlist file.' };
+      }
+    },
+    [fetchEpgUrls, probeChannels]
+  );
+
+  const updatePlaylist = useCallback(
+    (scope: PlaylistScope, id: string, patch: { name?: string; url?: string; epgUrl?: string; enabled?: boolean }) => {
+      const setTargetPlaylists = scope === 'incognito' ? setIncPlaylists : setPlaylists;
+      const setTargetChannels = scope === 'incognito' ? setIncChannels : setChannels;
+      setTargetPlaylists((prev) =>
+        prev.map((p) => {
+          if (p.id !== id) return p;
+          return {
+            ...p,
+            name: patch.name !== undefined ? patch.name.trim() || p.name : p.name,
+            url: patch.url !== undefined ? patch.url.trim() : p.url,
+            epgUrl: patch.epgUrl !== undefined ? patch.epgUrl.trim() || undefined : p.epgUrl,
+            enabled: patch.enabled !== undefined ? patch.enabled : p.enabled,
+          };
+        })
+      );
+      if (patch.name !== undefined) {
+        const cleanName = patch.name.trim();
+        if (cleanName) {
+          setTargetChannels((prev) =>
+            prev.map((c) => (c.playlistId === id ? { ...c, playlistName: cleanName } : c))
+          );
+        }
+      }
+    },
+    []
+  );
+
+  const deletePlaylist = useCallback((scope: PlaylistScope, id: string) => {
+    if (scope === 'incognito') {
+      setIncPlaylists((prev) => prev.filter((p) => p.id !== id));
+      setIncChannels((prev) => prev.filter((c) => c.playlistId !== id));
+    } else {
+      setPlaylists((prev) => prev.filter((p) => p.id !== id));
+      setChannels((prev) => prev.filter((c) => c.playlistId !== id));
+    }
+  }, []);
+
+  const retestSingleChannel = useCallback(async (scope: PlaylistScope, channel: IptvChannel) => {
+    const setTargetChannels = scope === 'incognito' ? setIncChannels : setChannels;
+    const setTargetPlaylists = scope === 'incognito' ? setIncPlaylists : setPlaylists;
+    try {
+      const res = await fetch('/api/probe-batch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          items: [{ url: channel.streamUrl, httpReferrer: channel.httpReferrer, userAgent: channel.userAgent }],
+        }),
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        results?: Array<{ url: string; status: 'working' | 'offline' | 'restricted'; latencyMs: number | null; reason?: string }>;
+      };
+      const match = data.results?.[0];
+      if (!match) return;
+      setTargetChannels((prev) => {
+        const updated = prev.map((c) =>
+          c.id === channel.id
+            ? { ...c, status: match.status, latencyMs: match.latencyMs, statusReason: match.reason, lastCheckedAt: Date.now() }
+            : c
+        );
+        setTargetPlaylists((pls) => recomputePlaylistCounts(pls, updated));
+        return updated;
+      });
+    } catch {
+      // Ignore
+    }
+  }, []);
+
+  const toggleFavorite = useCallback((scope: PlaylistScope, channelId: string) => {
+    const setter = scope === 'incognito' ? setIncFavorites : setFavorites;
+    setter((prev) => (prev.includes(channelId) ? prev.filter((id) => id !== channelId) : [channelId, ...prev]));
+  }, []);
+
+  const recordWatch = useCallback((scope: PlaylistScope, channelId: string) => {
+    const setRecent = scope === 'incognito' ? setIncRecentIds : setRecentIds;
+    const setCounts = scope === 'incognito' ? setIncWatchCounts : setWatchCounts;
+    setRecent((prev) => [channelId, ...prev.filter((id) => id !== channelId)].slice(0, 40));
+    setCounts((prev) => ({ ...prev, [channelId]: (prev[channelId] ?? 0) + 1 }));
+  }, []);
+
+  const removeFromRecent = useCallback((scope: PlaylistScope, channelId: string) => {
+    const setRecent = scope === 'incognito' ? setIncRecentIds : setRecentIds;
+    setRecent((prev) => prev.filter((id) => id !== channelId));
+  }, []);
+
+  const removeFromFrequent = useCallback((scope: PlaylistScope, channelId: string) => {
+    const setCounts = scope === 'incognito' ? setIncWatchCounts : setWatchCounts;
+    setCounts((prev) => {
+      if (!(channelId in prev)) return prev;
+      const next = { ...prev };
+      delete next[channelId];
+      return next;
+    });
+  }, []);
+
+  const hideChannel = useCallback((scope: PlaylistScope, channelId: string) => {
+    if (scope === 'incognito') {
+      setIncHiddenIds((prev) => (prev.includes(channelId) ? prev : [channelId, ...prev]));
+      setIncFavorites((prev) => prev.filter((id) => id !== channelId));
+      setIncRecentIds((prev) => prev.filter((id) => id !== channelId));
+      setIncWatchCounts((prev) => {
+        if (!(channelId in prev)) return prev;
+        const next = { ...prev };
+        delete next[channelId];
+        return next;
+      });
+    } else {
+      setHiddenIds((prev) => (prev.includes(channelId) ? prev : [channelId, ...prev]));
+      setFavorites((prev) => prev.filter((id) => id !== channelId));
+      setRecentIds((prev) => prev.filter((id) => id !== channelId));
+      setWatchCounts((prev) => {
+        if (!(channelId in prev)) return prev;
+        const next = { ...prev };
+        delete next[channelId];
+        return next;
+      });
+    }
+  }, []);
+
+  const unhideChannel = useCallback((scope: PlaylistScope, channelId: string) => {
+    const setter = scope === 'incognito' ? setIncHiddenIds : setHiddenIds;
+    setter((prev) => prev.filter((id) => id !== channelId));
+  }, []);
+
+  const restoreAllHidden = useCallback((scope: PlaylistScope) => {
+    const setter = scope === 'incognito' ? setIncHiddenIds : setHiddenIds;
+    setter([]);
+  }, []);
+
+  const toggleLanguage = useCallback((lang: string) => {
+    setSelectedLanguages((prev) =>
+      prev.includes(lang) ? prev.filter((l) => l !== lang) : [...prev, lang]
+    );
+  }, []);
+
+  const clearLanguages = useCallback(() => {
+    setSelectedLanguages([]);
+  }, []);
+
+  const refreshAllEpg = useCallback(
+    async (scope: PlaylistScope) => {
+      const pls = scope === 'incognito' ? incPlaylists : playlists;
+      const urls = pls
+        .filter((p) => p.enabled)
+        .flatMap((p) => [p.epgUrl ?? '', ...(p.detectedEpgUrls ?? [])])
+        .filter(Boolean);
+      await fetchEpgUrls(urls, scope);
+    },
+    [fetchEpgUrls, incPlaylists, playlists]
+  );
+
+  const resetDefaultPlaylists = useCallback(() => {
+    setPlaylists(DEFAULT_PLAYLISTS);
+    setChannels([]);
+    setEpgMap({});
+    void scanScopePlaylists('standard', DEFAULT_PLAYLISTS);
+  }, [scanScopePlaylists]);
+
+  const setIncognitoPin = useCallback(async (pin: string | null) => {
+    if (!pin || pin.trim().length === 0) {
+      setIncPinHash(null);
+      setIncUnlocked(true);
+      return;
+    }
+    const hash = await sha256Hex(pin.trim());
+    setIncPinHash(hash);
+    setIncUnlocked(true);
+  }, []);
+
+  const verifyIncognitoPin = useCallback(
+    async (pin: string): Promise<boolean> => {
+      if (!incPinHash) {
+        setIncUnlocked(true);
+        return true;
+      }
+      const hash = await sha256Hex(pin.trim());
+      const ok = hash === incPinHash;
+      if (ok) setIncUnlocked(true);
+      return ok;
+    },
+    [incPinHash]
+  );
+
+  const lockIncognito = useCallback(() => {
+    setIncUnlocked(false);
+  }, []);
+
+  const clearIncognitoAll = useCallback(() => {
+    setIncPlaylists([]);
+    setIncChannels([]);
+    setIncFavorites([]);
+    setIncRecentIds([]);
+    setIncWatchCounts({});
+    setIncHiddenIds([]);
+    setIncEpgMap({});
+    setIncPinHash(null);
+    setIncUnlocked(false);
+  }, []);
+
+  const hiddenSet = useMemo(() => new Set(hiddenIds), [hiddenIds]);
+  const incHiddenSet = useMemo(() => new Set(incHiddenIds), [incHiddenIds]);
+  const selectedLangSet = useMemo(() => new Set(selectedLanguages), [selectedLanguages]);
+
+  const allWorkingStandard = useMemo(
+    () =>
+      channels
+        .filter((c) => c.status === 'working' && !hiddenSet.has(c.id))
+        .sort((a, b) => (a.latencyMs ?? 99999) - (b.latencyMs ?? 99999)),
+    [channels, hiddenSet]
+  );
+
+  const availableLanguages = useMemo(
+    () => getAvailableLanguages(channels.filter((c) => !hiddenSet.has(c.id))),
+    [channels, hiddenSet]
+  );
+
+  const matchesLanguage = useCallback(
+    (ch: IptvChannel) => {
+      if (selectedLangSet.size === 0) return true;
+      return selectedLangSet.has(inferChannelLanguage(ch));
+    },
+    [selectedLangSet]
+  );
+
+  const workingChannels = useMemo(
+    () => allWorkingStandard.filter(matchesLanguage),
+    [allWorkingStandard, matchesLanguage]
+  );
+
+  const filteredOutByLanguage = Math.max(0, allWorkingStandard.length - workingChannels.length);
+
+  const nonWorkingChannels = useMemo(
+    () => channels.filter((c) => c.status !== 'working'),
+    [channels]
+  );
+  const hiddenChannels = useMemo(
+    () => channels.filter((c) => hiddenSet.has(c.id)),
+    [channels, hiddenSet]
+  );
+  const favoriteChannels = useMemo(() => {
+    const set = new Set(favorites);
+    // Favorites from ANY standard playlist appear on the front page (unless hidden)
+    return channels.filter((c) => set.has(c.id) && !hiddenSet.has(c.id));
+  }, [channels, favorites, hiddenSet]);
+
+  const frequentChannels = useMemo(() => {
+    const byId = new Map(channels.map((c) => [c.id, c]));
+    return Object.entries(watchCounts)
+      .filter(([, count]) => count > 0)
+      .sort((a, b) => b[1] - a[1])
+      .map(([id]) => byId.get(id))
+      .filter(
+        (c): c is IptvChannel =>
+          c !== undefined && c.status === 'working' && !hiddenSet.has(c.id) && matchesLanguage(c)
+      );
+  }, [channels, hiddenSet, matchesLanguage, watchCounts]);
+
+  const incWorkingChannels = useMemo(
+    () =>
+      incChannels
+        .filter((c) => c.status === 'working' && !incHiddenSet.has(c.id))
+        .sort((a, b) => (a.latencyMs ?? 99999) - (b.latencyMs ?? 99999)),
+    [incChannels, incHiddenSet]
+  );
+  const incHiddenChannels = useMemo(
+    () => incChannels.filter((c) => incHiddenSet.has(c.id)),
+    [incChannels, incHiddenSet]
+  );
+  const incFavoriteChannels = useMemo(() => {
+    const set = new Set(incFavorites);
+    return incChannels.filter((c) => set.has(c.id) && !incHiddenSet.has(c.id));
+  }, [incChannels, incFavorites, incHiddenSet]);
+
+  return {
+    playlists,
+    channels,
+    workingChannels,
+    nonWorkingChannels,
+    hiddenIds,
+    hiddenChannels,
+    favorites,
+    favoriteChannels,
+    recentIds,
+    watchCounts,
+    frequentChannels,
+    selectedLanguages,
+    availableLanguages,
+    filteredOutByLanguage,
+    epgMap,
+    scanProgress,
+    autoScanOnLaunch,
+    setAutoScanOnLaunch,
+    thumbnailSize,
+    setThumbnailSize,
+    maxLatencyMs,
+    setMaxLatencyMs,
+    nowTick,
+
+    // Isolated Incognito
+    incPlaylists,
+    incChannels,
+    incWorkingChannels,
+    incHiddenIds,
+    incHiddenChannels,
+    incFavorites,
+    incFavoriteChannels,
+    incRecentIds,
+    incWatchCounts,
+    incEpgMap,
+    incScanProgress,
+    incPinSet: Boolean(incPinHash),
+    incUnlocked,
+    setIncognitoPin,
+    verifyIncognitoPin,
+    lockIncognito,
+    clearIncognitoAll,
+
+    // Actions
+    scanScopePlaylists,
+    cancelScan,
+    addPlaylistUrl,
+    addPlaylistFile,
+    updatePlaylist,
+    deletePlaylist,
+    retestSingleChannel,
+    toggleFavorite,
+    recordWatch,
+    removeFromRecent,
+    removeFromFrequent,
+    hideChannel,
+    unhideChannel,
+    restoreAllHidden,
+    toggleLanguage,
+    clearLanguages,
+    refreshAllEpg,
+    resetDefaultPlaylists,
+  };
+}

@@ -3,15 +3,15 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>CinemaHub — Smart Android TV App</title>
+    <title>IPTV — Smart Android TV App</title>
     <meta
       name="description"
-      content="CinemaHub is a YouTube TV-inspired Android TV movie, series, and Live TV app optimized for Xiaomi TV Box. Single International Mode, Hindi/Bangla/English/Chinese priority, 50 Bangladeshi Live TV channels, and direct APK download."
+      content="IPTV is a YouTube-style Android TV app with 3 pre-loaded editable M3U playlists, file upload, automatic working-channel scanning, latency filtering, thumbnail size choice, live schedule overlays on thumbnails, and private Incognito mode."
     />
-    <meta property="og:title" content="CinemaHub — Smart Android TV App" />
+    <meta property="og:title" content="IPTV — Smart Android TV App" />
     <meta
       property="og:description"
-      content="Download the CinemaHub Android TV APK for Xiaomi TV Box with YouTube TV navigation, 50 Bangladeshi Live TV channels, and automatic server checking."
+      content="Download the IPTV Android TV APK for Xiaomi TV Box and Google TV with YouTube-style navigation, auto-scanned working channels, Favorites, Incognito mode, and live schedule overlays."
     />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -167,7 +167,7 @@
   <body>
     <div class="wrap">
       <header>
-        <div class="brand"><span class="brand-mark">C</span> CinemaHub</div>
+        <div class="brand"><span class="brand-mark">I</span> IPTV</div>
         <nav>
           <a href="#preview">Preview</a>
           <a href="#features">Features</a>
@@ -176,7 +176,7 @@
         </nav>
         <a
           class="btn btn-primary"
-          href="https://github.com/sironybd/CinemaHubTV/releases/download/latest/CinemaHub-AndroidTV.apk"
+          href="https://github.com/sironybd/iptv/releases/download/latest/IPTV-AndroidTV.apk"
         >
           Download APK
         </a>
@@ -184,50 +184,50 @@
 
       <main>
         <div class="hero">
-          <p class="eyebrow">v2.0.0 · Android TV · Kotlin · Jetpack Compose for TV · Media3 ExoPlayer</p>
-          <h1>CinemaHub for Xiaomi TV Box</h1>
+          <p class="eyebrow">v2.2.0 · YouTube-Style IPTV · Google TV &amp; Android TV</p>
+          <h1>IPTV for Android TV</h1>
           <p class="lead">
-            A fast, YouTube TV-inspired movie, series, and Live TV app optimized strictly for the
-            physical Xiaomi TV Box remote. Runs in a single unified International Mode with parallel
-            multi-connector server discovery (h5ai, Autoindex, Jellyfin, Emby, Flussonic, and M3U)
-            so only playable streams appear.
+            A fast, YouTube-style IPTV player built for Xiaomi TV Box and Google TV. Pre-loaded with
+            BDIX IPTV, Mrgify BDIX IPTV, and Rokon IPTV — editable in-app with URL or M3U file upload.
+            Auto-scans on launch, ranks streams by lowest latency, and shows live schedule data
+            directly on each channel thumbnail.
           </p>
           <div class="cta-row">
             <a
               class="btn btn-primary"
-              href="https://github.com/sironybd/CinemaHubTV/releases/download/latest/CinemaHub-AndroidTV.apk"
+              href="https://github.com/sironybd/iptv/releases/download/latest/IPTV-AndroidTV.apk"
             >
               Download Ready APK (.apk)
             </a>
             <a
               class="btn btn-secondary"
-              href="https://github.com/sironybd/CinemaHubTV/releases"
+              href="https://github.com/sironybd/iptv/releases"
             >
               All Releases
             </a>
             <a
               class="btn btn-secondary"
-              href="https://github.com/sironybd/CinemaHubTV"
+              href="https://github.com/sironybd/iptv"
             >
               GitHub Repository
             </a>
           </div>
           <p class="note">
             APKs are built automatically on every push via
-            <a href="https://github.com/sironybd/CinemaHubTV/actions">GitHub Actions</a>.
+            <a href="https://github.com/sironybd/iptv/actions">GitHub Actions</a>.
             If the direct release link is still building, grab the latest artifact from the Actions tab.
           </p>
         </div>
 
         <!-- Interactive Static TV Preview -->
-        <div id="preview" class="preview-shell" aria-label="Interactive CinemaHub TV preview">
+        <div id="preview" class="preview-shell" aria-label="Interactive IPTV preview">
           <div class="tv-screen">
             <div class="tv-rail">
-              <div class="tv-rail-brand">CinemaHub</div>
+              <div class="tv-rail-brand">IPTV</div>
               <button class="rail-btn active" onclick="showTab('home', this)">Home</button>
-              <button class="rail-btn" onclick="showTab('live', this)">Live TV (50 BD)</button>
-              <button class="rail-btn" onclick="showTab('search', this)">Search</button>
-              <button class="rail-btn" onclick="showTab('servers', this)">Servers</button>
+              <button class="rail-btn" onclick="showTab('favorites', this)">Favorites</button>
+              <button class="rail-btn" onclick="showTab('playlists', this)">Playlists</button>
+              <button class="rail-btn" onclick="showTab('incognito', this)">Incognito</button>
             </div>
             <div class="tv-body" id="tv-content"></div>
           </div>
@@ -235,31 +235,31 @@
 
         <section id="features" class="block">
           <h2>Key Features</h2>
-          <p class="sub">English interface by default, built for effortless living-room TV playback.</p>
+          <p class="sub">YouTube-style layout, working-only front page, and isolated private playlists.</p>
           <div class="features">
             <div class="feat">
-              <h3>Single Unified International Mode</h3>
-              <p>All global and BDIX servers stay registered and are probed automatically. Unreachable items are hidden so everything displayed can play.</p>
+              <h3>Fast, Clean Home Feed</h3>
+              <p>Favorites stay capped to 2 rows, Recently Watched to 1 row, and Working Channels paginate cleanly with a Show More button.</p>
             </div>
             <div class="feat">
-              <h3>Language Priority Order</h3>
-              <p>App UI stays strictly in English while movies and series prioritize Hindi, Bangla, English, and Chinese (Mandarin).</p>
+              <h3>Thumbnail Size &amp; Latency Filter</h3>
+              <p>Switch between Medium and Small thumbnails in Settings, and limit maximum latency (Any, ≤800ms, ≤400ms, ≤200ms) for the best quality.</p>
             </div>
             <div class="feat">
-              <h3>50 Bangladeshi Live TV First</h3>
-              <p>Top 50 popular BD channels lead the Live TV front page. Additional international channels stay organized under More Channels.</p>
+              <h3>Google TV Voice &amp; Keyboard</h3>
+              <p>Search uses your TV's native default on-screen keyboard and Google TV built-in voice search — no cramped custom keyboard.</p>
             </div>
             <div class="feat">
-              <h3>YouTube TV Search</h3>
-              <p>Side-by-side on-screen D-pad keyboard, voice search support, and instant live filtering across movies, series, and channels.</p>
+              <h3>Isolated Incognito Mode</h3>
+              <p>Add private or adult M3U links and files in a separate Incognito section with optional PIN lock. Never appears on Home or search.</p>
             </div>
             <div class="feat">
-              <h3>Duplicate Merging &amp; Failover</h3>
-              <p>Identical titles across servers merge into one card, automatically ranking and selecting the fastest reachable stream.</p>
+              <h3>Live Schedule on Thumbnails</h3>
+              <p>Currently running show, time range, and live progress bar appear directly inside each channel thumbnail when XMLTV data matches.</p>
             </div>
             <div class="feat">
-              <h3>Media3 ExoPlayer Controls</h3>
-              <p>Hardware decoding fallback, resume playback, audio track &amp; subtitle selection, sync offset, auto next episode, and external player handoff.</p>
+              <h3>3 Editable Pre-Loaded Playlists</h3>
+              <p>Includes BDIX IPTV, Mrgify BDIX IPTV, and Rokon IPTV out of the box. Edit links, add more URLs, or import .m3u / .m3u8 files.</p>
             </div>
           </div>
         </section>
@@ -284,24 +284,24 @@
         </section>
 
         <section id="install" class="block">
-          <h2>Install on Xiaomi TV Box</h2>
+          <h2>Install on Xiaomi TV Box / Google TV</h2>
           <p class="sub">Ready-to-install APK built automatically by GitHub Actions.</p>
           <div class="steps">
             <div class="step">
-              <strong>1. Download <code>CinemaHub-AndroidTV.apk</code></strong>
+              <strong>1. Download <code>IPTV-AndroidTV.apk</code></strong>
               <p style="font-size:13px;color:var(--muted);margin-top:4px;">Use the Download Ready APK button above, or transfer it to your TV Box with a USB drive or Send Files to TV.</p>
             </div>
             <div class="step">
               <strong>2. Or install via ADB over Wi-Fi</strong>
-              <code>adb connect &lt;XIAOMI_TV_BOX_IP&gt;:5555
-adb install -r CinemaHub-AndroidTV.apk</code>
+              <code>adb connect &lt;TV_BOX_IP&gt;:5555
+adb install -r IPTV-AndroidTV.apk</code>
             </div>
           </div>
         </section>
       </main>
 
       <footer>
-        <span>CinemaHub v2.0.0 · sironybd/CinemaHubTV · Android TV</span>
+        <span>IPTV v2.2.0 · sironybd/iptv · Android TV</span>
         <span>Authorized media sources only</span>
       </footer>
     </div>
@@ -330,72 +330,58 @@ adb install -r CinemaHub-AndroidTV.apk</code>
         home: `
           <div class="chips">
             <span class="chip active">All</span>
-            <span class="chip">Hindi</span>
-            <span class="chip">Bangla</span>
-            <span class="chip">English</span>
-            <span class="chip">Chinese</span>
+            <span class="chip">News</span>
+            <span class="chip">Sports</span>
+            <span class="chip">Entertainment</span>
             <span class="chip">Movies</span>
-            <span class="chip">Series</span>
+            <span class="chip">Kids</span>
           </div>
           <div class="cards">
-            <div class="card focus" style="background-image:url('./assets/hero_midnight_monsoon.jpg')">
-              <span class="card-tag">FEATURED · HI</span>
-              <div><div class="card-title">Midnight Monsoon</div><div class="card-meta">2025 · 2h 14m · 2 sources</div></div>
+            <div class="card focus" style="background:linear-gradient(145deg,#7f1d1d,#141418)">
+              <span class="card-tag">LIVE · BDIX IPTV</span>
+              <div><div class="card-title">Somoy TV</div><div class="card-meta">News · Working</div></div>
             </div>
-            <div class="card" style="background-image:url('./assets/poster_bangla_river.jpg')">
-              <span class="card-tag">BANGLA</span>
-              <div><div class="card-title">River of Brass</div><div class="card-meta">2024 · 1h 58m</div></div>
+            <div class="card" style="background:linear-gradient(145deg,#1e3a8a,#141418)">
+              <span class="card-tag">LIVE · Rokon IPTV</span>
+              <div><div class="card-title">T Sports HD</div><div class="card-meta">Sports · Working</div></div>
             </div>
-            <div class="card" style="background-image:url('./assets/poster_english_scifi.jpg')">
-              <span class="card-tag">ENGLISH</span>
-              <div><div class="card-title">Orbital Horizon</div><div class="card-meta">2026 · 2h 26m</div></div>
+            <div class="card" style="background:linear-gradient(145deg,#166534,#141418)">
+              <span class="card-tag">LIVE · Mrgify BDIX</span>
+              <div><div class="card-title">Jamuna TV</div><div class="card-meta">News · Working</div></div>
             </div>
-            <div class="card" style="background-image:url('./assets/poster_chinese_wuxia.jpg')">
-              <span class="card-tag">CHINESE</span>
-              <div><div class="card-title">Blade of Mist</div><div class="card-meta">2025 · 2h 09m</div></div>
+            <div class="card" style="background:linear-gradient(145deg,#6b21a8,#141418)">
+              <span class="card-tag">LIVE · BDIX IPTV</span>
+              <div><div class="card-title">Deepto TV</div><div class="card-meta">Entertainment · Working</div></div>
             </div>
-            <div class="card" style="background-image:url('./assets/backdrop_series_desert.jpg')">
-              <span class="card-tag">SERIES · HI</span>
-              <div><div class="card-title">Desert Meridian</div><div class="card-meta">2 Seasons · Auto Next</div></div>
+            <div class="card" style="background:linear-gradient(145deg,#9a3412,#141418)">
+              <span class="card-tag">LIVE · Rokon IPTV</span>
+              <div><div class="card-title">Channel i</div><div class="card-meta">Entertainment · Working</div></div>
             </div>
-            <div class="card" style="background-image:url('./assets/poster_hindi_thriller.jpg')">
-              <span class="card-tag">SERIES · BN</span>
-              <div><div class="card-title">Dhaka Night Line</div><div class="card-meta">50 BD Live TV inside</div></div>
-            </div>
-          </div>`,
-        live: `
-          <div style="margin-bottom:10px;font-family:'Outfit',sans-serif;font-weight:600;font-size:15px;">Live TV — Top 50 Bangladesh Channels</div>
-          <div class="bd-grid">
-            ${bdChannels.map((c, i) => `<div class="ch"><strong>${i+1}. ${c[0]}</strong><span>${c[1]} · LIVE</span></div>`).join("")}
-          </div>`,
-        search: `
-          <div class="kb-wrap">
-            <div class="kb-box">
-              <div style="font-size:12px;color:#b4b4be;padding-bottom:6px;border-bottom:1px solid rgba(255,255,255,0.1)">Search: <strong style="color:#fff">midnight</strong></div>
-              <div class="kb-grid">
-                ${["A","B","C","D","E","F","G","H","I","J","K","L","M","N","O","P","Q","R","S","T","U","V","W","X","Y","Z","SPC","DEL","CLR","MIC"].map(k => `<div class="kb-key ${k==="M"?"hit":""}">${k}</div>`).join("")}
-              </div>
-            </div>
-            <div>
-              <div style="font-size:12px;color:#b4b4be;margin-bottom:8px;">Instant playable results</div>
-              <div class="cards">
-                <div class="card focus" style="background-image:url('./assets/hero_midnight_monsoon.jpg')"><span class="card-tag">MOVIE · HI</span><div><div class="card-title">Midnight Monsoon</div><div class="card-meta">Open Cinema HLS · 38ms</div></div></div>
-                <div class="card" style="background:linear-gradient(145deg,#7f1d1d,#141418)"><span class="card-tag">LIVE TV · BN</span><div><div class="card-title">Somoy TV</div><div class="card-meta">News · LIVE</div></div></div>
-              </div>
+            <div class="card" style="background:linear-gradient(145deg,#115e59,#141418)">
+              <span class="card-tag">LIVE · Mrgify BDIX</span>
+              <div><div class="card-title">Gazi TV (GTV)</div><div class="card-meta">Sports · Working</div></div>
             </div>
           </div>`,
-        servers: `
-          <div style="font-family:'Outfit',sans-serif;font-weight:600;font-size:15px;margin-bottom:10px;">Auto-Checked Servers (International Mode)</div>
+        favorites: `
+          <div style="margin-bottom:10px;font-family:'Outfit',sans-serif;font-weight:600;font-size:15px;">Favorites Across All Standard Playlists (max 2 rows on Home)</div>
+          <p style="font-size:12px;color:#b4b4be;margin-bottom:12px;">Star any channel from BDIX IPTV, Mrgify BDIX IPTV, Rokon IPTV, or custom uploads to pin it on Home.</p>
+          <div class="cards">
+            <div class="card focus" style="background:linear-gradient(145deg,#7f1d1d,#141418)"><span class="card-tag">★ FAVORITE</span><div><div class="card-title">Somoy TV</div><div class="card-meta">BDIX IPTV · News</div></div></div>
+            <div class="card" style="background:linear-gradient(145deg,#1e3a8a,#141418)"><span class="card-tag">★ FAVORITE</span><div><div class="card-title">T Sports HD</div><div class="card-meta">Rokon IPTV · Sports</div></div></div>
+          </div>`,
+        playlists: `
+          <div style="font-family:'Outfit',sans-serif;font-weight:600;font-size:15px;margin-bottom:10px;">Default Pre-Loaded M3U Playlists (Editable + File Upload)</div>
           <table class="srv-table">
-            <thead><tr><th>Server</th><th>Type</th><th>Status</th><th>Catalog Visibility</th></tr></thead>
+            <thead><tr><th>Playlist</th><th>Source</th><th>EPG</th></tr></thead>
             <tbody>
-              <tr><td>Open Cinema HLS</td><td>HLS</td><td class="ok">Available</td><td>Shown &amp; playable</td></tr>
-              <tr><td>Open Film Mirror</td><td>HTTP</td><td class="ok">Available</td><td>Shown &amp; playable</td></tr>
-              <tr><td>Akamai Adaptive CDN</td><td>HLS</td><td class="ok">Available</td><td>Shown &amp; playable</td></tr>
-              <tr><td>DhakaFlix (BDIX)</td><td>BDIX</td><td class="wait">Auto-checked</td><td>Shown only when reachable</td></tr>
-              <tr><td>FTPBD / Circle / RoarZone / ICC</td><td>BDIX</td><td class="wait">Auto-checked</td><td>Shown only when reachable</td></tr>
+              <tr><td>BDIX IPTV</td><td style="font-family:'JetBrains Mono',monospace;font-size:11px;color:#b4b4be;">saeidrahmanbd/BDIX-IPTV</td><td class="ok">xml</td></tr>
+              <tr><td>Mrgify BDIX IPTV</td><td style="font-family:'JetBrains Mono',monospace;font-size:11px;color:#b4b4be;">abusaeeidx/Mrgify-BDIX-IPTV</td><td class="wait">auto</td></tr>
+              <tr><td>Rokon IPTV</td><td style="font-family:'JetBrains Mono',monospace;font-size:11px;color:#b4b4be;">time2shine/Rokon-IPTV</td><td class="ok">xml.gz</td></tr>
             </tbody>
-          </table>`
+          </table>`,
+        incognito: `
+          <div style="margin-bottom:10px;font-family:'Outfit',sans-serif;font-weight:600;font-size:15px;color:#c7d2fe;">Incognito Mode (Isolated Workspace)</div>
+          <p style="font-size:12px;color:#b4b4be;line-height:1.6;">Separate section for adult or private M3U links and local file uploads. Supports optional local SHA-256 PIN lock, separate favorites, and a one-tap Exit Incognito / Clear Data action. Nothing inside Incognito ever shows on Home, normal Favorites, or search.</p>`
       };
 
       function showTab(key, btn) {
