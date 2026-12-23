@@ -77,7 +77,9 @@ fun CinemaHubApp(
     var nav by remember { mutableStateOf(NavSection.HOME) }
     var selectedCategory by remember { mutableStateOf("All") }
     var searchQuery by remember { mutableStateOf("") }
-    var autoScanOnLaunch by remember { mutableStateOf(true) }
+    var scanMode by remember { mutableStateOf("first_time") }
+    var scanIntervalDays by remember { mutableStateOf(7) }
+    var lastScanAt by remember { mutableLongStateOf(0L) }
     var thumbnailSize by remember { mutableStateOf("medium") }
     var maxLatencyMs by remember { mutableStateOf(0) }
     var nowTick by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -279,6 +281,15 @@ fun CinemaHubApp(
                 }
             }
 
+            if (targetScope == PlaylistScope.STANDARD) {
+                prefsRepo.saveCachedChannels(PlaylistScope.STANDARD, merged)
+                if (onlyId == null) {
+                    val now = System.currentTimeMillis()
+                    lastScanAt = now
+                    prefsRepo.saveLastScanAt(now)
+                }
+            }
+
             setProg(ScanProgress())
         }
 
@@ -424,9 +435,11 @@ fun CinemaHubApp(
         scope.launch { prefsRepo.saveProfile2LastUsedAt(now) }
     }
 
-    // Boot load & auto-scan
+    // Boot load & scheduled auto-scan (default: first time only; every launch reuses saved channels)
     LaunchedEffect(Unit) {
-        autoScanOnLaunch = prefsRepo.loadAutoScan()
+        scanMode = prefsRepo.loadScanMode()
+        scanIntervalDays = prefsRepo.loadScanIntervalDays()
+        lastScanAt = prefsRepo.loadLastScanAt()
         thumbnailSize = prefsRepo.loadThumbnailSize()
         maxLatencyMs = prefsRepo.loadMaxLatencyMs()
         playlists = prefsRepo.loadPlaylists(PlaylistScope.STANDARD)
@@ -435,8 +448,16 @@ fun CinemaHubApp(
         watchCounts = prefsRepo.loadWatchCounts(PlaylistScope.STANDARD)
         hiddenIds = prefsRepo.loadHiddenIds(PlaylistScope.STANDARD)
         selectedLanguages = prefsRepo.loadSelectedLanguages()
+
+        val cachedStd = prefsRepo.loadCachedChannels(PlaylistScope.STANDARD)
         val savedStdFiles = prefsRepo.loadFileChannels(PlaylistScope.STANDARD)
-        if (savedStdFiles.isNotEmpty()) channels = savedStdFiles
+        if (cachedStd.isNotEmpty()) {
+            channels = cachedStd
+            playlists = recomputeCounts(playlists, cachedStd)
+        } else if (savedStdFiles.isNotEmpty()) {
+            channels = savedStdFiles
+            playlists = recomputeCounts(playlists, savedStdFiles)
+        }
 
         profile2Enabled = prefsRepo.loadProfile2Enabled()
         profile2Name = prefsRepo.loadProfile2Name()
@@ -460,7 +481,20 @@ fun CinemaHubApp(
             if (savedIncFiles.isNotEmpty()) incChannels = savedIncFiles
         }
 
-        if (autoScanOnLaunch && playlists.any { it.enabled }) {
+        val hasWorkingData = channels.any { it.status == ChannelStatus.WORKING }
+        if (hasWorkingData && lastScanAt == 0L) {
+            val now = System.currentTimeMillis()
+            lastScanAt = now
+            prefsRepo.saveLastScanAt(now)
+        }
+
+        val intervalMs = scanIntervalDays.coerceAtLeast(1) * 86_400_000L
+        val shouldScan = playlists.any { it.enabled } && (
+            scanMode == "on_launch" ||
+            (scanMode == "first_time" && lastScanAt == 0L && !hasWorkingData) ||
+            (scanMode == "every_n_days" && (lastScanAt == 0L || (System.currentTimeMillis() - lastScanAt) >= intervalMs))
+        )
+        if (shouldScan) {
             startScan(PlaylistScope.STANDARD)
         }
     }
@@ -862,7 +896,10 @@ fun CinemaHubApp(
                 )
 
                 NavSection.SETTINGS -> SettingsScreen(
-                    autoScanOnLaunch = autoScanOnLaunch,
+                    scanMode = scanMode,
+                    scanIntervalDays = scanIntervalDays,
+                    lastScanAt = lastScanAt,
+                    isScanning = scanProgress.active,
                     thumbnailSize = thumbnailSize,
                     maxLatencyMs = maxLatencyMs,
                     availableLanguages = availableLanguages,
@@ -871,9 +908,14 @@ fun CinemaHubApp(
                     profile2Enabled = profile2Enabled,
                     profile2Name = profile2Name,
                     profile2AutoDeleteDays = profile2AutoDeleteDays,
-                    onToggleAutoScan = { enabled ->
-                        autoScanOnLaunch = enabled
-                        scope.launch { prefsRepo.saveAutoScan(enabled) }
+                    onSelectScanMode = { mode ->
+                        scanMode = mode
+                        scope.launch { prefsRepo.saveScanMode(mode) }
+                    },
+                    onSetScanIntervalDays = { days ->
+                        val clamped = days.coerceIn(1, 365)
+                        scanIntervalDays = clamped
+                        scope.launch { prefsRepo.saveScanIntervalDays(clamped) }
                     },
                     onSelectThumbnailSize = { size ->
                         thumbnailSize = size

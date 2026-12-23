@@ -16,6 +16,7 @@ import type {
   IptvPlaylist,
   MaxLatencyOption,
   PlaylistScope,
+  ScanMode,
   ScanProgress,
   ThumbnailSize,
 } from '../types/iptv';
@@ -29,7 +30,9 @@ const STORAGE = {
   hidden: 'iptv_hidden_ids_v1',
   languages: 'iptv_selected_languages_v1',
   epg: 'cinemahub_iptv_epg_v1',
-  autoScan: 'cinemahub_iptv_autoscan_v1',
+  scanMode: 'iptv_scan_mode_v1',
+  scanIntervalDays: 'iptv_scan_interval_days_v1',
+  lastScanAt: 'iptv_last_scan_at_v1',
   thumbnailSize: 'iptv_thumbnail_size_v1',
   maxLatency: 'iptv_max_latency_v1',
   incPlaylists: 'cinemahub_incognito_playlists_v1',
@@ -141,9 +144,23 @@ export function useIptvStore() {
   const [epgMap, setEpgMap] = useState<EpgMap>(() =>
     readJson<EpgMap>(STORAGE.epg, {})
   );
-  const [autoScanOnLaunch, setAutoScanOnLaunch] = useState<boolean>(() =>
-    readJson<boolean>(STORAGE.autoScan, true)
-  );
+  const [scanMode, setScanMode] = useState<ScanMode>(() => {
+    const saved = readJson<string>(STORAGE.scanMode, 'first_time');
+    return saved === 'on_launch' || saved === 'every_n_days' ? saved : 'first_time';
+  });
+  const [scanIntervalDays, setScanIntervalDaysState] = useState<number>(() => {
+    const saved = readJson<number>(STORAGE.scanIntervalDays, 7);
+    if (!Number.isFinite(saved)) return 7;
+    return Math.min(365, Math.max(1, Math.round(saved)));
+  });
+  const [lastScanAt, setLastScanAt] = useState<number>(() => {
+    const saved = readJson<number>(STORAGE.lastScanAt, 0);
+    return Number.isFinite(saved) && saved > 0 ? saved : 0;
+  });
+  const setScanIntervalDays = useCallback((days: number) => {
+    const clamped = Number.isFinite(days) ? Math.min(365, Math.max(1, Math.round(days))) : 7;
+    setScanIntervalDaysState(clamped);
+  }, []);
   const [thumbnailSize, setThumbnailSize] = useState<ThumbnailSize>(() => {
     const saved = readJson<string>(STORAGE.thumbnailSize, 'medium');
     return saved === 'small' ? 'small' : 'medium';
@@ -232,7 +249,9 @@ export function useIptvStore() {
   useEffect(() => writeJson(STORAGE.watchCounts, watchCounts), [watchCounts]);
   useEffect(() => writeJson(STORAGE.hidden, hiddenIds), [hiddenIds]);
   useEffect(() => writeJson(STORAGE.languages, selectedLanguages), [selectedLanguages]);
-  useEffect(() => writeJson(STORAGE.autoScan, autoScanOnLaunch), [autoScanOnLaunch]);
+  useEffect(() => writeJson(STORAGE.scanMode, scanMode), [scanMode]);
+  useEffect(() => writeJson(STORAGE.scanIntervalDays, scanIntervalDays), [scanIntervalDays]);
+  useEffect(() => writeJson(STORAGE.lastScanAt, lastScanAt), [lastScanAt]);
   useEffect(() => writeJson(STORAGE.thumbnailSize, thumbnailSize), [thumbnailSize]);
   useEffect(() => writeJson(STORAGE.maxLatency, maxLatencyMs), [maxLatencyMs]);
 
@@ -578,21 +597,33 @@ export function useIptvStore() {
 
       const toProbe = deduped.filter((c) => replacedIds.has(c.playlistId));
       await probeChannels(toProbe, scope, setProgress);
+      if (scope === 'standard' && !onlyIds && !cancelScanRef.current.standard) {
+        setLastScanAt(Date.now());
+      }
       setProgress(IDLE_PROGRESS);
     },
     [channels, favorites, fetchEpgUrls, incChannels, incFavorites, incPlaylists, playlists, probeChannels]
   );
 
-  // First-launch auto-scan of all enabled standard playlists
+  // Scheduled auto-scan on boot (default: first time only; subsequent launches show saved channels)
   useEffect(() => {
     if (bootScannedRef.current) return;
     bootScannedRef.current = true;
-    if (autoScanOnLaunch && playlists.some((p) => p.enabled)) {
-      const hasAnyData = channels.some((c) => c.status === 'working');
-      // Always auto-scan on first launch (no working data yet) or when enabled
-      if (!hasAnyData || autoScanOnLaunch) {
-        void scanScopePlaylists('standard', playlists);
-      }
+    const hasEnabled = playlists.some((p) => p.enabled);
+    const hasWorkingData = channels.some((c) => c.status === 'working');
+    if (hasWorkingData && lastScanAt === 0) {
+      setLastScanAt(Date.now());
+    }
+    if (!hasEnabled) return;
+
+    const intervalMs = Math.max(1, scanIntervalDays) * 86_400_000;
+    const shouldScan =
+      scanMode === 'on_launch' ||
+      (scanMode === 'first_time' && lastScanAt === 0 && !hasWorkingData) ||
+      (scanMode === 'every_n_days' && (lastScanAt === 0 || Date.now() - lastScanAt >= intervalMs));
+
+    if (shouldScan) {
+      void scanScopePlaylists('standard', playlists);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -1049,8 +1080,11 @@ export function useIptvStore() {
     filteredOutByLanguage,
     epgMap,
     scanProgress,
-    autoScanOnLaunch,
-    setAutoScanOnLaunch,
+    scanMode,
+    setScanMode,
+    scanIntervalDays,
+    setScanIntervalDays,
+    lastScanAt,
     thumbnailSize,
     setThumbnailSize,
     maxLatencyMs,

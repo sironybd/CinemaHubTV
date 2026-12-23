@@ -72,6 +72,8 @@ export type MaxLatencyOption = 0 | 200 | 400 | 800;
 
 export type AutoDeleteDays = 0 | 7 | 14 | 30 | 60 | 90;
 
+export type ScanMode = 'first_time' | 'on_launch' | 'every_n_days';
+
 export type NavSection =
   | 'home'
   | 'favorites'

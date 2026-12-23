@@ -33,7 +33,10 @@ import com.cinemahub.tv.ui.theme.CinemaText
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
-    autoScanOnLaunch: Boolean,
+    scanMode: String,
+    scanIntervalDays: Int,
+    lastScanAt: Long,
+    isScanning: Boolean,
     thumbnailSize: String,
     maxLatencyMs: Int,
     availableLanguages: List<Pair<String, Int>>,
@@ -42,7 +45,8 @@ fun SettingsScreen(
     profile2Enabled: Boolean,
     profile2Name: String,
     profile2AutoDeleteDays: Int,
-    onToggleAutoScan: (Boolean) -> Unit,
+    onSelectScanMode: (String) -> Unit,
+    onSetScanIntervalDays: (Int) -> Unit,
     onSelectThumbnailSize: (String) -> Unit,
     onSelectMaxLatency: (Int) -> Unit,
     onToggleLanguage: (String) -> Unit,
@@ -291,20 +295,95 @@ fun SettingsScreen(
             }
         }
 
-        SettingRowCard(
-            title = "Auto-scan playlists on launch",
-            subtitle = "Verify streams at startup so only working channels show on the Home page.",
-            actionLabel = if (autoScanOnLaunch) "Enabled" else "Disabled",
-            primary = autoScanOnLaunch,
-            onAction = { onToggleAutoScan(!autoScanOnLaunch) }
-        )
+        // Channel scan schedule
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(CinemaSurface)
+                .border(1.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(12.dp))
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            val scanStatusText = if (lastScanAt > 0L) {
+                val daysAgo = ((System.currentTimeMillis() - lastScanAt) / 86_400_000L).coerceAtLeast(0L)
+                val agoText = if (daysAgo == 0L) "Today" else "${daysAgo}d ago"
+                val extra = if (scanMode == "every_n_days") {
+                    val leftMs = (lastScanAt + scanIntervalDays * 86_400_000L) - System.currentTimeMillis()
+                    val leftDays = kotlin.math.ceil(leftMs.toDouble() / 86_400_000.0).toInt()
+                    if (leftDays <= 0) " · Due on next launch" else " · Next scan in ${leftDays}d"
+                } else ""
+                "Last scanned: $agoText$extra"
+            } else {
+                "Not scanned yet"
+            }
 
-        SettingRowCard(
-            title = "Scan all enabled playlists",
-            subtitle = "Re-fetch M3U links and test live channel availability.",
-            actionLabel = "Scan Now",
-            onAction = onRescanAll
-        )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
+                    Text(text = "Channel scan schedule", color = CinemaText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = "Choose when playlists verify live channels. $scanStatusText",
+                        color = CinemaMuted,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+                }
+                TvActionButton(
+                    label = if (isScanning) "Scanning..." else "Re-scan now",
+                    primary = true,
+                    onClick = onRescanAll
+                )
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                TvActionButton(
+                    label = "First time only",
+                    primary = scanMode == "first_time",
+                    onClick = { onSelectScanMode("first_time") }
+                )
+                TvActionButton(
+                    label = "Every launch",
+                    primary = scanMode == "on_launch",
+                    onClick = { onSelectScanMode("on_launch") }
+                )
+                TvActionButton(
+                    label = "Every ${scanIntervalDays}d",
+                    primary = scanMode == "every_n_days",
+                    onClick = { onSelectScanMode("every_n_days") }
+                )
+            }
+
+            if (scanMode == "every_n_days") {
+                Text(text = "Choose interval (days):", color = CinemaMuted, fontSize = 11.sp)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(1, 2, 3, 7, 14, 30).forEach { d ->
+                        TvActionButton(
+                            label = "${d}d",
+                            primary = scanIntervalDays == d,
+                            onClick = { onSetScanIntervalDays(d) }
+                        )
+                    }
+                    TvActionButton(
+                        label = "-1d",
+                        onClick = { onSetScanIntervalDays((scanIntervalDays - 1).coerceAtLeast(1)) }
+                    )
+                    TvActionButton(
+                        label = "+1d",
+                        onClick = { onSetScanIntervalDays((scanIntervalDays + 1).coerceAtMost(365)) }
+                    )
+                }
+            }
+        }
 
         SettingRowCard(
             title = "Refresh program guide (EPG)",

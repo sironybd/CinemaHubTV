@@ -6,10 +6,13 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 
 private val Context.iptvDataStore by preferencesDataStore(name = "cinemahub_iptv_prefs")
 
@@ -22,6 +25,9 @@ class PreferencesRepository(private val context: Context) {
         val hiddenIds = stringPreferencesKey("std_hidden_ids_json")
         val selectedLanguages = stringPreferencesKey("std_selected_languages_json")
         val autoScan = booleanPreferencesKey("auto_scan_launch")
+        val scanMode = stringPreferencesKey("scan_mode")
+        val scanIntervalDays = intPreferencesKey("scan_interval_days")
+        val lastScanAt = stringPreferencesKey("last_scan_at")
         val thumbnailSize = stringPreferencesKey("thumbnail_size")
         val maxLatencyMs = intPreferencesKey("max_latency_ms")
 
@@ -45,6 +51,50 @@ class PreferencesRepository(private val context: Context) {
     suspend fun saveAutoScan(enabled: Boolean) {
         context.iptvDataStore.edit { it[Keys.autoScan] = enabled }
     }
+
+    suspend fun loadScanMode(): String =
+        context.iptvDataStore.data.map { it[Keys.scanMode] }.first()
+            ?.takeIf { it == "first_time" || it == "on_launch" || it == "every_n_days" }
+            ?: "first_time"
+
+    suspend fun saveScanMode(mode: String) {
+        val clean = if (mode == "on_launch" || mode == "every_n_days") mode else "first_time"
+        context.iptvDataStore.edit { it[Keys.scanMode] = clean }
+    }
+
+    suspend fun loadScanIntervalDays(): Int =
+        context.iptvDataStore.data.map { it[Keys.scanIntervalDays] ?: 7 }.first().coerceIn(1, 365)
+
+    suspend fun saveScanIntervalDays(days: Int) {
+        context.iptvDataStore.edit { it[Keys.scanIntervalDays] = days.coerceIn(1, 365) }
+    }
+
+    suspend fun loadLastScanAt(): Long =
+        context.iptvDataStore.data.map { it[Keys.lastScanAt] }.first()?.toLongOrNull() ?: 0L
+
+    suspend fun saveLastScanAt(ms: Long) {
+        context.iptvDataStore.edit { it[Keys.lastScanAt] = ms.toString() }
+    }
+
+    suspend fun saveCachedChannels(scope: PlaylistScope, channels: List<IptvChannel>) {
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val file = File(context.filesDir, "iptv_${scope.name.lowercase()}_channels_cache.json")
+                // Keep all working channels first so cached Home loads identically across launches
+                val ordered = channels.sortedBy { if (it.status == ChannelStatus.WORKING) 0 else 1 }.take(4000)
+                file.writeText(encodeChannels(ordered, includeStatus = true))
+            }
+        }
+    }
+
+    suspend fun loadCachedChannels(scope: PlaylistScope): List<IptvChannel> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val file = File(context.filesDir, "iptv_${scope.name.lowercase()}_channels_cache.json")
+                if (!file.exists()) return@runCatching emptyList()
+                decodeChannels(file.readText(), scope)
+            }.getOrDefault(emptyList())
+        }
 
     suspend fun loadThumbnailSize(): String =
         context.iptvDataStore.data.map { it[Keys.thumbnailSize] ?: "medium" }.first()
@@ -223,6 +273,9 @@ class PreferencesRepository(private val context: Context) {
             it[Keys.profile2AutoDeleteDays] = 0
             it.remove(Keys.profile2LastUsedAt)
         }
+        runCatching {
+            File(context.filesDir, "iptv_incognito_channels_cache.json").delete()
+        }
     }
 
     private fun encodeStringList(list: List<String>): String {
@@ -295,7 +348,7 @@ class PreferencesRepository(private val context: Context) {
         out
     }.getOrDefault(emptyList())
 
-    private fun encodeChannels(list: List<IptvChannel>): String {
+    private fun encodeChannels(list: List<IptvChannel>, includeStatus: Boolean = false): String {
         val arr = JSONArray()
         for (c in list) {
             val obj = JSONObject()
@@ -312,6 +365,12 @@ class PreferencesRepository(private val context: Context) {
             obj.put("streamUrl", c.streamUrl)
             if (c.httpReferrer != null) obj.put("httpReferrer", c.httpReferrer)
             if (c.userAgent != null) obj.put("userAgent", c.userAgent)
+            if (includeStatus) {
+                obj.put("status", c.status.name)
+                if (c.latencyMs != null) obj.put("latencyMs", c.latencyMs)
+                if (c.statusReason != null) obj.put("statusReason", c.statusReason)
+                if (c.lastCheckedAt != null) obj.put("lastCheckedAt", c.lastCheckedAt)
+            }
             arr.put(obj)
         }
         return arr.toString()
@@ -324,6 +383,10 @@ class PreferencesRepository(private val context: Context) {
             val obj = arr.optJSONObject(i) ?: continue
             val streamUrl = obj.optString("streamUrl")
             if (!isSafeHttpUrl(streamUrl)) continue
+            val statusStr = obj.optString("status")
+            val status = ChannelStatus.entries.firstOrNull { it.name == statusStr } ?: ChannelStatus.UNTESTED
+            val latency = if (obj.has("latencyMs") && !obj.isNull("latencyMs")) obj.optLong("latencyMs") else null
+            val lastChecked = if (obj.has("lastCheckedAt") && !obj.isNull("lastCheckedAt")) obj.optLong("lastCheckedAt") else null
             out.add(
                 IptvChannel(
                     id = obj.optString("id"),
@@ -339,7 +402,11 @@ class PreferencesRepository(private val context: Context) {
                     country = obj.optString("country").ifBlank { null },
                     streamUrl = streamUrl,
                     httpReferrer = obj.optString("httpReferrer").ifBlank { null },
-                    userAgent = obj.optString("userAgent").ifBlank { null }
+                    userAgent = obj.optString("userAgent").ifBlank { null },
+                    status = status,
+                    latencyMs = latency,
+                    statusReason = obj.optString("statusReason").ifBlank { null },
+                    lastCheckedAt = lastChecked
                 )
             )
         }
