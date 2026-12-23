@@ -7,10 +7,10 @@
     <path
         android:fillColor="#0A0A0C"
         android:pathData="M0,0H320V180H0Z" />
-    <!-- Red rounded square matching the web app logo -->
+    <!-- Circular red badge matching the round APK launcher icon -->
     <path
         android:fillColor="#E50914"
-        android:pathData="M73,56H105A18,18 0 0,1 123,74V106A18,18 0 0,1 105,124H73A18,18 0 0,1 55,106V74A18,18 0 0,1 73,56Z" />
+        android:pathData="M89,54A36,36 0 1,1 89,126A36,36 0 1,1 89,54Z" />
     <!-- Centered white outline TV icon with V antenna -->
     <group
         android:scaleX="1.85"

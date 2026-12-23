@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Play, Star, X } from 'lucide-react';
+import { useRef, useState } from 'react';
+import { EyeOff, Play, Star, Trash2, X } from 'lucide-react';
 import {
   formatTimeRange,
   getChannelColor,
@@ -18,6 +18,7 @@ interface ChannelCardProps {
   subtitleExtra?: string;
   removeTitle?: string;
   onRemove?: () => void;
+  onHide?: () => void;
   onWatch: (channel: IptvChannel) => void;
   onToggleFavorite: (channelId: string) => void;
 }
@@ -32,10 +33,15 @@ export function ChannelCard({
   subtitleExtra,
   removeTitle = 'Remove from list',
   onRemove,
+  onHide,
   onWatch,
   onToggleFavorite,
 }: ChannelCardProps) {
   const [logoFailed, setLogoFailed] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const holdTimerRef = useRef<number | null>(null);
+  const didHoldRef = useRef(false);
+
   const bgColor = getChannelColor(`${channel.name}:${channel.category}`);
   const initials = getChannelInitials(channel.name);
   const epg = getChannelEpgSnapshot(channel, epgMap, nowTick);
@@ -45,13 +51,51 @@ export function ChannelCard({
   const accentBarClass = incognito ? 'bg-indigo-400' : 'bg-[#e50914]';
   const liveTagClass = incognito ? 'bg-indigo-600/95 text-white' : 'bg-[#e50914] text-white';
 
+  const clearHoldTimer = () => {
+    if (holdTimerRef.current !== null) {
+      window.clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+  };
+
+  const handlePointerDown = () => {
+    didHoldRef.current = false;
+    clearHoldTimer();
+    holdTimerRef.current = window.setTimeout(() => {
+      didHoldRef.current = true;
+      setMenuOpen(true);
+    }, 500);
+  };
+
+  const handlePointerEnd = () => {
+    clearHoldTimer();
+  };
+
+  const handleClick = () => {
+    if (didHoldRef.current) {
+      didHoldRef.current = false;
+      return;
+    }
+    onWatch(channel);
+  };
+
   return (
-    <article className={`group flex flex-col ${compact ? 'gap-2' : 'gap-2.5'}`}>
-      {/* 16:9 YouTube-style video thumbnail */}
+    <article
+      className={`group flex flex-col ${compact ? 'gap-2' : 'gap-2.5'}`}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        setMenuOpen(true);
+      }}
+    >
+      {/* Clean 16:9 YouTube-style thumbnail — long-press or right-click for Favorite / Remove / Hide menu */}
       <button
         type="button"
-        onClick={() => onWatch(channel)}
-        className={`relative aspect-video w-full overflow-hidden bg-[#141418] text-left outline-none ring-1 ring-white/5 transition duration-200 hover:ring-white/25 focus-visible:ring-2 focus-visible:ring-white ${
+        onClick={handleClick}
+        onPointerDown={handlePointerDown}
+        onPointerUp={handlePointerEnd}
+        onPointerCancel={handlePointerEnd}
+        onPointerLeave={handlePointerEnd}
+        className={`relative aspect-video w-full overflow-hidden bg-[#141418] text-left outline-none ring-1 ring-white/8 transition-all duration-150 hover:scale-[1.03] hover:ring-2 hover:ring-white/75 focus-visible:scale-[1.03] focus-visible:ring-2 focus-visible:ring-white ${
           compact ? 'rounded-lg' : 'rounded-xl'
         }`}
         style={{
@@ -66,7 +110,7 @@ export function ChannelCard({
               loading="lazy"
               referrerPolicy="no-referrer"
               onError={() => setLogoFailed(true)}
-              className="max-h-[62%] max-w-[70%] object-contain drop-shadow-[0_4px_18px_rgba(0,0,0,0.65)] transition-transform duration-200 group-hover:scale-105"
+              className="max-h-[62%] max-w-[70%] object-contain drop-shadow-[0_4px_18px_rgba(0,0,0,0.65)] transition-transform duration-150 group-hover:scale-105"
             />
           ) : (
             <span
@@ -80,9 +124,9 @@ export function ChannelCard({
         </div>
 
         {/* Subtle play affordance on hover */}
-        <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/0 transition-colors duration-200 group-hover:bg-black/30">
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/0 transition-colors duration-150 group-hover:bg-black/28">
           <div
-            className={`flex scale-90 items-center justify-center rounded-full bg-black/75 text-white opacity-0 transition-all duration-200 group-hover:scale-100 group-hover:opacity-100 ${
+            className={`flex scale-90 items-center justify-center rounded-full bg-black/75 text-white opacity-0 transition-all duration-150 group-hover:scale-100 group-hover:opacity-100 ${
               compact ? 'h-9 w-9' : 'h-11 w-11'
             }`}
           >
@@ -90,7 +134,17 @@ export function ChannelCard({
           </div>
         </div>
 
-        {/* Bottom-right duration-slot LIVE label */}
+        {/* Passive star indicator only when favorited (no visible button clutter) */}
+        {isFavorite && (
+          <span
+            className="absolute left-1.5 top-1.5 flex items-center rounded bg-black/70 px-1.5 py-0.5 text-[10px] font-bold text-amber-400"
+            aria-label="Favorite"
+          >
+            ★
+          </span>
+        )}
+
+        {/* LIVE badge */}
         <span
           className={`absolute right-1.5 rounded px-1.5 py-0.5 font-semibold tracking-wider uppercase ${
             epg ? 'bottom-2.5' : 'bottom-1.5'
@@ -130,7 +184,7 @@ export function ChannelCard({
         )}
       </button>
 
-      {/* Bottom YouTube-style row: channel avatar + title + unboxed metadata + star button */}
+      {/* Clean bottom metadata row (no favorite/remove buttons) */}
       <div className={`flex items-start px-0.5 ${compact ? 'gap-2' : 'gap-3'}`}>
         {!compact && (
           <button
@@ -161,7 +215,7 @@ export function ChannelCard({
             className={`block w-full truncate text-left font-semibold leading-snug text-[#f5f5f7] transition-colors hover:text-white ${
               compact ? 'text-[13px]' : 'text-[15px]'
             }`}
-            title={channel.name}
+            title={`${channel.name} — Hold or right-click for options`}
           >
             {channel.name}
           </button>
@@ -174,38 +228,101 @@ export function ChannelCard({
             {subtitleExtra && <span className="tabular-nums"> · {subtitleExtra}</span>}
           </p>
         </div>
-
-        <div className="mt-0.5 flex shrink-0 items-center gap-0.5">
-          {onRemove && (
-            <button
-              type="button"
-              onClick={onRemove}
-              aria-label={removeTitle}
-              title={removeTitle}
-              className={`flex items-center justify-center rounded-full text-[#8e8e9a] transition-colors hover:bg-red-500/20 hover:text-red-200 ${
-                compact ? 'h-7 w-7' : 'h-8 w-8'
-              }`}
-            >
-              <X className={compact ? 'h-3.5 w-3.5' : 'h-4 w-4'} />
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => onToggleFavorite(channel.id)}
-            aria-label={isFavorite ? 'Remove from favorites' : 'Add to favorites'}
-            title={isFavorite ? 'Starred (remove)' : 'Star to show on front page'}
-            className={`flex items-center justify-center rounded-full transition-colors ${
-              compact ? 'h-7 w-7' : 'h-8 w-8'
-            } ${
-              isFavorite
-                ? 'text-amber-400 hover:bg-white/10'
-                : 'text-[#8e8e9a] hover:bg-white/10 hover:text-white'
-            }`}
-          >
-            <Star className={`${compact ? 'h-3.5 w-3.5' : 'h-4 w-4'} ${isFavorite ? 'fill-amber-400' : ''}`} />
-          </button>
-        </div>
       </div>
+
+      {/* Hold / Right-click Action Menu Modal */}
+      {menuOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+          onClick={() => setMenuOpen(false)}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl bg-[#16161e] p-5 shadow-2xl ring-1 ring-white/20"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-4 flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="truncate text-base font-bold text-white">{channel.name}</h3>
+                <p className="truncate text-xs text-[#9b9ba8]">
+                  {channel.playlistName} · {channel.category}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMenuOpen(false)}
+                aria-label="Close menu"
+                className="rounded-lg p-1 text-[#9b9ba8] hover:bg-white/10 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onWatch(channel);
+                }}
+                className={`flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold text-white transition-all hover:opacity-95 ${
+                  incognito ? 'bg-indigo-500 shadow-[0_0_16px_rgba(99,102,241,0.45)]' : 'bg-[#e50914] shadow-[0_0_16px_rgba(229,9,20,0.45)]'
+                }`}
+              >
+                <Play className="h-4 w-4 fill-current" />
+                Play Now
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  onToggleFavorite(channel.id);
+                  setMenuOpen(false);
+                }}
+                className="flex items-center justify-center gap-2 rounded-xl bg-white/10 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-white/16"
+              >
+                <Star className={`h-4 w-4 ${isFavorite ? 'fill-amber-400 text-amber-400' : ''}`} />
+                {isFavorite ? 'Remove from Favorites' : 'Move to Favorites'}
+              </button>
+
+              {onRemove && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onRemove();
+                    setMenuOpen(false);
+                  }}
+                  className="flex items-center justify-center gap-2 rounded-xl bg-white/10 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-red-500/25 hover:text-red-100"
+                >
+                  <Trash2 className="h-4 w-4" />
+                  {removeTitle}
+                </button>
+              )}
+
+              {onHide && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onHide();
+                    setMenuOpen(false);
+                  }}
+                  className="flex items-center justify-center gap-2 rounded-xl bg-white/10 px-4 py-2.5 text-sm font-semibold text-[#d4d4dc] transition-colors hover:bg-red-500/25 hover:text-red-100"
+                >
+                  <EyeOff className="h-4 w-4" />
+                  Not favorite (Hide channel)
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setMenuOpen(false)}
+                className="rounded-xl px-4 py-2 text-xs font-medium text-[#9b9ba8] hover:bg-white/6 hover:text-white"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </article>
   );
 }

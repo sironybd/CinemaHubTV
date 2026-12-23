@@ -1,9 +1,14 @@
 package com.cinemahub.tv.ui.screens
 
+import android.view.KeyEvent
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,10 +24,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Star
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -30,15 +33,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.tv.material3.Icon
+import androidx.compose.ui.zIndex
 import androidx.tv.material3.Text
 import coil.compose.AsyncImage
 import com.cinemahub.tv.data.CatalogData
@@ -64,33 +71,70 @@ fun TvActionButton(
     accent: Color = CinemaRed
 ) {
     var focused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(
+        targetValue = if (focused) 1.06f else 1f,
+        animationSpec = tween(durationMillis = 130),
+        label = "btn_scale"
+    )
     val bg by animateColorAsState(
         targetValue = when {
-            primary && focused -> accent.copy(alpha = 0.92f)
-            primary -> accent
-            focused -> Color(0xFF33333D)
+            primary && focused -> accent
+            primary -> accent.copy(alpha = 0.88f)
+            focused -> Color(0xFF3A3A47)
             else -> CinemaSurfaceVariant
         },
+        animationSpec = tween(durationMillis = 130),
         label = "btn_bg"
     )
-    val borderColor = if (focused) Color.White else Color.Transparent
+    val glowBorder by animateColorAsState(
+        targetValue = when {
+            focused && primary -> Color.White
+            focused -> Color.White.copy(alpha = 0.96f)
+            primary -> Color.White.copy(alpha = 0.55f)
+            else -> Color.White.copy(alpha = 0.08f)
+        },
+        animationSpec = tween(durationMillis = 130),
+        label = "btn_border"
+    )
+    val outerHalo by animateColorAsState(
+        targetValue = when {
+            focused && primary -> accent.copy(alpha = 0.55f)
+            focused -> Color.White.copy(alpha = 0.30f)
+            primary -> accent.copy(alpha = 0.28f)
+            else -> Color.Transparent
+        },
+        animationSpec = tween(durationMillis = 130),
+        label = "btn_halo"
+    )
 
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
+            .zIndex(if (focused) 2f else 0f)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(RoundedCornerShape(12.dp))
+            .background(outerHalo)
+            .padding(if (focused || primary) 2.dp else 0.dp)
+            .clip(RoundedCornerShape(9.dp))
             .background(bg)
-            .border(if (focused) 2.dp else 1.dp, borderColor.copy(alpha = if (focused) 1f else 0f), RoundedCornerShape(8.dp))
+            .border(
+                width = if (focused) 2.dp else if (primary) 1.5.dp else 1.dp,
+                color = glowBorder,
+                shape = RoundedCornerShape(9.dp)
+            )
             .onFocusChanged { focused = it.isFocused }
             .focusable()
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 9.dp),
+            .padding(horizontal = 15.dp, vertical = 9.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = label,
-            color = CinemaText,
+            color = Color.White,
             fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
+            fontWeight = if (primary || focused) FontWeight.Bold else FontWeight.SemiBold,
             maxLines = 1
         )
     }
@@ -104,20 +148,54 @@ fun TvFilterChip(
     accent: Color = CinemaText
 ) {
     var focused by remember { mutableStateOf(false) }
-    val bg = when {
-        selected -> accent
-        focused -> Color(0xFF2E2E38)
-        else -> Color(0xFF1A1A22)
-    }
-    val fg = if (selected) Color(0xFF0A0A0C) else CinemaText
+    val scale by animateFloatAsState(
+        targetValue = if (focused) 1.06f else 1f,
+        animationSpec = tween(durationMillis = 130),
+        label = "chip_scale"
+    )
+    val bg by animateColorAsState(
+        targetValue = when {
+            selected -> accent
+            focused -> Color(0xFF333340)
+            else -> Color(0xFF1A1A22)
+        },
+        animationSpec = tween(durationMillis = 130),
+        label = "chip_bg"
+    )
+    val fg by animateColorAsState(
+        targetValue = if (selected) Color(0xFF0A0A0C) else CinemaText,
+        animationSpec = tween(durationMillis = 130),
+        label = "chip_fg"
+    )
+    val halo by animateColorAsState(
+        targetValue = when {
+            focused -> Color.White.copy(alpha = 0.32f)
+            selected -> accent.copy(alpha = 0.25f)
+            else -> Color.Transparent
+        },
+        animationSpec = tween(durationMillis = 130),
+        label = "chip_halo"
+    )
 
     Box(
         modifier = Modifier
+            .zIndex(if (focused) 2f else 0f)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(RoundedCornerShape(11.dp))
+            .background(halo)
+            .padding(if (focused || selected) 2.dp else 0.dp)
             .clip(RoundedCornerShape(8.dp))
             .background(bg)
             .border(
-                width = if (focused) 2.dp else 0.dp,
-                color = if (focused) Color.White else Color.Transparent,
+                width = if (focused) 2.dp else if (selected) 1.dp else 1.dp,
+                color = when {
+                    focused -> Color.White
+                    selected -> Color.White.copy(alpha = 0.6f)
+                    else -> Color.White.copy(alpha = 0.08f)
+                },
                 shape = RoundedCornerShape(8.dp)
             )
             .onFocusChanged { focused = it.isFocused }
@@ -135,6 +213,12 @@ fun TvFilterChip(
     }
 }
 
+/**
+ * Clean YouTube-TV style channel card.
+ * No cluttering favorite/remove buttons on the thumbnail — holding OK / Enter
+ * (or pressing Menu) opens the sleek action menu with Favorite, Remove, and Hide options.
+ */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun YouTubeChannelCard(
     channel: IptvChannel,
@@ -146,140 +230,214 @@ fun YouTubeChannelCard(
     onRemove: (() -> Unit)? = null,
     onWatch: () -> Unit,
     onToggleFavorite: () -> Unit,
+    onLongPress: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    var thumbFocused by remember { mutableStateOf(false) }
-    var favFocused by remember { mutableStateOf(false) }
-    var removeFocused by remember { mutableStateOf(false) }
+    var cardFocused by remember { mutableStateOf(false) }
+    var longPressTriggered by remember { mutableStateOf(false) }
 
     val seedColor = remember(channel.name, channel.category) {
         Color(CatalogData.colorFor("${channel.name}:${channel.category}"))
     }
     val initials = remember(channel.name) { CatalogData.initialsFor(channel.name) }
     val accentColor = if (incognito) IncognitoAccent else CinemaRed
-    val cornerRadius = if (small) 8.dp else 10.dp
+    val cornerRadius = if (small) 9.dp else 11.dp
 
-    Column(modifier = modifier.fillMaxWidth()) {
-        // 16:9 Thumbnail with live schedule overlay directly inside
+    val scale by animateFloatAsState(
+        targetValue = if (cardFocused) 1.045f else 1f,
+        animationSpec = tween(durationMillis = 140),
+        label = "card_scale"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (cardFocused) Color.White else Color.White.copy(alpha = 0.08f),
+        animationSpec = tween(durationMillis = 140),
+        label = "card_border"
+    )
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .zIndex(if (cardFocused) 3f else 0f)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .onFocusChanged { cardFocused = it.isFocused }
+            .focusable()
+            .onPreviewKeyEvent { keyEvent ->
+                val native = keyEvent.nativeKeyEvent
+                val isOk = native.keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
+                    native.keyCode == KeyEvent.KEYCODE_ENTER
+                if (native.keyCode == KeyEvent.KEYCODE_MENU && native.action == KeyEvent.ACTION_DOWN) {
+                    if (onLongPress != null) {
+                        onLongPress()
+                        return@onPreviewKeyEvent true
+                    }
+                }
+                if (isOk && onLongPress != null) {
+                    if (native.action == KeyEvent.ACTION_DOWN && (native.isLongPress || native.repeatCount >= 1)) {
+                        if (!longPressTriggered) {
+                            longPressTriggered = true
+                            onLongPress()
+                        }
+                        return@onPreviewKeyEvent true
+                    }
+                    if (native.action == KeyEvent.ACTION_UP && longPressTriggered) {
+                        longPressTriggered = false
+                        return@onPreviewKeyEvent true
+                    }
+                }
+                false
+            }
+            .combinedClickable(
+                onClick = onWatch,
+                onLongClick = onLongPress
+            )
+    ) {
+        // 16:9 Thumbnail with soft focus halo & live schedule overlay directly inside
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(16f / 9f)
-                .clip(RoundedCornerShape(cornerRadius))
-                .background(
-                    Brush.radialGradient(
-                        colors = listOf(seedColor.copy(alpha = 0.42f), Color(0xFF111116))
-                    )
-                )
-                .border(
-                    width = if (thumbFocused) 2.5.dp else 1.dp,
-                    color = if (thumbFocused) Color.White else Color.White.copy(alpha = 0.08f),
-                    shape = RoundedCornerShape(cornerRadius)
-                )
-                .onFocusChanged { thumbFocused = it.isFocused }
-                .focusable()
-                .clickable(onClick = onWatch)
+                .clip(RoundedCornerShape(cornerRadius + 2.dp))
+                .background(if (cardFocused) Color.White.copy(alpha = 0.22f) else Color.Transparent)
+                .padding(if (cardFocused) 2.dp else 0.dp)
         ) {
-            if (!channel.logoUrl.isNullOrBlank()) {
-                AsyncImage(
-                    model = channel.logoUrl,
-                    contentDescription = channel.name,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .fillMaxWidth(0.68f)
-                        .fillMaxHeight(0.62f)
-                )
-            } else {
-                Text(
-                    text = initials,
-                    color = Color.White.copy(alpha = 0.9f),
-                    fontSize = if (small) 18.sp else 24.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.align(Alignment.Center)
-                )
-            }
-
-            // LIVE badge positioned cleanly above EPG overlay if present
-            val tagText = when (channel.status) {
-                ChannelStatus.WORKING -> "LIVE"
-                ChannelStatus.RESTRICTED -> "LAN"
-                ChannelStatus.OFFLINE -> "OFF"
-                ChannelStatus.UNTESTED -> "TV"
-            }
-            val tagBg = when (channel.status) {
-                ChannelStatus.WORKING -> accentColor
-                ChannelStatus.RESTRICTED -> Color(0xFFD97706)
-                else -> Color.Black.copy(alpha = 0.78f)
-            }
             Box(
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(6.dp)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(tagBg)
-                    .padding(horizontal = 5.dp, vertical = 2.dp)
-            ) {
-                Text(
-                    text = tagText,
-                    color = Color.White,
-                    fontSize = if (small) 8.sp else 9.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-
-            // Live running show & time range displayed directly on the thumbnail when real XMLTV data exists
-            if (epg != null) {
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .fillMaxWidth()
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(Color.Transparent, Color(0xDD000000))
-                            )
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 9f)
+                    .clip(RoundedCornerShape(cornerRadius))
+                    .background(
+                        Brush.radialGradient(
+                            colors = listOf(seedColor.copy(alpha = 0.44f), Color(0xFF111116))
                         )
-                        .padding(start = 7.dp, end = 7.dp, top = 12.dp, bottom = 5.dp)
-                ) {
-                    Text(
-                        text = "${epg.now.title} · ${CatalogData.formatTimeRange(epg.now.startMs, epg.now.stopMs)}",
-                        color = Color.White,
-                        fontSize = if (small) 9.sp else 10.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
                     )
+                    .border(
+                        width = if (cardFocused) 2.5.dp else 1.dp,
+                        color = borderColor,
+                        shape = RoundedCornerShape(cornerRadius)
+                    )
+            ) {
+                if (!channel.logoUrl.isNullOrBlank()) {
+                    AsyncImage(
+                        model = channel.logoUrl,
+                        contentDescription = channel.name,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .fillMaxWidth(0.68f)
+                            .fillMaxHeight(0.62f)
+                    )
+                } else {
+                    Text(
+                        text = initials,
+                        color = Color.White.copy(alpha = 0.92f),
+                        fontSize = if (small) 18.sp else 24.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.align(Alignment.Center)
+                    )
+                }
+
+                // Subtle favorite indicator dot/star inside top-left ONLY when favorited (not a clickable button)
+                if (isFavorite) {
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 3.dp)
-                            .height(3.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(Color.White.copy(alpha = 0.25f))
+                            .align(Alignment.TopStart)
+                            .padding(6.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(Color.Black.copy(alpha = 0.72f))
+                            .padding(horizontal = 5.dp, vertical = 2.dp)
                     ) {
+                        Text(
+                            text = "★",
+                            color = Color(0xFFFBBF24),
+                            fontSize = if (small) 9.sp else 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                // LIVE badge
+                val tagText = when (channel.status) {
+                    ChannelStatus.WORKING -> "LIVE"
+                    ChannelStatus.RESTRICTED -> "LAN"
+                    ChannelStatus.OFFLINE -> "OFF"
+                    ChannelStatus.UNTESTED -> "TV"
+                }
+                val tagBg = when (channel.status) {
+                    ChannelStatus.WORKING -> accentColor
+                    ChannelStatus.RESTRICTED -> Color(0xFFD97706)
+                    else -> Color.Black.copy(alpha = 0.78f)
+                }
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(tagBg)
+                        .padding(horizontal = 5.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = tagText,
+                        color = Color.White,
+                        fontSize = if (small) 8.sp else 9.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                // Live running show & time range displayed directly on the thumbnail when real XMLTV data exists
+                if (epg != null) {
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(Color.Transparent, Color(0xDD000000))
+                                )
+                            )
+                            .padding(start = 7.dp, end = 7.dp, top = 12.dp, bottom = 5.dp)
+                    ) {
+                        Text(
+                            text = "${epg.now.title} · ${CatalogData.formatTimeRange(epg.now.startMs, epg.now.stopMs)}",
+                            color = Color.White,
+                            fontSize = if (small) 9.sp else 10.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                         Box(
                             modifier = Modifier
-                                .fillMaxHeight()
-                                .fillMaxWidth(epg.progressFraction)
-                                .background(accentColor)
-                        )
+                                .fillMaxWidth()
+                                .padding(top = 3.dp)
+                                .height(3.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(Color.White.copy(alpha = 0.25f))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .fillMaxWidth(epg.progressFraction)
+                                    .background(accentColor)
+                            )
+                        }
                     }
                 }
             }
         }
 
-        // Bottom YouTube-style metadata row
+        // Bottom YouTube-style metadata row (clean — no extra buttons)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = if (small) 5.dp else 8.dp, start = 2.dp, end = 2.dp),
+                .padding(top = if (small) 5.dp else 8.dp, start = 3.dp, end = 3.dp),
             verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(if (small) 6.dp else 8.dp)
         ) {
             if (!small) {
                 Box(
                     modifier = Modifier
-                        .size(30.dp)
+                        .size(28.dp)
                         .clip(CircleShape)
                         .background(seedColor),
                     contentAlignment = Alignment.Center
@@ -296,9 +454,9 @@ fun YouTubeChannelCard(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = channel.name,
-                    color = CinemaText,
+                    color = if (cardFocused) Color.White else CinemaText,
                     fontSize = if (small) 12.sp else 14.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = if (cardFocused) FontWeight.Bold else FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -321,56 +479,128 @@ fun YouTubeChannelCard(
                     overflow = TextOverflow.Ellipsis
                 )
             }
+        }
+    }
+}
 
-            Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (onRemove != null) {
-                    Box(
-                        modifier = Modifier
-                            .size(if (small) 24.dp else 28.dp)
-                            .clip(CircleShape)
-                            .background(if (removeFocused) Color(0x55DC2626) else Color.Transparent)
-                            .border(
-                                width = if (removeFocused) 1.5.dp else 0.dp,
-                                color = if (removeFocused) Color.White else Color.Transparent,
-                                shape = CircleShape
-                            )
-                            .onFocusChanged { removeFocused = it.isFocused }
-                            .focusable()
-                            .clickable(onClick = onRemove),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Close,
-                            contentDescription = "Remove from list",
-                            tint = if (removeFocused) Color.White else Color(0xFF7B7B88),
-                            modifier = Modifier.size(if (small) 13.dp else 15.dp)
-                        )
-                    }
-                }
+/**
+ * Long-press OK action sheet for any channel card.
+ */
+@Composable
+fun ChannelActionDialog(
+    channel: IptvChannel,
+    isFavorite: Boolean,
+    accent: Color = CinemaRed,
+    onPlay: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onRemoveRecent: (() -> Unit)? = null,
+    onRemoveFrequent: (() -> Unit)? = null,
+    onHide: (() -> Unit)? = null,
+    onDismiss: () -> Unit
+) {
+    val firstFocus = remember { FocusRequester() }
 
-                Box(
-                    modifier = Modifier
-                        .size(if (small) 24.dp else 28.dp)
-                        .clip(CircleShape)
-                        .background(if (favFocused) Color.White.copy(alpha = 0.16f) else Color.Transparent)
-                        .border(
-                            width = if (favFocused) 1.5.dp else 0.dp,
-                            color = if (favFocused) Color.White else Color.Transparent,
-                            shape = CircleShape
-                        )
-                        .onFocusChanged { favFocused = it.isFocused }
-                        .focusable()
-                        .clickable(onClick = onToggleFavorite),
-                    contentAlignment = Alignment.Center
+    LaunchedEffect(channel.id) {
+        runCatching { firstFocus.requestFocus() }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .zIndex(50f)
+            .background(Color(0xB8000000))
+            .onPreviewKeyEvent { keyEvent ->
+                if (keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_DOWN &&
+                    keyEvent.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_BACK
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Star,
-                        contentDescription = if (isFavorite) "Remove favorite" else "Favorite",
-                        tint = if (isFavorite) Color(0xFFFBBF24) else Color(0xFF7B7B88),
-                        modifier = Modifier.size(if (small) 13.dp else 15.dp)
-                    )
-                }
+                    onDismiss()
+                    true
+                } else false
             }
+            .clickable(onClick = onDismiss),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            modifier = Modifier
+                .width(360.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(Color(0xFF16161E))
+                .border(1.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(16.dp))
+                .clickable(enabled = false, onClick = {})
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = channel.name,
+                    color = CinemaText,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "${channel.playlistName} · ${channel.category}",
+                    color = CinemaMuted,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            TvActionButton(
+                label = "Play Now",
+                primary = true,
+                accent = accent,
+                onClick = {
+                    onDismiss()
+                    onPlay()
+                },
+                modifier = Modifier.fillMaxWidth().focusRequester(firstFocus)
+            )
+            TvActionButton(
+                label = if (isFavorite) "Remove from Favorites" else "Move to Favorites",
+                onClick = {
+                    onToggleFavorite()
+                    onDismiss()
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
+            if (onRemoveRecent != null) {
+                TvActionButton(
+                    label = "Remove from Recently Watched",
+                    onClick = {
+                        onRemoveRecent()
+                        onDismiss()
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            if (onRemoveFrequent != null) {
+                TvActionButton(
+                    label = "Remove from Frequently Watched",
+                    onClick = {
+                        onRemoveFrequent()
+                        onDismiss()
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            if (onHide != null) {
+                TvActionButton(
+                    label = "Not Favorite (Hide Channel)",
+                    onClick = {
+                        onHide()
+                        onDismiss()
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            TvActionButton(
+                label = "Cancel",
+                onClick = onDismiss,
+                modifier = Modifier.fillMaxWidth()
+            )
         }
     }
 }

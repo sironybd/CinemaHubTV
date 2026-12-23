@@ -285,7 +285,7 @@ export default function App() {
             className="flex items-center gap-2 whitespace-nowrap pr-2"
           >
             <span
-              className={`flex h-7 w-7 items-center justify-center rounded-lg ${
+              className={`flex h-7 w-7 items-center justify-center rounded-full ${
                 isIncognitoScreen ? 'bg-indigo-500' : 'bg-[#e50914]'
               }`}
             >
@@ -464,10 +464,12 @@ export default function App() {
                   type="button"
                   onClick={() => handleNavigate(item.id)}
                   title={item.label}
-                  className={`flex items-center whitespace-nowrap rounded-lg text-sm font-medium transition-colors ${
+                  className={`flex items-center whitespace-nowrap rounded-lg text-sm font-medium transition-all duration-150 ${
                     sidebarOpen ? 'justify-between px-3 py-2.5' : 'flex-col justify-center gap-1 py-2.5 text-[10px]'
                   } ${
-                    active ? 'bg-white/12 text-white' : 'text-[#b4b4be] hover:bg-white/7 hover:text-white'
+                    active
+                      ? 'bg-[#e50914]/20 text-white shadow-[0_0_16px_rgba(229,9,20,0.32)] ring-1 ring-[#e50914]/65'
+                      : 'text-[#b4b4be] hover:bg-white/8 hover:text-white'
                   }`}
                 >
                   <span className={`flex items-center ${sidebarOpen ? 'gap-3' : 'flex-col gap-1'}`}>
@@ -507,12 +509,12 @@ export default function App() {
               type="button"
               onClick={() => handleNavigate('settings')}
               title="Settings"
-              className={`flex items-center whitespace-nowrap rounded-lg text-sm font-medium transition-colors ${
+              className={`flex items-center whitespace-nowrap rounded-lg text-sm font-medium transition-all duration-150 ${
                 sidebarOpen ? 'gap-3 px-3 py-2.5' : 'flex-col justify-center gap-1 py-2.5 text-[10px]'
               } ${
                 !activeWatch && nav === 'settings'
-                  ? 'bg-white/12 text-white'
-                  : 'text-[#b4b4be] hover:bg-white/7 hover:text-white'
+                  ? 'bg-[#e50914]/22 text-white shadow-[0_0_18px_rgba(229,9,20,0.45)] ring-1 ring-[#e50914]/75'
+                  : 'text-[#b4b4be] hover:bg-white/8 hover:text-white'
               }`}
             >
               <Settings className="h-[18px] w-[18px] shrink-0" />
@@ -613,6 +615,7 @@ export default function App() {
                             epgMap={store.epgMap}
                             nowTick={store.nowTick}
                             size={store.thumbnailSize}
+                            onHide={() => store.hideChannel('standard', ch.id)}
                             onWatch={(c) => openWatch(c, 'standard')}
                             onToggleFavorite={(id) => store.toggleFavorite('standard', id)}
                           />
@@ -636,6 +639,7 @@ export default function App() {
                             size={store.thumbnailSize}
                             removeTitle="Remove from Recently watched"
                             onRemove={() => store.removeFromRecent('standard', ch.id)}
+                            onHide={() => store.hideChannel('standard', ch.id)}
                             onWatch={(c) => openWatch(c, 'standard')}
                             onToggleFavorite={(id) => store.toggleFavorite('standard', id)}
                           />
@@ -662,6 +666,7 @@ export default function App() {
                               subtitleExtra={count > 0 ? `${count}× watched` : undefined}
                               removeTitle="Remove from Frequently watched"
                               onRemove={() => store.removeFromFrequent('standard', ch.id)}
+                              onHide={() => store.hideChannel('standard', ch.id)}
                               onWatch={(c) => openWatch(c, 'standard')}
                               onToggleFavorite={(id) => store.toggleFavorite('standard', id)}
                             />
@@ -957,12 +962,15 @@ export default function App() {
               {/* SETTINGS */}
               {nav === 'settings' && (
                 <div className="max-w-3xl space-y-5">
-                  <div>
+                  <div className="flex flex-wrap items-center gap-3">
                     <h1 className="font-display text-2xl font-bold text-white">Settings</h1>
-                    <p className="mt-1 text-sm text-[#a6a6b2]">
-                      Customize thumbnail size, stream latency limit, scanning, and Android TV downloads.
-                    </p>
+                    <span className="rounded-md bg-[#e50914]/20 px-2.5 py-0.5 text-[11px] font-bold text-[#ff6b72] shadow-[0_0_12px_rgba(229,9,20,0.45)] ring-1 ring-[#e50914]/60">
+                      ● Active
+                    </span>
                   </div>
+                  <p className="mt-1 text-sm text-[#a6a6b2]">
+                    Customize thumbnail size, stream latency limit, scanning, and Android TV downloads.
+                  </p>
 
                   <div className="divide-y divide-white/8 overflow-hidden rounded-xl bg-[#141418] ring-1 ring-white/5">
                     {/* Thumbnail Size */}

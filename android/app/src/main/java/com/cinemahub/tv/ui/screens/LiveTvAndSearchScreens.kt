@@ -465,7 +465,8 @@ fun SearchIptvScreen(
                 epg = com.cinemahub.tv.data.CatalogData.findEpgSnapshot(ch, epgMap, nowTick),
                 small = isSmall,
                 onWatch = { onWatchChannel(ch) },
-                onToggleFavorite = { onToggleFavorite(ch.id) }
+                onToggleFavorite = { onToggleFavorite(ch.id) },
+                onLongPress = { onToggleFavorite(ch.id) }
             )
         }
     }
@@ -643,7 +644,8 @@ fun IncognitoWorkspaceScreen(
                                 small = incIsSmall,
                                 incognito = true,
                                 onWatch = { onWatchChannel(ch) },
-                                onToggleFavorite = { onToggleFavorite(ch.id) }
+                                onToggleFavorite = { onToggleFavorite(ch.id) },
+                                onLongPress = { onToggleFavorite(ch.id) }
                             )
                         }
                     }
@@ -661,7 +663,7 @@ fun IncognitoWorkspaceScreen(
                         item(span = { GridItemSpan(incCols) }) {
                             EmptyNoticeCard(
                                 title = "No favorites in $profileName yet",
-                                message = "Star channels inside $profileName to pin them here."
+                                message = "Hold OK on channels inside $profileName to pin them here."
                             )
                         }
                     } else {
@@ -673,7 +675,8 @@ fun IncognitoWorkspaceScreen(
                                 small = incIsSmall,
                                 incognito = true,
                                 onWatch = { onWatchChannel(ch) },
-                                onToggleFavorite = { onToggleFavorite(ch.id) }
+                                onToggleFavorite = { onToggleFavorite(ch.id) },
+                                onLongPress = { onToggleFavorite(ch.id) }
                             )
                         }
                     }

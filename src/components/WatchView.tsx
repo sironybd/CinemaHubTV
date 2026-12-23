@@ -66,9 +66,14 @@ export function WatchView({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [copied, setCopied] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
+  const [controlsVisible, setControlsVisible] = useState(false);
+  const [relatedOverlayOpen, setRelatedOverlayOpen] = useState(false);
+  const [leftDrawerMode, setLeftDrawerMode] = useState<'none' | 'channels' | 'categories'>('none');
+  const [drawerCategory, setDrawerCategory] = useState<string>(channel.category);
   const [relatedOpen, setRelatedOpen] = useState(true);
-  const [relatedLimit, setRelatedLimit] = useState(12);
+  const [relatedLimit, setRelatedLimit] = useState(16);
   const relatedShelfRef = useRef<HTMLDivElement | null>(null);
+  const hideTimerRef = useRef<number | null>(null);
 
   const epg = getChannelEpgSnapshot(channel, epgMap, nowTick);
   const upcoming = useMemo(
@@ -81,9 +86,43 @@ export function WatchView({
     [channel, queue]
   );
 
+  const categoryList = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const c of queue) {
+      counts.set(c.category, (counts.get(c.category) ?? 0) + 1);
+    }
+    const sorted = Array.from(counts.entries()).sort((a, b) => b[1] - a[1]);
+    return [['All', queue.length] as [string, number], ...sorted];
+  }, [queue]);
+
+  const drawerChannels = useMemo(
+    () => (drawerCategory === 'All' ? queue : queue.filter((c) => c.category === drawerCategory)),
+    [drawerCategory, queue]
+  );
+
   useEffect(() => {
-    setRelatedLimit(12);
-  }, [channel.id]);
+    setRelatedLimit(16);
+    setDrawerCategory(channel.category);
+    setRelatedOverlayOpen(false);
+    setLeftDrawerMode('none');
+    setControlsVisible(false);
+  }, [channel.id, channel.category]);
+
+  const bumpControlsTimer = (forceShow = true) => {
+    if (forceShow) setControlsVisible(true);
+    if (hideTimerRef.current !== null) window.clearTimeout(hideTimerRef.current);
+    hideTimerRef.current = window.setTimeout(() => {
+      if (!relatedOverlayOpen && leftDrawerMode === 'none') {
+        setControlsVisible(false);
+      }
+    }, 3500);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (hideTimerRef.current !== null) window.clearTimeout(hideTimerRef.current);
+    };
+  }, []);
 
   const currentIdx = queue.findIndex((c) => c.id === channel.id);
   const prevChannel = currentIdx > 0 ? queue[currentIdx - 1] : queue[queue.length - 1];
@@ -178,31 +217,56 @@ export function WatchView({
     const onKey = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       if (e.key === 'Escape' && !document.fullscreenElement) {
-        onBack();
+        if (leftDrawerMode !== 'none') setLeftDrawerMode('none');
+        else if (relatedOverlayOpen || controlsVisible) {
+          setRelatedOverlayOpen(false);
+          setControlsVisible(false);
+        } else {
+          onBack();
+        }
       } else if (e.key === ' ' && videoRef.current) {
         e.preventDefault();
         if (videoRef.current.paused) void videoRef.current.play();
         else videoRef.current.pause();
+        bumpControlsTimer(true);
       } else if (e.key.toLowerCase() === 'm' && videoRef.current) {
         videoRef.current.muted = !videoRef.current.muted;
         setMuted(videoRef.current.muted);
+        bumpControlsTimer(true);
       } else if (e.key.toLowerCase() === 'f') {
         toggleFullscreen();
+      } else if (e.key === 'ArrowUp') {
+        // Never change channel on Up — hide all menus/controls/overlays cleanly
+        e.preventDefault();
+        setRelatedOverlayOpen(false);
+        setControlsVisible(false);
+        setLeftDrawerMode('none');
       } else if (e.key === 'ArrowDown') {
         e.preventDefault();
+        setControlsVisible(true);
+        setRelatedOverlayOpen(true);
         setRelatedOpen(true);
-        window.setTimeout(() => {
-          relatedShelfRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-        }, 40);
-      } else if (e.key === 'ArrowRight' && e.altKey && nextChannel && nextChannel.id !== channel.id) {
-        onSelectChannel(nextChannel);
-      } else if (e.key === 'ArrowLeft' && e.altKey && prevChannel && prevChannel.id !== channel.id) {
-        onSelectChannel(prevChannel);
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        if (leftDrawerMode === 'none') {
+          setDrawerCategory(channel.category);
+          setLeftDrawerMode('channels');
+        } else if (leftDrawerMode === 'channels') {
+          setLeftDrawerMode('categories');
+        }
+      } else if (e.key === 'ArrowRight') {
+        if (leftDrawerMode === 'categories') {
+          e.preventDefault();
+          setLeftDrawerMode('channels');
+        } else if (leftDrawerMode === 'channels') {
+          e.preventDefault();
+          setLeftDrawerMode('none');
+        }
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [channel.id, nextChannel, onBack, onSelectChannel, prevChannel]);
+  }, [channel.category, channel.id, controlsVisible, leftDrawerMode, onBack, relatedOverlayOpen]);
 
   const togglePlay = () => {
     const video = videoRef.current;
@@ -270,6 +334,10 @@ export function WatchView({
         <div className="min-w-0">
           <div
             ref={playerBoxRef}
+            onMouseMove={() => bumpControlsTimer(true)}
+            onMouseLeave={() => {
+              if (!relatedOverlayOpen && leftDrawerMode === 'none') setControlsVisible(false);
+            }}
             className="group relative aspect-video w-full overflow-hidden rounded-xl bg-black ring-1 ring-white/10"
           >
             <video
@@ -339,8 +407,83 @@ export function WatchView({
               </div>
             )}
 
-            {/* Player Controls */}
-            <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/45 to-transparent px-4 pb-3 pt-10 opacity-100 transition-opacity sm:opacity-0 sm:group-hover:opacity-100">
+            {/* Left Category > Channel List Drawer (1st Left: same category list, 2nd Left: All > Categories list) */}
+            {leftDrawerMode !== 'none' && (
+              <div className="absolute inset-y-0 left-0 z-20 flex w-[280px] max-w-[82%] flex-col border-r border-white/12 bg-[#0b0b11]/95 p-3 backdrop-blur-md">
+                <p className={`truncate text-[10px] font-bold uppercase tracking-wider ${incognito ? 'text-indigo-300' : 'text-[#ff525b]'}`}>
+                  {leftDrawerMode === 'categories' ? 'All > Categories' : `All > ${drawerCategory} > Channel list`}
+                </p>
+                <div className="mb-2 mt-0.5 flex items-center justify-between gap-2">
+                  <span className="truncate text-sm font-bold text-white">
+                    {leftDrawerMode === 'categories' ? 'All Categories' : drawerCategory}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setLeftDrawerMode(leftDrawerMode === 'channels' ? 'categories' : 'none')
+                    }
+                    className="whitespace-nowrap rounded bg-white/10 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-white/20"
+                  >
+                    {leftDrawerMode === 'channels' ? '← All' : 'Close'}
+                  </button>
+                </div>
+                <div className="flex-1 space-y-1 overflow-y-auto pr-1">
+                  {leftDrawerMode === 'categories'
+                    ? categoryList.map(([cat, count]) => {
+                        const active = cat === drawerCategory;
+                        return (
+                          <button
+                            key={cat}
+                            type="button"
+                            onClick={() => {
+                              setDrawerCategory(cat);
+                              setLeftDrawerMode('channels');
+                            }}
+                            className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs transition-colors ${
+                              active ? 'bg-white/16 font-bold text-white' : 'bg-white/4 text-[#d4d4dc] hover:bg-white/10'
+                            }`}
+                          >
+                            <span className="truncate">{cat === 'All' ? 'All Channels' : cat}</span>
+                            <span className="ml-2 text-[10px] text-[#9b9ba8] tabular-nums">{count}</span>
+                          </button>
+                        );
+                      })
+                    : drawerChannels.map((ch) => {
+                        const active = ch.id === channel.id;
+                        return (
+                          <button
+                            key={ch.id}
+                            type="button"
+                            onClick={() => onSelectChannel(ch)}
+                            className={`flex w-full flex-col rounded-lg px-2.5 py-1.5 text-left transition-colors ${
+                              active
+                                ? incognito
+                                  ? 'bg-indigo-500/28 ring-1 ring-indigo-400/70'
+                                  : 'bg-[#e50914]/28 ring-1 ring-[#e50914]/70'
+                                : 'bg-white/4 hover:bg-white/10'
+                            }`}
+                          >
+                            <span className="truncate text-xs font-semibold text-white">{ch.name}</span>
+                            <span className="truncate text-[10px] text-[#9b9ba8]">
+                              {ch.playlistName}
+                              {ch.latencyMs !== null ? ` · ${ch.latencyMs}ms` : ''}
+                              {active ? ' · Playing' : ''}
+                            </span>
+                          </button>
+                        );
+                      })}
+                </div>
+              </div>
+            )}
+
+            {/* Player Controls (auto-hides smoothly; Up hides all; Down expands max-50% 2-row related overlay) */}
+            <div
+              className={`absolute inset-x-0 bottom-0 z-10 flex max-h-[50%] flex-col justify-end bg-gradient-to-t from-black/95 via-black/78 to-transparent px-4 pb-3 pt-10 transition-all duration-200 ${
+                controlsVisible || relatedOverlayOpen
+                  ? 'translate-y-0 opacity-100'
+                  : 'pointer-events-none translate-y-2 opacity-0'
+              }`}
+            >
               {epg && (
                 <div className="mb-2.5 h-[3px] w-full overflow-hidden rounded-full bg-white/25">
                   <div className={`h-full ${accentClass}`} style={{ width: `${epg.progressPct}%` }} />
@@ -419,6 +562,51 @@ export function WatchView({
                   </button>
                 </div>
               </div>
+
+              {/* 2-Row Related Channels inside bottom half when pressing Down */}
+              {relatedOverlayOpen && relatedItems.length > 0 && (
+                <div className="mt-3 overflow-hidden border-t border-white/12 pt-2.5">
+                  <div className="mb-1.5 flex items-center justify-between text-[11px]">
+                    <span className="font-semibold text-white">Related Channels</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRelatedOverlayOpen(false);
+                        setControlsVisible(false);
+                      }}
+                      className="text-[#b4b4be] hover:text-white"
+                    >
+                      Press Up to hide
+                    </button>
+                  </div>
+                  <div className="grid max-h-[180px] grid-flow-col grid-rows-2 gap-2 overflow-x-auto pb-1">
+                    {relatedItems.slice(0, relatedLimit).map(({ channel: item }) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => onSelectChannel(item)}
+                        className="flex w-36 flex-col gap-1 text-left"
+                      >
+                        <div
+                          className="flex h-14 w-full items-center justify-center overflow-hidden rounded-md bg-[#141418] ring-1 ring-white/12 hover:ring-white"
+                          style={{
+                            backgroundImage: `radial-gradient(circle, ${getChannelColor(item.name)}44 0%, #111115 80%)`,
+                          }}
+                        >
+                          {item.logoUrl ? (
+                            <img src={item.logoUrl} alt="" className="max-h-[68%] max-w-[72%] object-contain" />
+                          ) : (
+                            <span className="font-display text-xs font-bold text-white/85">
+                              {getChannelInitials(item.name)}
+                            </span>
+                          )}
+                        </div>
+                        <span className="truncate text-[10px] font-semibold text-white">{item.name}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
 

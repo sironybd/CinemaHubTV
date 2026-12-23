@@ -3,16 +3,16 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Red rounded square matching the web app logo -->
+    <!-- Perfect circular red badge for Android TV / Google TV launcher icon slots -->
     <path
         android:fillColor="#E50914"
-        android:pathData="M30,8H78A22,22 0 0,1 100,30V78A22,22 0 0,1 78,100H30A22,22 0 0,1 8,78V30A22,22 0 0,1 30,8Z" />
+        android:pathData="M54,4A50,50 0 1,1 54,104A50,50 0 1,1 54,4Z" />
     <!-- Centered white outline TV icon with V antenna (Lucide Tv geometry) -->
     <group
-        android:scaleX="2.55"
-        android:scaleY="2.55"
-        android:translateX="23.4"
-        android:translateY="23.4">
+        android:scaleX="2.5"
+        android:scaleY="2.5"
+        android:translateX="24.0"
+        android:translateY="24.0">
         <path
             android:pathData="M4,7H20A2,2 0 0,1 22,9V20A2,2 0 0,1 20,22H4A2,2 0 0,1 2,20V9A2,2 0 0,1 4,7Z"
             android:strokeColor="#FFFFFFFF"

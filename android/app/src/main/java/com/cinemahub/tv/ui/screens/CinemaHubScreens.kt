@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
@@ -37,6 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -630,7 +632,7 @@ fun CinemaHubApp(
                 Box(
                     modifier = Modifier
                         .size(28.dp)
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(CircleShape)
                         .background(if (inIncognito) IncognitoAccent else CinemaRed),
                     contentAlignment = Alignment.Center
                 ) {
@@ -696,6 +698,7 @@ fun CinemaHubApp(
                     onSelectCategory = { selectedCategory = it },
                     onWatchChannel = { activeWatch = it to PlaylistScope.STANDARD },
                     onToggleFavorite = { toggleFav(PlaylistScope.STANDARD, it) },
+                    onHideChannel = { hideChannel(PlaylistScope.STANDARD, it) },
                     onRemoveRecent = { id ->
                         val next = recentIds.filterNot { it == id }
                         recentIds = next
@@ -722,7 +725,8 @@ fun CinemaHubApp(
                     epgMap = epgMap,
                     nowTick = nowTick,
                     onWatchChannel = { activeWatch = it to PlaylistScope.STANDARD },
-                    onToggleFavorite = { toggleFav(PlaylistScope.STANDARD, it) }
+                    onToggleFavorite = { toggleFav(PlaylistScope.STANDARD, it) },
+                    onHideChannel = { hideChannel(PlaylistScope.STANDARD, it) }
                 )
 
                 NavSection.PLAYLISTS -> PlaylistsIptvScreen(
@@ -980,19 +984,33 @@ private fun SidebarNavItem(
 ) {
     var focused by remember { mutableStateOf(false) }
     val bg = when {
-        selected -> Color.White.copy(alpha = 0.14f)
-        focused -> Color.White.copy(alpha = 0.09f)
+        selected && focused -> activeTint.copy(alpha = 0.28f)
+        selected -> activeTint.copy(alpha = 0.20f)
+        focused -> Color.White.copy(alpha = 0.12f)
+        else -> Color.Transparent
+    }
+    val borderColor = when {
+        focused -> Color.White
+        selected -> activeTint.copy(alpha = 0.72f)
         else -> Color.Transparent
     }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
+            .graphicsLayer {
+                val s = if (focused) 1.03f else 1f
+                scaleX = s
+                scaleY = s
+            }
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (selected) activeTint.copy(alpha = 0.16f) else if (focused) Color.White.copy(alpha = 0.14f) else Color.Transparent)
+            .padding(if (selected || focused) 1.5.dp else 0.dp)
+            .clip(RoundedCornerShape(9.dp))
             .background(bg)
             .border(
-                width = if (focused) 1.5.dp else 0.dp,
-                color = if (focused) Color.White else Color.Transparent,
-                shape = RoundedCornerShape(8.dp)
+                width = if (focused) 2.dp else if (selected) 1.2.dp else 0.dp,
+                color = borderColor,
+                shape = RoundedCornerShape(9.dp)
             )
             .onFocusChanged { focused = it.isFocused }
             .focusable()
@@ -1001,17 +1019,26 @@ private fun SidebarNavItem(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        if (selected) {
+            Box(
+                modifier = Modifier
+                    .width(3.dp)
+                    .height(16.dp)
+                    .clip(CircleShape)
+                    .background(activeTint)
+            )
+        }
         Icon(
             imageVector = icon,
             contentDescription = label,
-            tint = if (selected) activeTint else CinemaMuted,
+            tint = if (selected || focused) Color.White else CinemaMuted,
             modifier = Modifier.size(18.dp)
         )
         Text(
             text = label,
-            color = if (selected) CinemaText else CinemaMuted,
+            color = if (selected || focused) Color.White else CinemaMuted,
             fontSize = 13.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            fontWeight = if (selected || focused) FontWeight.Bold else FontWeight.Medium,
             maxLines = 1
         )
     }

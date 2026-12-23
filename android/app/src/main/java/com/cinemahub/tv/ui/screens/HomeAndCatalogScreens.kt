@@ -18,6 +18,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -53,6 +54,7 @@ fun HomeIptvScreen(
     onSelectCategory: (String) -> Unit,
     onWatchChannel: (IptvChannel) -> Unit,
     onToggleFavorite: (String) -> Unit,
+    onHideChannel: (String) -> Unit = {},
     onRemoveRecent: (String) -> Unit,
     onRemoveFrequent: (String) -> Unit,
     onCancelScan: () -> Unit,
@@ -70,6 +72,7 @@ fun HomeIptvScreen(
     var visibleLimit by remember(selectedCategory, maxLatencyMs, isSmall) {
         mutableIntStateOf(pageSize)
     }
+    var menuTarget by remember { mutableStateOf<Pair<IptvChannel, String>?>(null) }
 
     LaunchedEffect(pageSize) {
         if (visibleLimit < pageSize) visibleLimit = pageSize
@@ -91,6 +94,7 @@ fun HomeIptvScreen(
 
     val spacing = if (isSmall) 12.dp else 16.dp
 
+    Box(modifier = Modifier.fillMaxSize()) {
     LazyVerticalGrid(
         columns = GridCells.Fixed(colCount),
         modifier = Modifier.fillMaxSize(),
@@ -180,7 +184,8 @@ fun HomeIptvScreen(
                     epg = CatalogData.findEpgSnapshot(ch, epgMap, nowTick),
                     small = isSmall,
                     onWatch = { onWatchChannel(ch) },
-                    onToggleFavorite = { onToggleFavorite(ch.id) }
+                    onToggleFavorite = { onToggleFavorite(ch.id) },
+                    onLongPress = { menuTarget = ch to "fav" }
                 )
             }
         }
@@ -189,7 +194,7 @@ fun HomeIptvScreen(
         if (recentChannels.isNotEmpty() && selectedCategory == "All") {
             item(span = { GridItemSpan(colCount) }) {
                 Text(
-                    text = "Recently Watched",
+                    text = "Recently Watched · Hold OK for options",
                     color = CinemaText,
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Bold,
@@ -202,9 +207,9 @@ fun HomeIptvScreen(
                     isFavorite = favoriteIds.contains(ch.id),
                     epg = CatalogData.findEpgSnapshot(ch, epgMap, nowTick),
                     small = isSmall,
-                    onRemove = { onRemoveRecent(ch.id) },
                     onWatch = { onWatchChannel(ch) },
-                    onToggleFavorite = { onToggleFavorite(ch.id) }
+                    onToggleFavorite = { onToggleFavorite(ch.id) },
+                    onLongPress = { menuTarget = ch to "recent" }
                 )
             }
         }
@@ -213,7 +218,7 @@ fun HomeIptvScreen(
         if (frequentChannels.isNotEmpty() && selectedCategory == "All") {
             item(span = { GridItemSpan(colCount) }) {
                 Text(
-                    text = "Frequently Watched",
+                    text = "Frequently Watched · Hold OK for options",
                     color = CinemaText,
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Bold,
@@ -228,9 +233,9 @@ fun HomeIptvScreen(
                     epg = CatalogData.findEpgSnapshot(ch, epgMap, nowTick),
                     small = isSmall,
                     subtitleExtra = if (count > 0) "${count}× watched" else null,
-                    onRemove = { onRemoveFrequent(ch.id) },
                     onWatch = { onWatchChannel(ch) },
-                    onToggleFavorite = { onToggleFavorite(ch.id) }
+                    onToggleFavorite = { onToggleFavorite(ch.id) },
+                    onLongPress = { menuTarget = ch to "frequent" }
                 )
             }
         }
@@ -278,7 +283,8 @@ fun HomeIptvScreen(
                     epg = CatalogData.findEpgSnapshot(ch, epgMap, nowTick),
                     small = isSmall,
                     onWatch = { onWatchChannel(ch) },
-                    onToggleFavorite = { onToggleFavorite(ch.id) }
+                    onToggleFavorite = { onToggleFavorite(ch.id) },
+                    onLongPress = { menuTarget = ch to "working" }
                 )
             }
 
@@ -297,6 +303,20 @@ fun HomeIptvScreen(
             }
         }
     }
+
+    menuTarget?.let { (ch, source) ->
+        ChannelActionDialog(
+            channel = ch,
+            isFavorite = favoriteIds.contains(ch.id),
+            onPlay = { onWatchChannel(ch) },
+            onToggleFavorite = { onToggleFavorite(ch.id) },
+            onRemoveRecent = if (source == "recent") ({ onRemoveRecent(ch.id) }) else null,
+            onRemoveFrequent = if (source == "frequent") ({ onRemoveFrequent(ch.id) }) else null,
+            onHide = { onHideChannel(ch.id) },
+            onDismiss = { menuTarget = null }
+        )
+    }
+    }
 }
 
 @Composable
@@ -306,12 +326,15 @@ fun FavoritesIptvScreen(
     epgMap: Map<String, List<EpgProgram>>,
     nowTick: Long,
     onWatchChannel: (IptvChannel) -> Unit,
-    onToggleFavorite: (String) -> Unit
+    onToggleFavorite: (String) -> Unit,
+    onHideChannel: (String) -> Unit = {}
 ) {
     val isSmall = thumbnailSize == "small"
     val colCount = if (isSmall) 4 else 3
     val spacing = if (isSmall) 12.dp else 16.dp
+    var menuTarget by remember { mutableStateOf<IptvChannel?>(null) }
 
+    Box(modifier = Modifier.fillMaxSize()) {
     LazyVerticalGrid(
         columns = GridCells.Fixed(colCount),
         modifier = Modifier.fillMaxSize(),
@@ -328,7 +351,7 @@ fun FavoritesIptvScreen(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "Starred channels from any standard playlist (up to 2 rows pin to Home).",
+                    text = "Starred channels from any standard playlist. Hold OK on any channel to manage it.",
                     color = CinemaMuted,
                     fontSize = 12.sp
                 )
@@ -338,7 +361,7 @@ fun FavoritesIptvScreen(
             item(span = { GridItemSpan(colCount) }) {
                 EmptyNoticeCard(
                     title = "No favorites yet",
-                    message = "Select the star icon on any channel to keep it pinned to the front page."
+                    message = "Hold OK on any channel on Home to add it to Favorites."
                 )
             }
         } else {
@@ -349,9 +372,22 @@ fun FavoritesIptvScreen(
                     epg = CatalogData.findEpgSnapshot(ch, epgMap, nowTick),
                     small = isSmall,
                     onWatch = { onWatchChannel(ch) },
-                    onToggleFavorite = { onToggleFavorite(ch.id) }
+                    onToggleFavorite = { onToggleFavorite(ch.id) },
+                    onLongPress = { menuTarget = ch }
                 )
             }
         }
+    }
+
+    menuTarget?.let { ch ->
+        ChannelActionDialog(
+            channel = ch,
+            isFavorite = true,
+            onPlay = { onWatchChannel(ch) },
+            onToggleFavorite = { onToggleFavorite(ch.id) },
+            onHide = { onHideChannel(ch.id) },
+            onDismiss = { menuTarget = null }
+        )
+    }
     }
 }
