@@ -84,6 +84,9 @@ fun CinemaHubApp(
     var lastScanAt by remember { mutableLongStateOf(0L) }
     var thumbnailSize by remember { mutableStateOf("medium") }
     var maxLatencyMs by remember { mutableStateOf(0) }
+    var playerStep2Mode by remember { mutableStateOf("recent") }
+    var playerStep3Mode by remember { mutableStateOf("category") }
+    var playerStep4Mode by remember { mutableStateOf("all") }
     var nowTick by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
     // Standard IPTV state
@@ -444,6 +447,9 @@ fun CinemaHubApp(
         lastScanAt = prefsRepo.loadLastScanAt()
         thumbnailSize = prefsRepo.loadThumbnailSize()
         maxLatencyMs = prefsRepo.loadMaxLatencyMs()
+        playerStep2Mode = prefsRepo.loadPlayerStep2Mode()
+        playerStep3Mode = prefsRepo.loadPlayerStep3Mode()
+        playerStep4Mode = prefsRepo.loadPlayerStep4Mode()
         playlists = prefsRepo.loadPlaylists(PlaylistScope.STANDARD)
         favoriteIds = prefsRepo.loadFavorites(PlaylistScope.STANDARD)
         recentIds = prefsRepo.loadRecent(PlaylistScope.STANDARD)
@@ -581,7 +587,11 @@ fun CinemaHubApp(
             initialChannel = ch,
             queue = queue,
             recentIds = if (wScope == PlaylistScope.INCOGNITO) emptyList() else recentIds,
+            watchCounts = if (wScope == PlaylistScope.INCOGNITO) incWatchCounts else watchCounts,
             favoriteIds = if (wScope == PlaylistScope.INCOGNITO) incFavoriteIds else favoriteIds,
+            step2Mode = playerStep2Mode,
+            step3Mode = playerStep3Mode,
+            step4Mode = playerStep4Mode,
             epgMap = if (wScope == PlaylistScope.INCOGNITO) incEpgMap else epgMap,
             incognito = wScope == PlaylistScope.INCOGNITO,
             onToggleFavorite = { toggleFav(wScope, it) },
@@ -907,6 +917,9 @@ fun CinemaHubApp(
                     isScanning = scanProgress.active,
                     thumbnailSize = thumbnailSize,
                     maxLatencyMs = maxLatencyMs,
+                    playerStep2Mode = playerStep2Mode,
+                    playerStep3Mode = playerStep3Mode,
+                    playerStep4Mode = playerStep4Mode,
                     availableLanguages = availableLanguages,
                     selectedLanguages = selectedLanguages,
                     hiddenChannelsCount = hiddenChannels.size,
@@ -929,6 +942,18 @@ fun CinemaHubApp(
                     onSelectMaxLatency = { ms ->
                         maxLatencyMs = ms
                         scope.launch { prefsRepo.saveMaxLatencyMs(ms) }
+                    },
+                    onSelectPlayerStep2Mode = { mode ->
+                        playerStep2Mode = mode
+                        scope.launch { prefsRepo.savePlayerStep2Mode(mode) }
+                    },
+                    onSelectPlayerStep3Mode = { mode ->
+                        playerStep3Mode = mode
+                        scope.launch { prefsRepo.savePlayerStep3Mode(mode) }
+                    },
+                    onSelectPlayerStep4Mode = { mode ->
+                        playerStep4Mode = mode
+                        scope.launch { prefsRepo.savePlayerStep4Mode(mode) }
                     },
                     onToggleLanguage = { lang ->
                         val next = if (selectedLanguages.contains(lang)) selectedLanguages - lang else selectedLanguages + lang
@@ -1013,8 +1038,7 @@ private fun SidebarNavItem(
                 color = borderColor,
                 shape = RoundedCornerShape(9.dp)
             )
-            .onFocusChanged { focused = it.isFocused }
-            .focusable()
+            .onFocusChanged { focused = it.hasFocus }
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,

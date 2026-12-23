@@ -17,6 +17,8 @@ import type {
   MaxLatencyOption,
   PlaylistScope,
   ScanMode,
+  PlayerStep2Mode,
+  PlayerStepMode,
   ScanProgress,
   ThumbnailSize,
 } from '../types/iptv';
@@ -35,6 +37,9 @@ const STORAGE = {
   lastScanAt: 'iptv_last_scan_at_v1',
   thumbnailSize: 'iptv_thumbnail_size_v1',
   maxLatency: 'iptv_max_latency_v1',
+  playerStep2Mode: 'iptv_player_step2_mode_v1',
+  playerStep3Mode: 'iptv_player_step3_mode_v1',
+  playerStep4Mode: 'iptv_player_step4_mode_v1',
   incPlaylists: 'cinemahub_incognito_playlists_v1',
   incChannels: 'cinemahub_incognito_channels_v1',
   incFavorites: 'cinemahub_incognito_favorites_v1',
@@ -169,6 +174,22 @@ export function useIptvStore() {
     const saved = readJson<number>(STORAGE.maxLatency, 0);
     return saved === 200 || saved === 400 || saved === 800 ? saved : 0;
   });
+  const [playerStep2Mode, setPlayerStep2Mode] = useState<PlayerStep2Mode>(() => {
+    const saved = readJson<string>(STORAGE.playerStep2Mode, 'recent');
+    return saved === 'frequent' || saved === 'favorite' ? saved : 'recent';
+  });
+  const [playerStep3Mode, setPlayerStep3Mode] = useState<PlayerStepMode>(() => {
+    const saved = readJson<string>(STORAGE.playerStep3Mode, 'category');
+    return ['none', 'recent', 'frequent', 'favorite', 'category', 'all'].includes(saved)
+      ? (saved as PlayerStepMode)
+      : 'category';
+  });
+  const [playerStep4Mode, setPlayerStep4Mode] = useState<PlayerStepMode>(() => {
+    const saved = readJson<string>(STORAGE.playerStep4Mode, 'all');
+    return ['none', 'recent', 'frequent', 'favorite', 'category', 'all'].includes(saved)
+      ? (saved as PlayerStepMode)
+      : 'all';
+  });
 
   // Completely isolated Incognito storage
   const [incPlaylists, setIncPlaylists] = useState<IptvPlaylist[]>(() =>
@@ -254,6 +275,9 @@ export function useIptvStore() {
   useEffect(() => writeJson(STORAGE.lastScanAt, lastScanAt), [lastScanAt]);
   useEffect(() => writeJson(STORAGE.thumbnailSize, thumbnailSize), [thumbnailSize]);
   useEffect(() => writeJson(STORAGE.maxLatency, maxLatencyMs), [maxLatencyMs]);
+  useEffect(() => writeJson(STORAGE.playerStep2Mode, playerStep2Mode), [playerStep2Mode]);
+  useEffect(() => writeJson(STORAGE.playerStep3Mode, playerStep3Mode), [playerStep3Mode]);
+  useEffect(() => writeJson(STORAGE.playerStep4Mode, playerStep4Mode), [playerStep4Mode]);
 
   // Persist isolated Incognito storage
   useEffect(() => writeJson(STORAGE.incPlaylists, incPlaylists), [incPlaylists]);
@@ -1089,6 +1113,12 @@ export function useIptvStore() {
     setThumbnailSize,
     maxLatencyMs,
     setMaxLatencyMs,
+    playerStep2Mode,
+    setPlayerStep2Mode,
+    playerStep3Mode,
+    setPlayerStep3Mode,
+    playerStep4Mode,
+    setPlayerStep4Mode,
     nowTick,
 
     // Separate Profile 2 (optional, user-named)

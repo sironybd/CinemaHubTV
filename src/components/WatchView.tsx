@@ -27,13 +27,36 @@ import {
   getChannelUpcomingEpg,
   rankRelatedChannels,
 } from '../data/defaultPlaylists';
-import type { EpgMap, IptvChannel } from '../types/iptv';
+import type { EpgMap, IptvChannel, PlayerStep2Mode, PlayerStepMode } from '../types/iptv';
+
+function stepModeTitle(mode: PlayerStepMode | 'menu'): string {
+  switch (mode) {
+    case 'menu':
+      return 'Menu';
+    case 'recent':
+      return 'Recent';
+    case 'frequent':
+      return 'Frequent';
+    case 'favorite':
+      return 'Favorites';
+    case 'category':
+      return 'Category';
+    case 'all':
+      return 'All';
+    default:
+      return 'Off';
+  }
+}
 
 interface WatchViewProps {
   channel: IptvChannel;
   queue: IptvChannel[];
   recentIds?: string[];
+  watchCounts?: Record<string, number>;
   favorites: Set<string>;
+  step2Mode?: PlayerStep2Mode;
+  step3Mode?: PlayerStepMode;
+  step4Mode?: PlayerStepMode;
   epgMap: EpgMap;
   nowTick: number;
   incognito?: boolean;
@@ -47,7 +70,11 @@ export function WatchView({
   channel,
   queue,
   recentIds = [],
+  watchCounts = {},
   favorites,
+  step2Mode = 'recent',
+  step3Mode = 'category',
+  step4Mode = 'all',
   epgMap,
   nowTick,
   incognito = false,
@@ -121,6 +148,23 @@ export function WatchView({
   const prevChannelIdRef = useRef<string>(channel.id);
   const keepStepOnSwitchRef = useRef<{ step: 0 | 1 | 2 | 3 | 4; fromTape: boolean } | null>(null);
 
+  const enabledSteps = useMemo(() => {
+    const steps: Array<1 | 2 | 3 | 4> = [1, 2];
+    if (step3Mode !== 'none') steps.push(3);
+    if (step4Mode !== 'none') steps.push(4);
+    return steps;
+  }, [step3Mode, step4Mode]);
+
+  const modeForStep = (step: number): PlayerStepMode | 'menu' => {
+    if (step === 1) return 'menu';
+    if (step === 2) return step2Mode;
+    if (step === 3) return step3Mode;
+    if (step === 4) return step4Mode;
+    return 'none';
+  };
+
+  const activeMode = modeForStep(downStep);
+
   const recentStripChannels = useMemo(
     () => sessionTape.map((id) => channelById.get(id)).filter((c): c is IptvChannel => Boolean(c)),
     [sessionTape, channelById]
@@ -130,14 +174,53 @@ export function WatchView({
     return idx >= 0 ? idx : 0;
   }, [recentStripChannels, channel.id]);
 
+  const frequentStripChannels = useMemo(() => {
+    const sorted = Object.entries(watchCounts)
+      .filter(([id, count]) => count > 0 && channelById.has(id))
+      .sort((a, b) => b[1] - a[1])
+      .map(([id]) => channelById.get(id)!)
+      .filter(Boolean);
+    if (!sorted.some((c) => c.id === channel.id)) {
+      return [channel, ...sorted];
+    }
+    return sorted.length ? sorted : [channel];
+  }, [watchCounts, channelById, channel]);
+
+  const favoriteStripChannels = useMemo(() => {
+    const favs = orderedByCategory.filter((c) => favorites.has(c.id));
+    if (!favs.some((c) => c.id === channel.id)) {
+      return [channel, ...favs];
+    }
+    return favs.length ? favs : [channel];
+  }, [orderedByCategory, favorites, channel]);
+
   const categoryChannels = useMemo(
     () => groupedByCategory.get(stripCategory) ?? [channel],
     [groupedByCategory, stripCategory, channel]
   );
-  const activeCategoryIdx = useMemo(() => {
-    const idx = categoryChannels.findIndex((c) => c.id === channel.id);
+
+  const activeStripChannels = useMemo(() => {
+    switch (activeMode) {
+      case 'recent':
+        return recentStripChannels;
+      case 'frequent':
+        return frequentStripChannels;
+      case 'favorite':
+        return favoriteStripChannels;
+      case 'category':
+        return categoryChannels;
+      case 'all':
+        return orderedByCategory;
+      default:
+        return [];
+    }
+  }, [activeMode, recentStripChannels, frequentStripChannels, favoriteStripChannels, categoryChannels, orderedByCategory]);
+
+  const activeStripIdx = useMemo(() => {
+    if (activeMode === 'recent') return activeRecentIdx;
+    const idx = activeStripChannels.findIndex((c) => c.id === channel.id);
     return idx >= 0 ? idx : 0;
-  }, [categoryChannels, channel.id]);
+  }, [activeMode, activeRecentIdx, activeStripChannels, channel.id]);
 
   const activeAllIdx = useMemo(() => {
     const idx = orderedByCategory.findIndex((c) => c.id === channel.id);
@@ -202,7 +285,7 @@ export function WatchView({
         block: 'nearest',
       });
     }
-  }, [downStep, activeRecentIdx, activeCategoryIdx, activeAllIdx, stripCategory]);
+  }, [downStep, activeStripIdx, activeMode, stripCategory]);
 
   const bumpControlsTimer = (forceShow = true, customMs?: number) => {
     if (forceShow) setDownStep((prev) => (prev === 0 ? 1 : prev));
@@ -243,35 +326,38 @@ export function WatchView({
     if (target) switchChannelKeepStep(target, step, false);
   };
 
-  const stepRecent = (delta: number) => {
-    const targetIdx = activeRecentIdx + delta;
-    if (targetIdx < 0 || targetIdx >= recentStripChannels.length) return;
-    const target = recentStripChannels[targetIdx];
-    if (target) switchChannelKeepStep(target, 2, true);
-  };
-
-  const stepCategory = (delta: number) => {
-    if (categoryChannels.length === 0) return;
-    if (delta < 0) {
-      // Stop cleanly at the FIRST channel of the current category
-      if (activeCategoryIdx <= 0) return;
-      const target = categoryChannels[activeCategoryIdx - 1];
-      if (target) switchChannelKeepStep(target, 3, false);
-    } else {
-      const targetIdx = activeCategoryIdx + 1;
-      if (targetIdx < categoryChannels.length) {
-        const target = categoryChannels[targetIdx];
-        if (target) switchChannelKeepStep(target, 3, false);
-      } else if (categoryNames.length > 1) {
-        // Past the last channel of the category -> continue to NEXT category
-        const catPos = Math.max(0, categoryNames.indexOf(stripCategory));
-        const nextCat = categoryNames[(catPos + 1) % categoryNames.length];
-        const nextTarget = groupedByCategory.get(nextCat)?.[0];
-        if (nextTarget) {
-          setStripCategory(nextCat);
-          switchChannelKeepStep(nextTarget, 3, false);
+  const stepInActiveStrip = (delta: number) => {
+    if (activeMode === 'recent') {
+      const targetIdx = activeRecentIdx + delta;
+      if (targetIdx < 0 || targetIdx >= recentStripChannels.length) return;
+      const target = recentStripChannels[targetIdx];
+      if (target) switchChannelKeepStep(target, downStep, true);
+    } else if (activeMode === 'category') {
+      if (categoryChannels.length === 0) return;
+      if (delta < 0) {
+        if (activeStripIdx <= 0) return;
+        const target = categoryChannels[activeStripIdx - 1];
+        if (target) switchChannelKeepStep(target, downStep, false);
+      } else {
+        const targetIdx = activeStripIdx + 1;
+        if (targetIdx < categoryChannels.length) {
+          const target = categoryChannels[targetIdx];
+          if (target) switchChannelKeepStep(target, downStep, false);
+        } else if (categoryNames.length > 1) {
+          const catPos = Math.max(0, categoryNames.indexOf(stripCategory));
+          const nextCat = categoryNames[(catPos + 1) % categoryNames.length];
+          const nextTarget = groupedByCategory.get(nextCat)?.[0];
+          if (nextTarget) {
+            setStripCategory(nextCat);
+            switchChannelKeepStep(nextTarget, downStep, false);
+          }
         }
       }
+    } else if (activeMode === 'frequent' || activeMode === 'favorite' || activeMode === 'all') {
+      if (activeStripChannels.length <= 1) return;
+      const nextIdx = (activeStripIdx + delta + activeStripChannels.length) % activeStripChannels.length;
+      const target = activeStripChannels[nextIdx];
+      if (target) switchChannelKeepStep(target, downStep, false);
     }
   };
 
@@ -378,51 +464,64 @@ export function WatchView({
       } else if (e.key.toLowerCase() === 'f') {
         toggleFullscreen();
       } else if (e.key === 'ArrowUp') {
-        // Never change channel on Up — step up or hide overlay cleanly
         e.preventDefault();
         setDownStep((prev) => {
-          if (prev <= 1) return 0;
-          bumpControlsTimer(false, 8500);
-          return (prev - 1) as 0 | 1 | 2 | 3 | 4;
+          if (prev === 0 || prev === 1) return 0;
+          const pos = enabledSteps.indexOf(prev);
+          const next = pos > 0 ? enabledSteps[pos - 1] : 0;
+          if (next > 0) bumpControlsTimer(false, 8500);
+          return next;
         });
       } else if (e.key === 'ArrowDown') {
         e.preventDefault();
         setZapToastVisible(false);
         setDownStep((prev) => {
-          const next = Math.min(4, prev + 1) as 0 | 1 | 2 | 3 | 4;
-          if (next === 3) setStripCategory(channel.category?.trim() || 'General');
-          bumpControlsTimer(false, next === 1 ? 6000 : 8500);
-          return next;
+          if (prev === 0) {
+            bumpControlsTimer(false, 6000);
+            return 1;
+          }
+          const pos = enabledSteps.indexOf(prev);
+          if (pos >= 0 && pos < enabledSteps.length - 1) {
+            const next = enabledSteps[pos + 1];
+            if (modeForStep(next) === 'category') {
+              setStripCategory(channel.category?.trim() || 'General');
+            }
+            bumpControlsTimer(false, 8500);
+            return next;
+          }
+          return prev;
         });
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
         if (downStep === 0) zapAll(-1, 0);
-        else if (downStep === 2) stepRecent(-1);
-        else if (downStep === 3) stepCategory(-1);
-        else if (downStep === 4) zapAll(-1, 4);
+        else if (downStep >= 2) stepInActiveStrip(-1);
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
         if (downStep === 0) zapAll(1, 0);
-        else if (downStep === 2) stepRecent(1);
-        else if (downStep === 3) stepCategory(1);
-        else if (downStep === 4) zapAll(1, 4);
+        else if (downStep >= 2) stepInActiveStrip(1);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [
     activeAllIdx,
-    activeCategoryIdx,
+    activeMode,
     activeRecentIdx,
+    activeStripChannels,
+    activeStripIdx,
     categoryChannels,
     categoryNames,
     channel.category,
     channel.id,
     downStep,
+    enabledSteps,
     groupedByCategory,
     onBack,
     orderedByCategory,
     recentStripChannels,
+    step2Mode,
+    step3Mode,
+    step4Mode,
     stripCategory,
   ]);
 
@@ -651,6 +750,32 @@ export function WatchView({
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
+                        onClick={() => onToggleFavorite(channel.id)}
+                        aria-label={favorites.has(channel.id) ? 'Remove from favorites' : 'Add to favorites'}
+                        title={favorites.has(channel.id) ? 'Favorited' : 'Favorite'}
+                        className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-semibold transition-colors ${
+                          favorites.has(channel.id)
+                            ? 'bg-amber-500/25 text-amber-300 hover:bg-amber-500/35'
+                            : 'text-white/85 hover:bg-white/15 hover:text-white'
+                        }`}
+                      >
+                        <Star className={`h-3.5 w-3.5 ${favorites.has(channel.id) ? 'fill-amber-400 text-amber-400' : ''}`} />
+                        <span className="hidden sm:inline">{favorites.has(channel.id) ? 'Favorited' : 'Favorite'}</span>
+                      </button>
+                      {onHideChannel && (
+                        <button
+                          type="button"
+                          onClick={() => onHideChannel(channel.id)}
+                          aria-label="Not favorite"
+                          title="Not favorite (hide and play next)"
+                          className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-semibold text-white/85 transition-colors hover:bg-red-500/25 hover:text-red-100"
+                        >
+                          <EyeOff className="h-3.5 w-3.5" />
+                          <span className="hidden sm:inline">Not fav</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
                         onClick={() => setReloadNonce((n) => n + 1)}
                         aria-label="Reload stream"
                         className="rounded-lg p-1.5 text-white/85 hover:bg-white/15 hover:text-white"
@@ -670,88 +795,69 @@ export function WatchView({
                 </>
               )}
 
-              {/* Step 2: Recent Strip (Running anchored; next recent on RIGHT; switched channels move LEFT) */}
-              {downStep === 2 && (
+              {/* Steps 2, 3, 4: Dynamic Horizontal Strip matching Settings */}
+              {downStep >= 2 && activeMode !== 'none' && (
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between text-[11px]">
-                    <span className="font-bold text-white">Recent Channels</span>
-                    <span className="text-[#b4b4be] tabular-nums">
-                      {activeRecentIdx + 1}/{recentStripChannels.length} · ← prev · → next · ↑ menu · ↓ category
+                    <span className="truncate font-bold text-white">
+                      {activeMode === 'recent'
+                        ? 'Recent Channels'
+                        : activeMode === 'frequent'
+                        ? 'Most Frequently Watched'
+                        : activeMode === 'favorite'
+                        ? 'Favorite Channels'
+                        : activeMode === 'category'
+                        ? `Category · ${stripCategory}`
+                        : `All Channels · ${channel.category}`}
                     </span>
-                  </div>
-                  <div className="flex gap-2.5 overflow-x-auto pb-1">
-                    {recentStripChannels.map((item, idx) => {
-                      const isRunning = item.id === channel.id;
-                      const badge = isRunning ? 'PLAYING' : idx < activeRecentIdx ? 'LEFT' : 'NEXT';
-                      return (
-                        <button
-                          key={`rec-${item.id}`}
-                          ref={isRunning ? activeCardRef : undefined}
-                          type="button"
-                          onClick={() => switchChannelKeepStep(item, 2, true)}
-                          className={`flex w-36 shrink-0 flex-col gap-1 text-left transition-transform ${
-                            isRunning ? 'scale-[1.04]' : 'opacity-80 hover:opacity-100'
-                          }`}
-                        >
-                          <div
-                            className={`relative flex h-16 w-full items-center justify-center overflow-hidden rounded-lg bg-[#141418] ${
-                              isRunning ? 'ring-2 ring-white' : 'ring-1 ring-white/15'
-                            }`}
-                            style={{
-                              backgroundImage: `radial-gradient(circle, ${getChannelColor(item.name)}44 0%, #111115 80%)`,
-                            }}
-                          >
-                            {item.logoUrl ? (
-                              <img src={item.logoUrl} alt="" className="max-h-[64%] max-w-[70%] object-contain" />
-                            ) : (
-                              <span className="font-display text-xs font-bold text-white/90">
-                                {getChannelInitials(item.name)}
-                              </span>
-                            )}
-                            <span
-                              className={`absolute left-1 top-1 rounded px-1.5 py-0.5 text-[8px] font-bold text-white ${
-                                isRunning ? accentClass : 'bg-black/75'
-                              }`}
-                            >
-                              {badge}
-                            </span>
-                          </div>
-                          <span className={`truncate text-[11px] ${isRunning ? 'font-bold text-white' : 'text-[#d4d4dc]'}`}>
-                            {item.name}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {/* Step 3: Category Strip (Stops at FIRST on Left; continues to NEXT category past Last on Right) */}
-              {downStep === 3 && (
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between text-[11px]">
-                    <span className="truncate font-bold text-white">Category · {stripCategory}</span>
                     <span className="shrink-0 pl-2 text-[#b4b4be] tabular-nums">
-                      {activeCategoryIdx + 1}/{categoryChannels.length} ·{' '}
-                      {activeCategoryIdx === 0 ? 'At first' : '← prev'} · → next / next category
+                      {activeStripIdx + 1}/{activeStripChannels.length} ·{' '}
+                      {activeMode === 'category'
+                        ? `${activeStripIdx === 0 ? 'At first' : '← prev'} · → next / next cat`
+                        : activeMode === 'recent'
+                        ? '← prev · → next'
+                        : '← / → switch'}
                     </span>
                   </div>
                   <div className="flex gap-2.5 overflow-x-auto pb-1">
-                    {categoryChannels.map((item, idx) => {
+                    {activeStripChannels.map((item, idx) => {
                       const isRunning = item.id === channel.id;
-                      const badge = isRunning
-                        ? 'PLAYING'
-                        : idx === 0
-                        ? 'FIRST'
-                        : idx === categoryChannels.length - 1
-                        ? 'LAST'
-                        : null;
+                      const badge =
+                        activeMode === 'recent'
+                          ? isRunning
+                            ? 'PLAYING'
+                            : idx < activeStripIdx
+                            ? 'LEFT'
+                            : 'NEXT'
+                          : activeMode === 'frequent'
+                          ? isRunning
+                            ? 'PLAYING'
+                            : watchCounts[item.id]
+                            ? `${watchCounts[item.id]}x`
+                            : null
+                          : activeMode === 'favorite'
+                          ? isRunning
+                            ? 'PLAYING'
+                            : favorites.has(item.id)
+                            ? '★ FAV'
+                            : null
+                          : activeMode === 'category'
+                          ? isRunning
+                            ? 'PLAYING'
+                            : idx === 0
+                            ? 'FIRST'
+                            : idx === activeStripChannels.length - 1
+                            ? 'LAST'
+                            : null
+                          : isRunning
+                          ? 'PLAYING'
+                          : item.category;
                       return (
                         <button
-                          key={`cat-${item.id}`}
+                          key={`${activeMode}-${idx}-${item.id}`}
                           ref={isRunning ? activeCardRef : undefined}
                           type="button"
-                          onClick={() => switchChannelKeepStep(item, 3, false)}
+                          onClick={() => switchChannelKeepStep(item, downStep, activeMode === 'recent')}
                           className={`flex w-36 shrink-0 flex-col gap-1 text-left transition-transform ${
                             isRunning ? 'scale-[1.04]' : 'opacity-80 hover:opacity-100'
                           }`}
@@ -773,7 +879,7 @@ export function WatchView({
                             )}
                             {badge && (
                               <span
-                                className={`absolute left-1 top-1 rounded px-1.5 py-0.5 text-[8px] font-bold text-white ${
+                                className={`absolute left-1 top-1 max-w-[90%] truncate rounded px-1.5 py-0.5 text-[8px] font-bold text-white ${
                                   isRunning ? accentClass : 'bg-black/75'
                                 }`}
                               >
@@ -791,72 +897,19 @@ export function WatchView({
                 </div>
               )}
 
-              {/* Step 4: All Channels Strip */}
-              {downStep === 4 && (
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between text-[11px]">
-                    <span className="truncate font-bold text-white">All Channels · {channel.category}</span>
-                    <span className="shrink-0 pl-2 text-[#b4b4be] tabular-nums">
-                      {activeAllIdx + 1}/{orderedByCategory.length} · ← / → switch · ↑ category
-                    </span>
-                  </div>
-                  <div className="flex gap-2.5 overflow-x-auto pb-1">
-                    {orderedByCategory.map((item) => {
-                      const isRunning = item.id === channel.id;
-                      return (
-                        <button
-                          key={`all-${item.id}`}
-                          ref={isRunning ? activeCardRef : undefined}
-                          type="button"
-                          onClick={() => switchChannelKeepStep(item, 4, false)}
-                          className={`flex w-36 shrink-0 flex-col gap-1 text-left transition-transform ${
-                            isRunning ? 'scale-[1.04]' : 'opacity-80 hover:opacity-100'
-                          }`}
-                        >
-                          <div
-                            className={`relative flex h-16 w-full items-center justify-center overflow-hidden rounded-lg bg-[#141418] ${
-                              isRunning ? 'ring-2 ring-white' : 'ring-1 ring-white/15'
-                            }`}
-                            style={{
-                              backgroundImage: `radial-gradient(circle, ${getChannelColor(item.name)}44 0%, #111115 80%)`,
-                            }}
-                          >
-                            {item.logoUrl ? (
-                              <img src={item.logoUrl} alt="" className="max-h-[64%] max-w-[70%] object-contain" />
-                            ) : (
-                              <span className="font-display text-xs font-bold text-white/90">
-                                {getChannelInitials(item.name)}
-                              </span>
-                            )}
-                            <span
-                              className={`absolute left-1 top-1 max-w-[90%] truncate rounded px-1.5 py-0.5 text-[8px] font-bold text-white ${
-                                isRunning ? accentClass : 'bg-black/75'
-                              }`}
-                            >
-                              {isRunning ? 'PLAYING' : item.category}
-                            </span>
-                          </div>
-                          <span className={`truncate text-[11px] ${isRunning ? 'font-bold text-white' : 'text-[#d4d4dc]'}`}>
-                            {item.name}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {/* Subtle 4-step indicator */}
+              {/* Dynamic indicator showing only enabled steps */}
               <div className="mt-2 flex items-center justify-center gap-3">
-                {(['Menu', 'Recent', 'Category', 'All'] as const).map((label, i) => {
-                  const stepNum = (i + 1) as 1 | 2 | 3 | 4;
+                {enabledSteps.map((stepNum) => {
                   const active = downStep === stepNum;
+                  const label = stepModeTitle(modeForStep(stepNum));
                   return (
                     <button
-                      key={label}
+                      key={`${stepNum}-${label}`}
                       type="button"
                       onClick={() => {
-                        if (stepNum === 3) setStripCategory(channel.category?.trim() || 'General');
+                        if (modeForStep(stepNum) === 'category') {
+                          setStripCategory(channel.category?.trim() || 'General');
+                        }
                         setDownStep(stepNum);
                         bumpControlsTimer(false, stepNum === 1 ? 6000 : 8500);
                       }}

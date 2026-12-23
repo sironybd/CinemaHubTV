@@ -143,13 +143,33 @@ export default function App() {
   }, [recentRowCap, store.frequentChannels, workingById]);
 
   const handleHideFromWatch = (scope: 'standard' | 'incognito', channelId: string) => {
+    const rawPool = scope === 'incognito' ? store.incWorkingChannels : latencyFilteredWorking;
+    // Match category-ordered zapping order so Not Favorite continues from the NEXT channel
+    const grouped = new Map<string, IptvChannel[]>();
+    for (const c of rawPool) {
+      const cat = c.category?.trim() || 'General';
+      const arr = grouped.get(cat);
+      if (arr) arr.push(c);
+      else grouped.set(cat, [c]);
+    }
+    const ordered = Array.from(grouped.values()).flat();
+    const curIdx = ordered.findIndex((c) => c.id === channelId);
+    let nextChannel: IptvChannel | null = null;
+    if (curIdx >= 0 && ordered.length > 1) {
+      for (let offset = 1; offset < ordered.length; offset++) {
+        const candidate = ordered[(curIdx + offset) % ordered.length];
+        if (candidate && candidate.id !== channelId) {
+          nextChannel = candidate;
+          break;
+        }
+      }
+    } else {
+      nextChannel = ordered.find((c) => c.id !== channelId) ?? null;
+    }
+
     store.hideChannel(scope, channelId);
-    const pool =
-      scope === 'incognito'
-        ? store.incWorkingChannels.filter((c) => c.id !== channelId)
-        : latencyFilteredWorking.filter((c) => c.id !== channelId);
-    if (pool.length > 0) {
-      setActiveWatch({ channel: pool[0], scope });
+    if (nextChannel) {
+      setActiveWatch({ channel: nextChannel, scope });
     } else {
       setActiveWatch(null);
     }
@@ -530,7 +550,11 @@ export default function App() {
               channel={activeWatch.channel}
               queue={watchQueue}
               recentIds={activeWatch.scope === 'incognito' ? store.incRecentIds : store.recentIds}
+              watchCounts={activeWatch.scope === 'incognito' ? store.incWatchCounts : store.watchCounts}
               favorites={activeWatch.scope === 'incognito' ? incFavSet : standardFavSet}
+              step2Mode={store.playerStep2Mode}
+              step3Mode={store.playerStep3Mode}
+              step4Mode={store.playerStep4Mode}
               epgMap={activeWatch.scope === 'incognito' ? store.incEpgMap : store.epgMap}
               nowTick={store.nowTick}
               incognito={activeWatch.scope === 'incognito'}
@@ -1029,6 +1053,110 @@ export default function App() {
                             </button>
                           );
                         })}
+                      </div>
+                    </div>
+
+                    {/* Player Down 4-Step Control Settings */}
+                    <div className="flex flex-col gap-3 p-4">
+                      <div>
+                        <p className="text-sm font-semibold text-white">Player Down-button controls (4 steps)</p>
+                        <p className="text-xs text-[#9b9ba8]">
+                          Step 1 is fixed to Menu. Choose what Step 2 opens, and optionally configure or turn off Step 3 and Step 4.
+                        </p>
+                      </div>
+                      <p className="text-xs font-medium text-[#d4d4dc]">Step 1: Menu (Fixed)</p>
+
+                      <div className="space-y-1.5">
+                        <p className="text-[11px] font-semibold uppercase tracking-wide text-[#9b9ba8]">Step 2</p>
+                        <div className="flex flex-wrap gap-2">
+                          {(
+                            [
+                              { value: 'recent', label: 'Recently Watched' },
+                              { value: 'frequent', label: 'Most Frequent' },
+                              { value: 'favorite', label: 'Favorites' },
+                            ] as const
+                          ).map((opt) => {
+                            const active = store.playerStep2Mode === opt.value;
+                            return (
+                              <button
+                                key={opt.value}
+                                type="button"
+                                onClick={() => store.setPlayerStep2Mode(opt.value)}
+                                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ring-1 ${
+                                  active
+                                    ? 'bg-[#e50914] text-white ring-[#e50914]'
+                                    : 'bg-[#0a0a0c] text-[#d4d4dc] ring-white/10 hover:bg-white/8'
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <p className="text-[11px] font-semibold uppercase tracking-wide text-[#9b9ba8]">Step 3 (Optional)</p>
+                        <div className="flex flex-wrap gap-2">
+                          {(
+                            [
+                              { value: 'none', label: 'Off (Skip)' },
+                              { value: 'recent', label: 'Recent' },
+                              { value: 'frequent', label: 'Most Frequent' },
+                              { value: 'favorite', label: 'Favorites' },
+                              { value: 'category', label: 'Category' },
+                              { value: 'all', label: 'All Channels' },
+                            ] as const
+                          ).map((opt) => {
+                            const active = store.playerStep3Mode === opt.value;
+                            return (
+                              <button
+                                key={opt.value}
+                                type="button"
+                                onClick={() => store.setPlayerStep3Mode(opt.value)}
+                                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ring-1 ${
+                                  active
+                                    ? 'bg-[#e50914] text-white ring-[#e50914]'
+                                    : 'bg-[#0a0a0c] text-[#d4d4dc] ring-white/10 hover:bg-white/8'
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <p className="text-[11px] font-semibold uppercase tracking-wide text-[#9b9ba8]">Step 4 (Optional)</p>
+                        <div className="flex flex-wrap gap-2">
+                          {(
+                            [
+                              { value: 'none', label: 'Off (Skip)' },
+                              { value: 'recent', label: 'Recent' },
+                              { value: 'frequent', label: 'Most Frequent' },
+                              { value: 'favorite', label: 'Favorites' },
+                              { value: 'category', label: 'Category' },
+                              { value: 'all', label: 'All Channels' },
+                            ] as const
+                          ).map((opt) => {
+                            const active = store.playerStep4Mode === opt.value;
+                            return (
+                              <button
+                                key={opt.value}
+                                type="button"
+                                onClick={() => store.setPlayerStep4Mode(opt.value)}
+                                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ring-1 ${
+                                  active
+                                    ? 'bg-[#e50914] text-white ring-[#e50914]'
+                                    : 'bg-[#0a0a0c] text-[#d4d4dc] ring-white/10 hover:bg-white/8'
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            );
+                          })}
+                        </div>
                       </div>
                     </div>
 

@@ -74,31 +74,27 @@ import com.cinemahub.tv.ui.theme.CinemaRed
 import com.cinemahub.tv.ui.theme.CinemaText
 import kotlinx.coroutines.delay
 
+private fun modeTitle(mode: String): String = when (mode) {
+    "menu" -> "Menu"
+    "recent" -> "Recent"
+    "frequent" -> "Frequent"
+    "favorite" -> "Favorites"
+    "category" -> "Category"
+    "all" -> "All"
+    else -> "Off"
+}
+
 /**
- * 4-button stepped player controller:
+ * Customizable 4-step down player controller:
  * - downStep == 0 (Full Screen):
- *     Left / Right  -> switch prev/next channel across all categories (loops cleanly)
- *     Up            -> does nothing
- *     Down / OK     -> opens Step 1 (Menu only)
- * - downStep == 1 (Menu Only):
- *     Left / Right  -> move focus across menu buttons (Pause, Favorite, Not Favorite, Exit)
- *     Up            -> hide everything back to Full Screen (0)
- *     Down          -> Step 2 (Recent strip anchored around running channel)
- * - downStep == 2 (Recent Strip):
- *     Running channel is shown with previous channels on its LEFT and next recent channels on its RIGHT.
- *     Right         -> switches to next channel on the right; old running channel moves to LEFT.
- *     Left          -> switches to previous channel on the left.
- *     Up            -> back to Step 1
- *     Down          -> Step 3 (Current Category strip)
- * - downStep == 3 (Category Strip):
- *     Left          -> previous channel in same category (STOPS at first channel of the category)
- *     Right         -> next channel in same category (past the last channel, continues to NEXT category)
- *     Up            -> back to Step 2
- *     Down          -> Step 4 (All Channels strip)
- * - downStep == 4 (All Channels Strip):
- *     Left / Right  -> move across all channels grouped by category (loops cleanly)
- *     Up            -> back to Step 3
- *     Down          -> stays on Step 4
+ *     Left / Right -> switch prev/next channel across all categories (loops cleanly)
+ *     Up           -> does nothing
+ *     Down / OK    -> opens Step 1 (Menu only)
+ * - Step 1 is ALWAYS fixed to Menu (Pause/Play, Favorite with star icon, Not Favorite with eye-off icon, Exit).
+ * - Step 2 is user-configured ("recent" | "frequent" | "favorite").
+ * - Step 3 is optional ("none" | "recent" | "frequent" | "favorite" | "category" | "all").
+ * - Step 4 is optional ("none" | "recent" | "frequent" | "favorite" | "category" | "all").
+ * - Hiding a channel ("Not Favorite") switches to the NEXT channel in the list (never jumps back to start).
  */
 @OptIn(UnstableApi::class)
 @Composable
@@ -106,7 +102,11 @@ fun IptvPlayerScreen(
     initialChannel: IptvChannel,
     queue: List<IptvChannel>,
     recentIds: List<String> = emptyList(),
+    watchCounts: Map<String, Int> = emptyMap(),
     favoriteIds: Set<String>,
+    step2Mode: String = "recent",
+    step3Mode: String = "category",
+    step4Mode: String = "all",
     epgMap: Map<String, List<EpgProgram>>,
     incognito: Boolean,
     onToggleFavorite: (String) -> Unit,
@@ -116,8 +116,8 @@ fun IptvPlayerScreen(
 ) {
     val context = LocalContext.current
     var currentChannel by remember(initialChannel.id) { mutableStateOf(initialChannel) }
-    var downStep by remember { mutableIntStateOf(0) } // 0=hidden, 1=menu, 2=recent, 3=category, 4=all
-    var stripCategory by remember(initialChannel.id) { mutableStateOf(initialChannel.category) }
+    var downStep by remember { mutableIntStateOf(0) } // 0=hidden, 1=menu, 2..4=configured strips
+    var stripCategory by remember(initialChannel.id) { mutableStateOf(initialChannel.category.ifBlank { "General" }) }
     var interactionTick by remember { mutableIntStateOf(0) }
     var zapToastVisible by remember { mutableStateOf(false) }
     var zapToastTick by remember { mutableIntStateOf(0) }
@@ -126,14 +126,30 @@ fun IptvPlayerScreen(
 
     val rootFocus = remember { FocusRequester() }
     val firstControlFocus = remember { FocusRequester() }
-
-    val recentRowState = rememberLazyListState()
-    val categoryRowState = rememberLazyListState()
-    val allRowState = rememberLazyListState()
+    val stripRowState = rememberLazyListState()
 
     val accent = if (incognito) IncognitoAccent else CinemaRed
     val epg = CatalogData.findEpgSnapshot(currentChannel, epgMap)
     val isFav = favoriteIds.contains(currentChannel.id)
+
+    val enabledSteps = remember(step3Mode, step4Mode) {
+        buildList {
+            add(1)
+            add(2)
+            if (step3Mode != "none") add(3)
+            if (step4Mode != "none") add(4)
+        }
+    }
+
+    fun modeForStep(step: Int): String = when (step) {
+        1 -> "menu"
+        2 -> step2Mode
+        3 -> step3Mode
+        4 -> step4Mode
+        else -> "none"
+    }
+
+    val activeMode = modeForStep(downStep)
 
     // Group queue contiguously by category so zapping flows smoothly through each category
     val groupedByCategory = remember(queue) {
@@ -145,14 +161,10 @@ fun IptvPlayerScreen(
         map
     }
     val categoryNames = remember(groupedByCategory) { groupedByCategory.keys.toList() }
-    val orderedByCategory = remember(groupedByCategory) {
-        groupedByCategory.values.flatten()
-    }
-    val channelById = remember(orderedByCategory) {
-        orderedByCategory.associateBy { it.id }
-    }
+    val orderedByCategory = remember(groupedByCategory) { groupedByCategory.values.flatten() }
+    val channelById = remember(orderedByCategory) { orderedByCategory.associateBy { it.id } }
 
-    // Session tape for Step 2: [left/older channels] -> [RUNNING CHANNEL] -> [next recent / upcoming]
+    // Session tape for "recent" mode: [left/older] -> [RUNNING] -> [next recent / upcoming]
     var sessionTape by remember(initialChannel.id) {
         val ordered = LinkedHashSet<String>()
         ordered.add(initialChannel.id)
@@ -166,7 +178,6 @@ fun IptvPlayerScreen(
     }
     var sessionIdx by remember(initialChannel.id) { mutableIntStateOf(0) }
 
-    // Keep tape synced when queue updates (e.g., hiding a channel)
     val recentStripChannels = remember(sessionTape, channelById) {
         sessionTape.mapNotNull { channelById[it] }
     }
@@ -175,11 +186,41 @@ fun IptvPlayerScreen(
         if (idx >= 0) idx else sessionIdx.coerceIn(0, (recentStripChannels.size - 1).coerceAtLeast(0))
     }
 
+    val frequentStripChannels = remember(orderedByCategory, watchCounts, currentChannel) {
+        val sorted = watchCounts.entries
+            .filter { it.value > 0 && channelById.containsKey(it.key) }
+            .sortedByDescending { it.value }
+            .mapNotNull { channelById[it.key] }
+        val result = ArrayList<IptvChannel>(sorted.size + 1)
+        result.addAll(sorted)
+        if (result.none { it.id == currentChannel.id }) result.add(0, currentChannel)
+        result.ifEmpty { listOf(currentChannel) }
+    }
+
+    val favoriteStripChannels = remember(orderedByCategory, favoriteIds, currentChannel) {
+        val favs = orderedByCategory.filter { favoriteIds.contains(it.id) }
+        val result = ArrayList<IptvChannel>(favs.size + 1)
+        result.addAll(favs)
+        if (result.none { it.id == currentChannel.id }) result.add(0, currentChannel)
+        result.ifEmpty { listOf(currentChannel) }
+    }
+
     val categoryChannels = remember(groupedByCategory, stripCategory, currentChannel) {
         groupedByCategory[stripCategory] ?: listOf(currentChannel)
     }
-    val activeCategoryIdx = remember(categoryChannels, currentChannel.id) {
-        categoryChannels.indexOfFirst { it.id == currentChannel.id }.coerceAtLeast(0)
+
+    val activeStripChannels = when (activeMode) {
+        "recent" -> recentStripChannels
+        "frequent" -> frequentStripChannels
+        "favorite" -> favoriteStripChannels
+        "category" -> categoryChannels
+        "all" -> orderedByCategory
+        else -> emptyList()
+    }
+
+    val activeStripIdx = remember(activeStripChannels, currentChannel.id, activeMode, activeRecentIdx) {
+        if (activeMode == "recent") activeRecentIdx
+        else activeStripChannels.indexOfFirst { it.id == currentChannel.id }.coerceAtLeast(0)
     }
 
     val activeAllIdx = remember(orderedByCategory, currentChannel.id) {
@@ -202,7 +243,9 @@ fun IptvPlayerScreen(
     ) {
         val previousId = currentChannel.id
         currentChannel = channel
-        stripCategory = channel.category.ifBlank { "General" }
+        if (modeForStep(keepStep) != "category") {
+            stripCategory = channel.category.ifBlank { "General" }
+        }
         playerError = null
         downStep = keepStep
         onChannelChanged(channel)
@@ -262,37 +305,68 @@ fun IptvPlayerScreen(
         }
     }
 
-    fun stepRecent(delta: Int) {
-        if (recentStripChannels.isEmpty()) return
-        val targetIdx = activeRecentIdx + delta
-        if (targetIdx !in recentStripChannels.indices) return
-        val target = recentStripChannels[targetIdx]
-        sessionIdx = targetIdx
-        playChannel(target, keepStep = 2, showToastIfHidden = false, updateTapeFromJump = false)
+    fun stepInActiveStrip(delta: Int) {
+        when (activeMode) {
+            "recent" -> {
+                if (recentStripChannels.isEmpty()) return
+                val targetIdx = activeRecentIdx + delta
+                if (targetIdx !in recentStripChannels.indices) return
+                sessionIdx = targetIdx
+                playChannel(recentStripChannels[targetIdx], keepStep = downStep, showToastIfHidden = false, updateTapeFromJump = false)
+            }
+            "category" -> {
+                if (categoryChannels.isEmpty()) return
+                if (delta < 0) {
+                    // Stop cleanly at FIRST channel of the current category
+                    if (activeStripIdx <= 0) return
+                    playChannel(categoryChannels[activeStripIdx - 1], keepStep = downStep, showToastIfHidden = false, updateTapeFromJump = true)
+                } else {
+                    val targetIdx = activeStripIdx + 1
+                    if (targetIdx <= categoryChannels.lastIndex) {
+                        playChannel(categoryChannels[targetIdx], keepStep = downStep, showToastIfHidden = false, updateTapeFromJump = true)
+                    } else if (categoryNames.size > 1) {
+                        // Continue seamlessly to NEXT category
+                        val catPos = categoryNames.indexOf(stripCategory).coerceAtLeast(0)
+                        val nextCat = categoryNames[(catPos + 1) % categoryNames.size]
+                        val nextTarget = groupedByCategory[nextCat]?.firstOrNull() ?: return
+                        stripCategory = nextCat
+                        playChannel(nextTarget, keepStep = downStep, showToastIfHidden = false, updateTapeFromJump = true)
+                    }
+                }
+            }
+            "frequent", "favorite", "all" -> {
+                if (activeStripChannels.size <= 1) return
+                val nextIdx = (activeStripIdx + delta + activeStripChannels.size) % activeStripChannels.size
+                val target = activeStripChannels.getOrNull(nextIdx) ?: return
+                if (target.id != currentChannel.id) {
+                    playChannel(target, keepStep = downStep, showToastIfHidden = false, updateTapeFromJump = true)
+                }
+            }
+        }
     }
 
-    fun stepCategory(delta: Int) {
-        if (categoryChannels.isEmpty()) return
-        val targetIdx = activeCategoryIdx + delta
-        if (delta < 0) {
-            // Stop cleanly at the FIRST channel of the current category (do not go before it)
-            if (activeCategoryIdx <= 0) return
-            val target = categoryChannels[activeCategoryIdx - 1]
-            playChannel(target, keepStep = 3, showToastIfHidden = false, updateTapeFromJump = true)
-        } else {
-            if (targetIdx <= categoryChannels.lastIndex) {
-                val target = categoryChannels[targetIdx]
-                playChannel(target, keepStep = 3, showToastIfHidden = false, updateTapeFromJump = true)
-            } else {
-                // Past the last channel of current category -> continue to NEXT category
-                if (categoryNames.size <= 1) return
-                val catPos = categoryNames.indexOf(stripCategory).coerceAtLeast(0)
-                val nextCat = categoryNames[(catPos + 1) % categoryNames.size]
-                val nextList = groupedByCategory[nextCat].orEmpty()
-                val nextTarget = nextList.firstOrNull() ?: return
-                stripCategory = nextCat
-                playChannel(nextTarget, keepStep = 3, showToastIfHidden = false, updateTapeFromJump = true)
+    fun hideCurrentAndGoNext() {
+        val hiddenId = currentChannel.id
+        val curIdx = orderedByCategory.indexOfFirst { it.id == hiddenId }
+        val nextCandidate = if (curIdx >= 0 && orderedByCategory.size > 1) {
+            // Walk forward from current position to pick the NEXT visible channel (never restart at index 0)
+            var found: IptvChannel? = null
+            for (offset in 1 until orderedByCategory.size) {
+                val c = orderedByCategory[(curIdx + offset) % orderedByCategory.size]
+                if (c.id != hiddenId) {
+                    found = c
+                    break
+                }
             }
+            found
+        } else {
+            orderedByCategory.firstOrNull { it.id != hiddenId }
+        }
+        onHideChannel(hiddenId)
+        if (nextCandidate != null) {
+            playChannel(nextCandidate, keepStep = 0, showToastIfHidden = true, updateTapeFromJump = true)
+        } else {
+            onClose()
         }
     }
 
@@ -300,7 +374,7 @@ fun IptvPlayerScreen(
         playChannel(initialChannel, keepStep = 0, showToastIfHidden = true, updateTapeFromJump = false)
     }
 
-    // Focus management: Menu (Step 1) focuses buttons; Fullscreen (0) & Strips (2..4) focus root for instant D-pad control
+    // Focus management: Menu (Step 1) focuses Pause/Play button; Fullscreen (0) & Strips (2..4) focus root for instant D-pad control
     LaunchedEffect(downStep) {
         delay(50)
         if (downStep == 1) {
@@ -310,23 +384,11 @@ fun IptvPlayerScreen(
         }
     }
 
-    // Auto-scroll horizontal strips smoothly so the currently running channel stays anchored cleanly
-    LaunchedEffect(downStep, activeRecentIdx) {
-        if (downStep == 2 && recentStripChannels.isNotEmpty()) {
-            val scrollTarget = (activeRecentIdx - 1).coerceAtLeast(0)
-            runCatching { recentRowState.animateScrollToItem(scrollTarget) }
-        }
-    }
-    LaunchedEffect(downStep, activeCategoryIdx, stripCategory) {
-        if (downStep == 3 && categoryChannels.isNotEmpty()) {
-            val scrollTarget = (activeCategoryIdx - 1).coerceAtLeast(0)
-            runCatching { categoryRowState.animateScrollToItem(scrollTarget) }
-        }
-    }
-    LaunchedEffect(downStep, activeAllIdx) {
-        if (downStep == 4 && orderedByCategory.isNotEmpty()) {
-            val scrollTarget = (activeAllIdx - 1).coerceAtLeast(0)
-            runCatching { allRowState.animateScrollToItem(scrollTarget) }
+    // Auto-scroll strip smoothly to keep the active/running channel visible
+    LaunchedEffect(downStep, activeStripIdx, activeMode, stripCategory) {
+        if (downStep >= 2 && activeStripChannels.isNotEmpty()) {
+            val scrollTarget = (activeStripIdx - 1).coerceAtLeast(0)
+            runCatching { stripRowState.animateScrollToItem(scrollTarget) }
         }
     }
 
@@ -401,88 +463,58 @@ fun IptvPlayerScreen(
                     }
                     KeyEvent.KEYCODE_DPAD_UP -> {
                         when (downStep) {
-                            // Full screen: Up does NOTHING (never changes channel)
-                            0 -> true
-                            // Step 1 -> hide everything back to full screen
+                            0 -> true // Up does nothing in full screen
                             1 -> {
                                 downStep = 0
                                 true
                             }
-                            // Step 4 -> 3 -> 2 -> 1
                             else -> {
-                                downStep -= 1
+                                val pos = enabledSteps.indexOf(downStep)
+                                downStep = if (pos > 0) enabledSteps[pos - 1] else 0
                                 true
                             }
                         }
                     }
                     KeyEvent.KEYCODE_DPAD_DOWN -> {
-                        when (downStep) {
-                            0 -> {
-                                zapToastVisible = false
-                                downStep = 1
+                        zapToastVisible = false
+                        if (downStep == 0) {
+                            downStep = 1
+                        } else {
+                            val pos = enabledSteps.indexOf(downStep)
+                            if (pos >= 0 && pos < enabledSteps.lastIndex) {
+                                val nextStep = enabledSteps[pos + 1]
+                                if (modeForStep(nextStep) == "category") {
+                                    stripCategory = currentChannel.category.ifBlank { "General" }
+                                }
+                                downStep = nextStep
                             }
-                            1 -> downStep = 2
-                            2 -> {
-                                stripCategory = currentChannel.category.ifBlank { "General" }
-                                downStep = 3
-                            }
-                            3 -> downStep = 4
-                            else -> interactionTick++
                         }
                         true
                     }
                     KeyEvent.KEYCODE_DPAD_LEFT -> {
                         when (downStep) {
-                            // Full screen: switch to previous channel (across categories, wraps around)
                             0 -> {
                                 zapAll(-1, keepStep = 0, showToast = true)
                                 true
                             }
-                            // Step 1 (Menu): let D-pad Left move focus across the menu buttons
-                            1 -> false
-                            // Step 2 (Recent): move left to previous running channel
-                            2 -> {
-                                stepRecent(-1)
+                            1 -> false // Navigate Menu buttons
+                            else -> {
+                                stepInActiveStrip(-1)
                                 true
                             }
-                            // Step 3 (Category): move left within category; STOPS at first channel
-                            3 -> {
-                                stepCategory(-1)
-                                true
-                            }
-                            // Step 4 (All): move left across all channels
-                            4 -> {
-                                zapAll(-1, keepStep = 4, showToast = false)
-                                true
-                            }
-                            else -> false
                         }
                     }
                     KeyEvent.KEYCODE_DPAD_RIGHT -> {
                         when (downStep) {
-                            // Full screen: switch to next channel (continues to next category, wraps around)
                             0 -> {
                                 zapAll(1, keepStep = 0, showToast = true)
                                 true
                             }
-                            // Step 1 (Menu): let D-pad Right move focus across the menu buttons
-                            1 -> false
-                            // Step 2 (Recent): switch to next recent channel; running channel slides LEFT
-                            2 -> {
-                                stepRecent(1)
+                            1 -> false // Navigate Menu buttons
+                            else -> {
+                                stepInActiveStrip(1)
                                 true
                             }
-                            // Step 3 (Category): move right within category; past last channel -> NEXT category
-                            3 -> {
-                                stepCategory(1)
-                                true
-                            }
-                            // Step 4 (All): move right across all channels
-                            4 -> {
-                                zapAll(1, keepStep = 4, showToast = false)
-                                true
-                            }
-                            else -> false
                         }
                     }
                     KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
@@ -492,9 +524,8 @@ fun IptvPlayerScreen(
                                 downStep = 1
                                 true
                             }
-                            1 -> false // Let focused menu button click normally
+                            1 -> false // Click focused Menu button
                             else -> {
-                                // Hide back to full screen cleanly when confirming current playing channel
                                 downStep = 0
                                 true
                             }
@@ -517,7 +548,7 @@ fun IptvPlayerScreen(
             modifier = Modifier.fillMaxSize()
         )
 
-        // Minimal corner channel toast when zapping in full screen (downStep == 0)
+        // Minimal corner channel toast when zapping in full screen
         AnimatedVisibility(
             visible = zapToastVisible && downStep == 0 && playerError == null,
             enter = fadeIn(tween(140)),
@@ -592,7 +623,7 @@ fun IptvPlayerScreen(
             }
         }
 
-        // Stepped Bottom Overlay (Step 1: Menu | Step 2: Recent | Step 3: Category | Step 4: All Channels)
+        // Stepped Bottom Overlay
         AnimatedVisibility(
             visible = downStep > 0,
             enter = slideInVertically(tween(180)) { it / 2 } + fadeIn(tween(160)),
@@ -612,7 +643,7 @@ fun IptvPlayerScreen(
                     .padding(horizontal = 24.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Step 1: Compact Menu Bar (always visible on Step 1; shows subtle info header on Steps 2–4)
+                // Step 1: Fixed Menu Bar with Favorite (star icon) & Not Favorite (eye-off icon)
                 if (downStep == 1) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -631,7 +662,7 @@ fun IptvPlayerScreen(
                             Text(
                                 text = "${currentChannel.playlistName} · ${currentChannel.category}" +
                                     if (epg != null) " · ${epg.now.title} (${CatalogData.formatTimeRange(epg.now.startMs, epg.now.stopMs)})"
-                                    else " · Up: hide · Down: recent channels",
+                                    else " · Up: hide · Down: ${modeTitle(modeForStep(2))}",
                                 color = CinemaMuted,
                                 fontSize = 11.sp,
                                 maxLines = 1,
@@ -650,9 +681,11 @@ fun IptvPlayerScreen(
                                 modifier = Modifier.focusRequester(firstControlFocus)
                             )
                             TvActionButton(
-                                label = if (isFav) "★ Favorited" else "☆ Favorite",
+                                label = if (isFav) "Favorited" else "Favorite",
                                 primary = isFav,
                                 accent = Color(0xFFD97706),
+                                iconTint = if (isFav) Color(0xFFFDE68A) else Color.White,
+                                leadingIcon = { tint -> StarVectorIcon(filled = isFav, color = tint) },
                                 onClick = {
                                     onToggleFavorite(currentChannel.id)
                                     interactionTick++
@@ -660,13 +693,8 @@ fun IptvPlayerScreen(
                             )
                             TvActionButton(
                                 label = "Not Favorite",
-                                onClick = {
-                                    val hiddenId = currentChannel.id
-                                    val remaining = queue.filterNot { it.id == hiddenId }
-                                    onHideChannel(hiddenId)
-                                    if (remaining.isNotEmpty()) playChannel(remaining.first(), keepStep = 0)
-                                    else onClose()
-                                }
+                                leadingIcon = { tint -> EyeOffVectorIcon(color = tint) },
+                                onClick = { hideCurrentAndGoNext() }
                             )
                             TvActionButton(label = "Exit", onClick = onClose)
                         }
@@ -690,62 +718,45 @@ fun IptvPlayerScreen(
                     }
                 }
 
-                // Step 2: Recent Strip (Running channel anchored; next recent on RIGHT; switched channels move LEFT)
-                if (downStep == 2) {
-                    StripHeader(
-                        title = "Recent Channels",
-                        meta = "${activeRecentIdx + 1} / ${recentStripChannels.size} · ← prev · → next · ↑ menu · ↓ category",
-                        accent = accent
-                    )
-                    LazyRow(
-                        state = recentRowState,
-                        contentPadding = PaddingValues(vertical = 2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        itemsIndexed(recentStripChannels, key = { _, ch -> "rec_${ch.id}" }) { idx, ch ->
-                            val isRunning = ch.id == currentChannel.id
-                            val badge = when {
-                                isRunning -> "PLAYING"
-                                idx < activeRecentIdx -> "LEFT"
-                                else -> "NEXT"
-                            }
-                            StripChannelCard(
-                                channel = ch,
-                                isRunning = isRunning,
-                                badge = badge,
-                                epg = CatalogData.findEpgSnapshot(ch, epgMap),
-                                accent = accent,
-                                onClick = {
-                                    sessionIdx = idx
-                                    playChannel(ch, keepStep = 2, showToastIfHidden = false, updateTapeFromJump = false)
-                                }
-                            )
-                        }
+                // Steps 2, 3, 4: Dynamic Horizontal Channel Strip based on user's Settings choice
+                if (downStep >= 2 && activeMode != "none") {
+                    val headerTitle = when (activeMode) {
+                        "recent" -> "Recent Channels"
+                        "frequent" -> "Most Frequently Watched"
+                        "favorite" -> "Favorite Channels"
+                        "category" -> "Category · $stripCategory"
+                        "all" -> "All Channels · ${currentChannel.category}"
+                        else -> ""
                     }
-                }
+                    val hintMeta = when (activeMode) {
+                        "recent" -> "${activeStripIdx + 1}/${activeStripChannels.size} · ← prev · → next"
+                        "category" -> "${activeStripIdx + 1}/${activeStripChannels.size} · ${if (activeStripIdx == 0) "At first" else "← prev"} · → next / next cat"
+                        else -> "${activeStripIdx + 1}/${activeStripChannels.size} · ← / → switch"
+                    }
+                    StripHeader(title = headerTitle, meta = hintMeta, accent = accent)
 
-                // Step 3: Category Strip (Stops at FIRST channel on Left; continues to NEXT category past Last on Right)
-                if (downStep == 3) {
-                    val atFirst = activeCategoryIdx == 0
-                    val catHint = if (atFirst) "At first channel" else "← prev"
-                    StripHeader(
-                        title = "Category · $stripCategory",
-                        meta = "${activeCategoryIdx + 1} / ${categoryChannels.size} · $catHint · → next / next category · ↑ recent · ↓ all",
-                        accent = accent
-                    )
                     LazyRow(
-                        state = categoryRowState,
+                        state = stripRowState,
                         contentPadding = PaddingValues(vertical = 2.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        itemsIndexed(categoryChannels, key = { _, ch -> "cat_${ch.id}" }) { idx, ch ->
+                        itemsIndexed(activeStripChannels, key = { idx, ch -> "${activeMode}_${idx}_${ch.id}" }) { idx, ch ->
                             val isRunning = ch.id == currentChannel.id
-                            val badge = when {
-                                isRunning -> "PLAYING"
-                                idx == 0 -> "FIRST"
-                                idx == categoryChannels.lastIndex -> "LAST"
+                            val badge = when (activeMode) {
+                                "recent" -> if (isRunning) "PLAYING" else if (idx < activeStripIdx) "LEFT" else "NEXT"
+                                "frequent" -> {
+                                    val cnt = watchCounts[ch.id] ?: 0
+                                    if (isRunning) "PLAYING" else if (cnt > 0) "${cnt}x" else null
+                                }
+                                "favorite" -> if (isRunning) "PLAYING" else if (favoriteIds.contains(ch.id)) "★ FAV" else null
+                                "category" -> when {
+                                    isRunning -> "PLAYING"
+                                    idx == 0 -> "FIRST"
+                                    idx == activeStripChannels.lastIndex -> "LAST"
+                                    else -> null
+                                }
+                                "all" -> if (isRunning) "PLAYING" else ch.category
                                 else -> null
                             }
                             StripChannelCard(
@@ -755,58 +766,35 @@ fun IptvPlayerScreen(
                                 epg = CatalogData.findEpgSnapshot(ch, epgMap),
                                 accent = accent,
                                 onClick = {
-                                    playChannel(ch, keepStep = 3, showToastIfHidden = false, updateTapeFromJump = true)
+                                    if (activeMode == "recent") {
+                                        sessionIdx = idx
+                                        playChannel(ch, keepStep = downStep, showToastIfHidden = false, updateTapeFromJump = false)
+                                    } else {
+                                        playChannel(ch, keepStep = downStep, showToastIfHidden = false, updateTapeFromJump = true)
+                                    }
                                 }
                             )
                         }
                     }
                 }
 
-                // Step 4: All Channels Strip (ordered across every category)
-                if (downStep == 4) {
-                    StripHeader(
-                        title = "All Channels · ${currentChannel.category}",
-                        meta = "${activeAllIdx + 1} / ${orderedByCategory.size} · ← / → switch · ↑ category",
-                        accent = accent
-                    )
-                    LazyRow(
-                        state = allRowState,
-                        contentPadding = PaddingValues(vertical = 2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        itemsIndexed(orderedByCategory, key = { _, ch -> "all_${ch.id}" }) { _, ch ->
-                            val isRunning = ch.id == currentChannel.id
-                            StripChannelCard(
-                                channel = ch,
-                                isRunning = isRunning,
-                                badge = if (isRunning) "PLAYING" else ch.category,
-                                epg = CatalogData.findEpgSnapshot(ch, epgMap),
-                                accent = accent,
-                                onClick = {
-                                    playChannel(ch, keepStep = 4, showToastIfHidden = false, updateTapeFromJump = true)
-                                }
-                            )
-                        }
-                    }
-                }
-
-                // Subtle 4-step indicator bar
+                // Dynamic step indicator bar showing only enabled steps
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val labels = listOf("Menu", "Recent", "Category", "All")
-                    labels.forEachIndexed { i, label ->
-                        val stepNum = i + 1
+                    enabledSteps.forEach { stepNum ->
                         val active = downStep == stepNum
+                        val label = modeTitle(modeForStep(stepNum))
                         Row(
                             modifier = Modifier
                                 .padding(horizontal = 8.dp)
                                 .clip(RoundedCornerShape(6.dp))
                                 .clickable {
-                                    if (stepNum == 3) stripCategory = currentChannel.category.ifBlank { "General" }
+                                    if (modeForStep(stepNum) == "category") {
+                                        stripCategory = currentChannel.category.ifBlank { "General" }
+                                    }
                                     downStep = stepNum
                                     interactionTick++
                                 }

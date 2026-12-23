@@ -68,7 +68,9 @@ fun TvActionButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     primary: Boolean = false,
-    accent: Color = CinemaRed
+    accent: Color = CinemaRed,
+    iconTint: Color? = null,
+    leadingIcon: (@Composable (Color) -> Unit)? = null
 ) {
     var focused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
@@ -124,19 +126,34 @@ fun TvActionButton(
                 color = glowBorder,
                 shape = RoundedCornerShape(9.dp)
             )
-            .onFocusChanged { focused = it.isFocused }
-            .focusable()
+            .onFocusChanged { focused = it.hasFocus }
             .clickable(onClick = onClick)
             .padding(horizontal = 15.dp, vertical = 9.dp),
         contentAlignment = Alignment.Center
     ) {
-        Text(
-            text = label,
-            color = Color.White,
-            fontSize = 13.sp,
-            fontWeight = if (primary || focused) FontWeight.Bold else FontWeight.SemiBold,
-            maxLines = 1
-        )
+        if (leadingIcon != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                leadingIcon(iconTint ?: Color.White)
+                Text(
+                    text = label,
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = if (primary || focused) FontWeight.Bold else FontWeight.SemiBold,
+                    maxLines = 1
+                )
+            }
+        } else {
+            Text(
+                text = label,
+                color = Color.White,
+                fontSize = 13.sp,
+                fontWeight = if (primary || focused) FontWeight.Bold else FontWeight.SemiBold,
+                maxLines = 1
+            )
+        }
     }
 }
 
@@ -190,7 +207,7 @@ fun TvFilterChip(
             .clip(RoundedCornerShape(8.dp))
             .background(bg)
             .border(
-                width = if (focused) 2.dp else if (selected) 1.dp else 1.dp,
+                width = if (focused) 2.dp else 1.dp,
                 color = when {
                     focused -> Color.White
                     selected -> Color.White.copy(alpha = 0.6f)
@@ -198,8 +215,7 @@ fun TvFilterChip(
                 },
                 shape = RoundedCornerShape(8.dp)
             )
-            .onFocusChanged { focused = it.isFocused }
-            .focusable()
+            .onFocusChanged { focused = it.hasFocus }
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 7.dp)
     ) {
@@ -262,8 +278,7 @@ fun YouTubeChannelCard(
                 scaleX = scale
                 scaleY = scale
             }
-            .onFocusChanged { cardFocused = it.isFocused }
-            .focusable()
+            .onFocusChanged { cardFocused = it.hasFocus }
             .onPreviewKeyEvent { keyEvent ->
                 val native = keyEvent.nativeKeyEvent
                 val isOk = native.keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
@@ -589,6 +604,8 @@ fun ChannelActionDialog(
             )
             TvActionButton(
                 label = if (isFavorite) "Remove from Favorites" else "Move to Favorites",
+                iconTint = if (isFavorite) Color(0xFFFBBF24) else Color.White,
+                leadingIcon = { tint -> StarVectorIcon(filled = isFavorite, color = tint) },
                 onClick = {
                     if (!acceptClicks) return@TvActionButton
                     onToggleFavorite()
@@ -621,6 +638,7 @@ fun ChannelActionDialog(
             if (onHide != null) {
                 TvActionButton(
                     label = "Not Favorite (Hide Channel)",
+                    leadingIcon = { tint -> EyeOffVectorIcon(color = tint) },
                     onClick = {
                         if (!acceptClicks) return@TvActionButton
                         onHide()
@@ -635,6 +653,79 @@ fun ChannelActionDialog(
                 modifier = Modifier.fillMaxWidth()
             )
         }
+    }
+}
+
+@Composable
+fun StarVectorIcon(
+    filled: Boolean,
+    color: Color,
+    modifier: Modifier = Modifier.size(15.dp)
+) {
+    androidx.compose.foundation.Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val cx = w / 2f
+        val cy = h / 2f
+        val outerR = minOf(w, h) * 0.48f
+        val innerR = outerR * 0.44f
+        val path = androidx.compose.ui.graphics.Path()
+        for (i in 0 until 10) {
+            val angle = Math.toRadians((-90 + i * 36).toDouble())
+            val r = if (i % 2 == 0) outerR else innerR
+            val x = cx + (r * kotlin.math.cos(angle)).toFloat()
+            val y = cy + (r * kotlin.math.sin(angle)).toFloat()
+            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        }
+        path.close()
+        if (filled) {
+            drawPath(path = path, color = color)
+        } else {
+            drawPath(
+                path = path,
+                color = color,
+                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.8.dp.toPx())
+            )
+        }
+    }
+}
+
+@Composable
+fun EyeOffVectorIcon(
+    color: Color,
+    modifier: Modifier = Modifier.size(15.dp)
+) {
+    androidx.compose.foundation.Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val stroke = 1.7.dp.toPx()
+        val path = androidx.compose.ui.graphics.Path().apply {
+            moveTo(w * 0.08f, h * 0.50f)
+            quadraticBezierTo(w * 0.50f, h * 0.14f, w * 0.92f, h * 0.50f)
+            quadraticBezierTo(w * 0.50f, h * 0.86f, w * 0.08f, h * 0.50f)
+            close()
+        }
+        drawPath(
+            path = path,
+            color = color,
+            style = androidx.compose.ui.graphics.drawscope.Stroke(
+                width = stroke,
+                cap = androidx.compose.ui.graphics.StrokeCap.Round
+            )
+        )
+        drawCircle(
+            color = color,
+            radius = minOf(w, h) * 0.14f,
+            center = androidx.compose.ui.geometry.Offset(w * 0.50f, h * 0.50f),
+            style = androidx.compose.ui.graphics.drawscope.Stroke(width = stroke)
+        )
+        drawLine(
+            color = color,
+            start = androidx.compose.ui.geometry.Offset(w * 0.18f, h * 0.18f),
+            end = androidx.compose.ui.geometry.Offset(w * 0.82f, h * 0.82f),
+            strokeWidth = stroke,
+            cap = androidx.compose.ui.graphics.StrokeCap.Round
+        )
     }
 }
 

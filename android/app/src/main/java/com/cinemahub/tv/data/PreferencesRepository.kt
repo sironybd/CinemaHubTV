@@ -30,6 +30,9 @@ class PreferencesRepository(private val context: Context) {
         val lastScanAt = stringPreferencesKey("last_scan_at")
         val thumbnailSize = stringPreferencesKey("thumbnail_size")
         val maxLatencyMs = intPreferencesKey("max_latency_ms")
+        val playerStep2Mode = stringPreferencesKey("player_step2_mode")
+        val playerStep3Mode = stringPreferencesKey("player_step3_mode")
+        val playerStep4Mode = stringPreferencesKey("player_step4_mode")
 
         val incPlaylists = stringPreferencesKey("inc_playlists_json")
         val incFavorites = stringPreferencesKey("inc_favorites_json")
@@ -108,6 +111,36 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun saveMaxLatencyMs(ms: Int) {
         context.iptvDataStore.edit { it[Keys.maxLatencyMs] = ms }
+    }
+
+    suspend fun loadPlayerStep2Mode(): String =
+        context.iptvDataStore.data.map { it[Keys.playerStep2Mode] }.first()
+            ?.takeIf { it == "recent" || it == "frequent" || it == "favorite" }
+            ?: "recent"
+
+    suspend fun savePlayerStep2Mode(mode: String) {
+        val clean = if (mode == "frequent" || mode == "favorite") mode else "recent"
+        context.iptvDataStore.edit { it[Keys.playerStep2Mode] = clean }
+    }
+
+    suspend fun loadPlayerStep3Mode(): String =
+        context.iptvDataStore.data.map { it[Keys.playerStep3Mode] }.first()
+            ?.takeIf { it in setOf("none", "recent", "frequent", "favorite", "category", "all") }
+            ?: "category"
+
+    suspend fun savePlayerStep3Mode(mode: String) {
+        val clean = if (mode in setOf("none", "recent", "frequent", "favorite", "category", "all")) mode else "category"
+        context.iptvDataStore.edit { it[Keys.playerStep3Mode] = clean }
+    }
+
+    suspend fun loadPlayerStep4Mode(): String =
+        context.iptvDataStore.data.map { it[Keys.playerStep4Mode] }.first()
+            ?.takeIf { it in setOf("none", "recent", "frequent", "favorite", "category", "all") }
+            ?: "all"
+
+    suspend fun savePlayerStep4Mode(mode: String) {
+        val clean = if (mode in setOf("none", "recent", "frequent", "favorite", "category", "all")) mode else "all"
+        context.iptvDataStore.edit { it[Keys.playerStep4Mode] = clean }
     }
 
     suspend fun loadPlaylists(scope: PlaylistScope): List<IptvPlaylist> {

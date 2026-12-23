@@ -39,6 +39,9 @@ fun SettingsScreen(
     isScanning: Boolean,
     thumbnailSize: String,
     maxLatencyMs: Int,
+    playerStep2Mode: String,
+    playerStep3Mode: String,
+    playerStep4Mode: String,
     availableLanguages: List<Pair<String, Int>>,
     selectedLanguages: Set<String>,
     hiddenChannelsCount: Int,
@@ -49,6 +52,9 @@ fun SettingsScreen(
     onSetScanIntervalDays: (Int) -> Unit,
     onSelectThumbnailSize: (String) -> Unit,
     onSelectMaxLatency: (Int) -> Unit,
+    onSelectPlayerStep2Mode: (String) -> Unit,
+    onSelectPlayerStep3Mode: (String) -> Unit,
+    onSelectPlayerStep4Mode: (String) -> Unit,
     onToggleLanguage: (String) -> Unit,
     onClearLanguages: () -> Unit,
     onRestoreAllHidden: () -> Unit,
@@ -76,6 +82,19 @@ fun SettingsScreen(
         800 to "≤ 800ms",
         400 to "≤ 400ms",
         200 to "≤ 200ms"
+    )
+    val step2Options = listOf(
+        "recent" to "Recently Watched",
+        "frequent" to "Most Frequent",
+        "favorite" to "Favorites"
+    )
+    val optionalStepOptions = listOf(
+        "none" to "Off (Skip)",
+        "recent" to "Recent",
+        "frequent" to "Most Frequent",
+        "favorite" to "Favorites",
+        "category" to "Category",
+        "all" to "All Channels"
     )
 
     Column(
@@ -169,6 +188,73 @@ fun SettingsScreen(
                         label = label,
                         primary = maxLatencyMs == value,
                         onClick = { onSelectMaxLatency(value) }
+                    )
+                }
+            }
+        }
+
+        // Player Down 4-Step Control Settings
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(CinemaSurface)
+                .border(1.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(12.dp))
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "Player Down-button controls (4 steps)",
+                color = CinemaText,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = "Step 1 is always Menu. Customize Step 2, and make Step 3 or Step 4 optional.",
+                color = CinemaMuted,
+                fontSize = 12.sp
+            )
+
+            Text(text = "Step 1: Menu (Fixed)", color = CinemaText, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+
+            Text(text = "Step 2:", color = CinemaMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                step2Options.forEach { (value, label) ->
+                    TvActionButton(
+                        label = label,
+                        primary = playerStep2Mode == value,
+                        onClick = { onSelectPlayerStep2Mode(value) }
+                    )
+                }
+            }
+
+            Text(text = "Step 3 (optional):", color = CinemaMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                optionalStepOptions.forEach { (value, label) ->
+                    TvActionButton(
+                        label = label,
+                        primary = playerStep3Mode == value,
+                        onClick = { onSelectPlayerStep3Mode(value) }
+                    )
+                }
+            }
+
+            Text(text = "Step 4 (optional):", color = CinemaMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                optionalStepOptions.forEach { (value, label) ->
+                    TvActionButton(
+                        label = label,
+                        primary = playerStep4Mode == value,
+                        onClick = { onSelectPlayerStep4Mode(value) }
                     )
                 }
             }
@@ -426,8 +512,8 @@ fun SettingsScreen(
         ) {
             Text(text = "Google TV Remote & Voice Tips", color = CinemaText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             Text(text = "Search uses your TV's default on-screen keyboard and Google TV voice search.", color = CinemaMuted, fontSize = 12.sp)
-            Text(text = "D-Pad Up / Down while watching switches to previous / next live channel.", color = CinemaMuted, fontSize = 12.sp)
-            Text(text = "D-Pad Right opens the Up Next channel queue; OK toggles info & live schedule.", color = CinemaMuted, fontSize = 12.sp)
+            Text(text = "Full screen: Left / Right switches channels across categories; Up does nothing.", color = CinemaMuted, fontSize = 12.sp)
+            Text(text = "Down steps through your configured Menu, Step 2, Step 3, and Step 4 strips; Up steps back or hides.", color = CinemaMuted, fontSize = 12.sp)
         }
 
         Column(
