@@ -32,6 +32,7 @@ import type { EpgMap, IptvChannel } from '../types/iptv';
 interface WatchViewProps {
   channel: IptvChannel;
   queue: IptvChannel[];
+  recentIds?: string[];
   favorites: Set<string>;
   epgMap: EpgMap;
   nowTick: number;
@@ -45,6 +46,7 @@ interface WatchViewProps {
 export function WatchView({
   channel,
   queue,
+  recentIds = [],
   favorites,
   epgMap,
   nowTick,
@@ -57,6 +59,7 @@ export function WatchView({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const playerBoxRef = useRef<HTMLDivElement | null>(null);
   const hlsRef = useRef<Hls | null>(null);
+  const activeCardRef = useRef<HTMLButtonElement | null>(null);
 
   const [playing, setPlaying] = useState(false);
   const [muted, setMuted] = useState(false);
@@ -66,14 +69,15 @@ export function WatchView({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [copied, setCopied] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
-  const [controlsVisible, setControlsVisible] = useState(false);
-  const [relatedOverlayOpen, setRelatedOverlayOpen] = useState(false);
-  const [leftDrawerMode, setLeftDrawerMode] = useState<'none' | 'channels' | 'categories'>('none');
-  const [drawerCategory, setDrawerCategory] = useState<string>(channel.category);
+  // 0=fullscreen (clean), 1=menu only, 2=recent strip, 3=category strip, 4=all channels strip
+  const [downStep, setDownStep] = useState<0 | 1 | 2 | 3 | 4>(0);
+  const [stripCategory, setStripCategory] = useState<string>(channel.category || 'General');
+  const [zapToastVisible, setZapToastVisible] = useState(false);
   const [relatedOpen, setRelatedOpen] = useState(true);
   const [relatedLimit, setRelatedLimit] = useState(16);
   const relatedShelfRef = useRef<HTMLDivElement | null>(null);
   const hideTimerRef = useRef<number | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
 
   const epg = getChannelEpgSnapshot(channel, epgMap, nowTick);
   const upcoming = useMemo(
@@ -86,47 +90,190 @@ export function WatchView({
     [channel, queue]
   );
 
-  const categoryList = useMemo(() => {
-    const counts = new Map<string, number>();
+  // Group channels contiguously by category so zapping flows smoothly through each category
+  const { groupedByCategory, categoryNames, orderedByCategory, channelById } = useMemo(() => {
+    const map = new Map<string, IptvChannel[]>();
     for (const c of queue) {
-      counts.set(c.category, (counts.get(c.category) ?? 0) + 1);
+      const cat = c.category?.trim() || 'General';
+      const arr = map.get(cat);
+      if (arr) arr.push(c);
+      else map.set(cat, [c]);
     }
-    const sorted = Array.from(counts.entries()).sort((a, b) => b[1] - a[1]);
-    return [['All', queue.length] as [string, number], ...sorted];
+    const names = Array.from(map.keys());
+    const ordered = names.flatMap((name) => map.get(name) ?? []);
+    const byId = new Map<string, IptvChannel>(ordered.map((c) => [c.id, c]));
+    return {
+      groupedByCategory: map,
+      categoryNames: names,
+      orderedByCategory: ordered,
+      channelById: byId,
+    };
   }, [queue]);
 
-  const drawerChannels = useMemo(
-    () => (drawerCategory === 'All' ? queue : queue.filter((c) => c.category === drawerCategory)),
-    [drawerCategory, queue]
+  // Session tape for Step 2: [older / left] -> [RUNNING] -> [next recent / upcoming]
+  const [sessionTape, setSessionTape] = useState<string[]>(() => {
+    const set = new Set<string>();
+    set.add(channel.id);
+    for (const id of recentIds) set.add(id);
+    for (const c of queue) set.add(c.id);
+    return Array.from(set);
+  });
+  const prevChannelIdRef = useRef<string>(channel.id);
+  const keepStepOnSwitchRef = useRef<{ step: 0 | 1 | 2 | 3 | 4; fromTape: boolean } | null>(null);
+
+  const recentStripChannels = useMemo(
+    () => sessionTape.map((id) => channelById.get(id)).filter((c): c is IptvChannel => Boolean(c)),
+    [sessionTape, channelById]
   );
+  const activeRecentIdx = useMemo(() => {
+    const idx = recentStripChannels.findIndex((c) => c.id === channel.id);
+    return idx >= 0 ? idx : 0;
+  }, [recentStripChannels, channel.id]);
+
+  const categoryChannels = useMemo(
+    () => groupedByCategory.get(stripCategory) ?? [channel],
+    [groupedByCategory, stripCategory, channel]
+  );
+  const activeCategoryIdx = useMemo(() => {
+    const idx = categoryChannels.findIndex((c) => c.id === channel.id);
+    return idx >= 0 ? idx : 0;
+  }, [categoryChannels, channel.id]);
+
+  const activeAllIdx = useMemo(() => {
+    const idx = orderedByCategory.findIndex((c) => c.id === channel.id);
+    return idx >= 0 ? idx : 0;
+  }, [orderedByCategory, channel.id]);
+
+  const showZapToast = () => {
+    setZapToastVisible(true);
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setZapToastVisible(false), 2200);
+  };
 
   useEffect(() => {
+    const prevId = prevChannelIdRef.current;
+    prevChannelIdRef.current = channel.id;
     setRelatedLimit(16);
-    setDrawerCategory(channel.category);
-    setRelatedOverlayOpen(false);
-    setLeftDrawerMode('none');
-    setControlsVisible(false);
+
+    const switchInfo = keepStepOnSwitchRef.current;
+    keepStepOnSwitchRef.current = null;
+
+    if (prevId !== channel.id && !switchInfo?.fromTape) {
+      setSessionTape((prev) => {
+        const next = prev.slice();
+        const prevPos = next.indexOf(prevId);
+        const insertAt = prevPos >= 0 ? prevPos + 1 : 0;
+        const existing = next.indexOf(channel.id);
+        if (existing >= 0) {
+          next.splice(existing, 1);
+          const adjusted = existing < insertAt ? insertAt - 1 : insertAt;
+          next.splice(Math.max(0, Math.min(adjusted, next.length)), 0, channel.id);
+        } else {
+          next.splice(Math.max(0, Math.min(insertAt, next.length)), 0, channel.id);
+        }
+        return next;
+      });
+    } else if (prevId === channel.id) {
+      setSessionTape((prev) => {
+        const merged = new Set<string>(prev.length ? prev : [channel.id]);
+        for (const id of recentIds) merged.add(id);
+        for (const c of queue) merged.add(c.id);
+        return Array.from(merged);
+      });
+    }
+
+    if (switchInfo) {
+      setDownStep(switchInfo.step);
+      if (switchInfo.step !== 3) {
+        setStripCategory(channel.category?.trim() || 'General');
+      }
+      if (switchInfo.step === 0) showZapToast();
+    } else {
+      setStripCategory(channel.category?.trim() || 'General');
+      setDownStep(0);
+    }
   }, [channel.id, channel.category]);
 
-  const bumpControlsTimer = (forceShow = true) => {
-    if (forceShow) setControlsVisible(true);
+  useEffect(() => {
+    if (downStep >= 2) {
+      activeCardRef.current?.scrollIntoView({
+        behavior: 'smooth',
+        inline: 'center',
+        block: 'nearest',
+      });
+    }
+  }, [downStep, activeRecentIdx, activeCategoryIdx, activeAllIdx, stripCategory]);
+
+  const bumpControlsTimer = (forceShow = true, customMs?: number) => {
+    if (forceShow) setDownStep((prev) => (prev === 0 ? 1 : prev));
     if (hideTimerRef.current !== null) window.clearTimeout(hideTimerRef.current);
+    const ms = customMs ?? 5500;
     hideTimerRef.current = window.setTimeout(() => {
-      if (!relatedOverlayOpen && leftDrawerMode === 'none') {
-        setControlsVisible(false);
-      }
-    }, 3500);
+      setDownStep(0);
+    }, ms);
   };
 
   useEffect(() => {
     return () => {
       if (hideTimerRef.current !== null) window.clearTimeout(hideTimerRef.current);
+      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
     };
   }, []);
 
-  const currentIdx = queue.findIndex((c) => c.id === channel.id);
-  const prevChannel = currentIdx > 0 ? queue[currentIdx - 1] : queue[queue.length - 1];
-  const nextChannel = currentIdx >= 0 && currentIdx < queue.length - 1 ? queue[currentIdx + 1] : queue[0];
+  const prevChannel =
+    orderedByCategory.length > 0
+      ? orderedByCategory[(activeAllIdx - 1 + orderedByCategory.length) % orderedByCategory.length]
+      : undefined;
+  const nextChannel =
+    orderedByCategory.length > 0
+      ? orderedByCategory[(activeAllIdx + 1) % orderedByCategory.length]
+      : undefined;
+
+  const switchChannelKeepStep = (target: IptvChannel, step: 0 | 1 | 2 | 3 | 4, fromTape = false) => {
+    if (target.id === channel.id) return;
+    keepStepOnSwitchRef.current = { step, fromTape };
+    if (step > 0) bumpControlsTimer(false, 8500);
+    onSelectChannel(target);
+  };
+
+  const zapAll = (delta: number, step: 0 | 1 | 2 | 3 | 4) => {
+    if (orderedByCategory.length === 0) return;
+    const nextIdx = (activeAllIdx + delta + orderedByCategory.length) % orderedByCategory.length;
+    const target = orderedByCategory[nextIdx];
+    if (target) switchChannelKeepStep(target, step, false);
+  };
+
+  const stepRecent = (delta: number) => {
+    const targetIdx = activeRecentIdx + delta;
+    if (targetIdx < 0 || targetIdx >= recentStripChannels.length) return;
+    const target = recentStripChannels[targetIdx];
+    if (target) switchChannelKeepStep(target, 2, true);
+  };
+
+  const stepCategory = (delta: number) => {
+    if (categoryChannels.length === 0) return;
+    if (delta < 0) {
+      // Stop cleanly at the FIRST channel of the current category
+      if (activeCategoryIdx <= 0) return;
+      const target = categoryChannels[activeCategoryIdx - 1];
+      if (target) switchChannelKeepStep(target, 3, false);
+    } else {
+      const targetIdx = activeCategoryIdx + 1;
+      if (targetIdx < categoryChannels.length) {
+        const target = categoryChannels[targetIdx];
+        if (target) switchChannelKeepStep(target, 3, false);
+      } else if (categoryNames.length > 1) {
+        // Past the last channel of the category -> continue to NEXT category
+        const catPos = Math.max(0, categoryNames.indexOf(stripCategory));
+        const nextCat = categoryNames[(catPos + 1) % categoryNames.length];
+        const nextTarget = groupedByCategory.get(nextCat)?.[0];
+        if (nextTarget) {
+          setStripCategory(nextCat);
+          switchChannelKeepStep(nextTarget, 3, false);
+        }
+      }
+    }
+  };
 
   useEffect(() => {
     const video = videoRef.current;
@@ -217,13 +364,8 @@ export function WatchView({
     const onKey = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       if (e.key === 'Escape' && !document.fullscreenElement) {
-        if (leftDrawerMode !== 'none') setLeftDrawerMode('none');
-        else if (relatedOverlayOpen || controlsVisible) {
-          setRelatedOverlayOpen(false);
-          setControlsVisible(false);
-        } else {
-          onBack();
-        }
+        if (downStep > 0) setDownStep(0);
+        else onBack();
       } else if (e.key === ' ' && videoRef.current) {
         e.preventDefault();
         if (videoRef.current.paused) void videoRef.current.play();
@@ -236,37 +378,53 @@ export function WatchView({
       } else if (e.key.toLowerCase() === 'f') {
         toggleFullscreen();
       } else if (e.key === 'ArrowUp') {
-        // Never change channel on Up — hide all menus/controls/overlays cleanly
+        // Never change channel on Up — step up or hide overlay cleanly
         e.preventDefault();
-        setRelatedOverlayOpen(false);
-        setControlsVisible(false);
-        setLeftDrawerMode('none');
+        setDownStep((prev) => {
+          if (prev <= 1) return 0;
+          bumpControlsTimer(false, 8500);
+          return (prev - 1) as 0 | 1 | 2 | 3 | 4;
+        });
       } else if (e.key === 'ArrowDown') {
         e.preventDefault();
-        setControlsVisible(true);
-        setRelatedOverlayOpen(true);
-        setRelatedOpen(true);
+        setZapToastVisible(false);
+        setDownStep((prev) => {
+          const next = Math.min(4, prev + 1) as 0 | 1 | 2 | 3 | 4;
+          if (next === 3) setStripCategory(channel.category?.trim() || 'General');
+          bumpControlsTimer(false, next === 1 ? 6000 : 8500);
+          return next;
+        });
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
-        if (leftDrawerMode === 'none') {
-          setDrawerCategory(channel.category);
-          setLeftDrawerMode('channels');
-        } else if (leftDrawerMode === 'channels') {
-          setLeftDrawerMode('categories');
-        }
+        if (downStep === 0) zapAll(-1, 0);
+        else if (downStep === 2) stepRecent(-1);
+        else if (downStep === 3) stepCategory(-1);
+        else if (downStep === 4) zapAll(-1, 4);
       } else if (e.key === 'ArrowRight') {
-        if (leftDrawerMode === 'categories') {
-          e.preventDefault();
-          setLeftDrawerMode('channels');
-        } else if (leftDrawerMode === 'channels') {
-          e.preventDefault();
-          setLeftDrawerMode('none');
-        }
+        e.preventDefault();
+        if (downStep === 0) zapAll(1, 0);
+        else if (downStep === 2) stepRecent(1);
+        else if (downStep === 3) stepCategory(1);
+        else if (downStep === 4) zapAll(1, 4);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [channel.category, channel.id, controlsVisible, leftDrawerMode, onBack, relatedOverlayOpen]);
+  }, [
+    activeAllIdx,
+    activeCategoryIdx,
+    activeRecentIdx,
+    categoryChannels,
+    categoryNames,
+    channel.category,
+    channel.id,
+    downStep,
+    groupedByCategory,
+    onBack,
+    orderedByCategory,
+    recentStripChannels,
+    stripCategory,
+  ]);
 
   const togglePlay = () => {
     const video = videoRef.current;
@@ -334,9 +492,9 @@ export function WatchView({
         <div className="min-w-0">
           <div
             ref={playerBoxRef}
-            onMouseMove={() => bumpControlsTimer(true)}
+            onMouseMove={() => bumpControlsTimer(true, downStep >= 2 ? 8500 : 5000)}
             onMouseLeave={() => {
-              if (!relatedOverlayOpen && leftDrawerMode === 'none') setControlsVisible(false);
+              if (downStep === 1) setDownStep(0);
             }}
             className="group relative aspect-video w-full overflow-hidden rounded-xl bg-black ring-1 ring-white/10"
           >
@@ -407,206 +565,315 @@ export function WatchView({
               </div>
             )}
 
-            {/* Left Category > Channel List Drawer (1st Left: same category list, 2nd Left: All > Categories list) */}
-            {leftDrawerMode !== 'none' && (
-              <div className="absolute inset-y-0 left-0 z-20 flex w-[280px] max-w-[82%] flex-col border-r border-white/12 bg-[#0b0b11]/95 p-3 backdrop-blur-md">
-                <p className={`truncate text-[10px] font-bold uppercase tracking-wider ${incognito ? 'text-indigo-300' : 'text-[#ff525b]'}`}>
-                  {leftDrawerMode === 'categories' ? 'All > Categories' : `All > ${drawerCategory} > Channel list`}
-                </p>
-                <div className="mb-2 mt-0.5 flex items-center justify-between gap-2">
-                  <span className="truncate text-sm font-bold text-white">
-                    {leftDrawerMode === 'categories' ? 'All Categories' : drawerCategory}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setLeftDrawerMode(leftDrawerMode === 'channels' ? 'categories' : 'none')
-                    }
-                    className="whitespace-nowrap rounded bg-white/10 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-white/20"
-                  >
-                    {leftDrawerMode === 'channels' ? '← All' : 'Close'}
-                  </button>
-                </div>
-                <div className="flex-1 space-y-1 overflow-y-auto pr-1">
-                  {leftDrawerMode === 'categories'
-                    ? categoryList.map(([cat, count]) => {
-                        const active = cat === drawerCategory;
-                        return (
-                          <button
-                            key={cat}
-                            type="button"
-                            onClick={() => {
-                              setDrawerCategory(cat);
-                              setLeftDrawerMode('channels');
-                            }}
-                            className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs transition-colors ${
-                              active ? 'bg-white/16 font-bold text-white' : 'bg-white/4 text-[#d4d4dc] hover:bg-white/10'
-                            }`}
-                          >
-                            <span className="truncate">{cat === 'All' ? 'All Channels' : cat}</span>
-                            <span className="ml-2 text-[10px] text-[#9b9ba8] tabular-nums">{count}</span>
-                          </button>
-                        );
-                      })
-                    : drawerChannels.map((ch) => {
-                        const active = ch.id === channel.id;
-                        return (
-                          <button
-                            key={ch.id}
-                            type="button"
-                            onClick={() => onSelectChannel(ch)}
-                            className={`flex w-full flex-col rounded-lg px-2.5 py-1.5 text-left transition-colors ${
-                              active
-                                ? incognito
-                                  ? 'bg-indigo-500/28 ring-1 ring-indigo-400/70'
-                                  : 'bg-[#e50914]/28 ring-1 ring-[#e50914]/70'
-                                : 'bg-white/4 hover:bg-white/10'
-                            }`}
-                          >
-                            <span className="truncate text-xs font-semibold text-white">{ch.name}</span>
-                            <span className="truncate text-[10px] text-[#9b9ba8]">
-                              {ch.playlistName}
-                              {ch.latencyMs !== null ? ` · ${ch.latencyMs}ms` : ''}
-                              {active ? ' · Playing' : ''}
-                            </span>
-                          </button>
-                        );
-                      })}
+            {/* Minimal corner toast when zapping Left/Right in full screen (downStep === 0) */}
+            {zapToastVisible && downStep === 0 && !errorMsg && (
+              <div className="pointer-events-none absolute left-4 top-4 z-20 flex items-center gap-2.5 rounded-xl bg-black/80 px-3.5 py-2 ring-1 ring-white/15 backdrop-blur-sm">
+                <span className={`h-2 w-2 rounded-full ${accentClass}`} />
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-bold text-white">{channel.name}</p>
+                  <p className="truncate text-[11px] text-[#b4b4be] tabular-nums">
+                    {channel.category} · {activeAllIdx + 1}/{orderedByCategory.length}
+                  </p>
                 </div>
               </div>
             )}
 
-            {/* Player Controls (auto-hides smoothly; Up hides all; Down expands max-50% 2-row related overlay) */}
+            {/* 4-Step Bottom Overlay: 1=Menu | 2=Recent | 3=Category | 4=All Channels */}
             <div
-              className={`absolute inset-x-0 bottom-0 z-10 flex max-h-[50%] flex-col justify-end bg-gradient-to-t from-black/95 via-black/78 to-transparent px-4 pb-3 pt-10 transition-all duration-200 ${
-                controlsVisible || relatedOverlayOpen
+              className={`absolute inset-x-0 bottom-0 z-10 flex max-h-[50%] flex-col justify-end bg-gradient-to-t from-black/95 via-black/82 to-transparent px-4 pb-3 pt-10 transition-all duration-200 ${
+                downStep > 0
                   ? 'translate-y-0 opacity-100'
                   : 'pointer-events-none translate-y-2 opacity-0'
               }`}
             >
-              {epg && (
-                <div className="mb-2.5 h-[3px] w-full overflow-hidden rounded-full bg-white/25">
-                  <div className={`h-full ${accentClass}`} style={{ width: `${epg.progressPct}%` }} />
+              {/* Step 1: Compact Menu Bar */}
+              {downStep === 1 && (
+                <>
+                  {epg && (
+                    <div className="mb-2.5 h-[3px] w-full overflow-hidden rounded-full bg-white/25">
+                      <div className={`h-full ${accentClass}`} style={{ width: `${epg.progressPct}%` }} />
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={togglePlay}
+                        aria-label={playing ? 'Pause' : 'Play'}
+                        className="rounded-lg p-1.5 text-white hover:bg-white/15"
+                      >
+                        {playing ? <Pause className="h-5 w-5" /> : <Play className="h-5 w-5 fill-current" />}
+                      </button>
+                      {prevChannel && prevChannel.id !== channel.id && (
+                        <button
+                          type="button"
+                          onClick={() => switchChannelKeepStep(prevChannel, 1, false)}
+                          aria-label="Previous channel"
+                          className="rounded-lg p-1.5 text-white/85 hover:bg-white/15 hover:text-white"
+                        >
+                          <SkipBack className="h-4 w-4" />
+                        </button>
+                      )}
+                      {nextChannel && nextChannel.id !== channel.id && (
+                        <button
+                          type="button"
+                          onClick={() => switchChannelKeepStep(nextChannel, 1, false)}
+                          aria-label="Next channel"
+                          className="rounded-lg p-1.5 text-white/85 hover:bg-white/15 hover:text-white"
+                        >
+                          <SkipForward className="h-4 w-4" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={toggleMute}
+                        aria-label={muted ? 'Unmute' : 'Mute'}
+                        className="rounded-lg p-1.5 text-white/85 hover:bg-white/15 hover:text-white"
+                      >
+                        {muted || volume === 0 ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+                      </button>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        value={muted ? 0 : volume}
+                        onChange={(e) => handleVolumeChange(Number(e.target.value))}
+                        aria-label="Volume"
+                        className="hidden h-1 w-20 accent-white sm:block"
+                      />
+                      <span className="ml-1 whitespace-nowrap text-xs font-medium text-white/85">
+                        LIVE
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setReloadNonce((n) => n + 1)}
+                        aria-label="Reload stream"
+                        className="rounded-lg p-1.5 text-white/85 hover:bg-white/15 hover:text-white"
+                      >
+                        <RotateCw className="h-4 w-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={toggleFullscreen}
+                        aria-label={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+                        className="rounded-lg p-1.5 text-white/85 hover:bg-white/15 hover:text-white"
+                      >
+                        {isFullscreen ? <Minimize className="h-4 w-4" /> : <Maximize className="h-4 w-4" />}
+                      </button>
+                    </div>
+                  </div>
+                </>
+              )}
+
+              {/* Step 2: Recent Strip (Running anchored; next recent on RIGHT; switched channels move LEFT) */}
+              {downStep === 2 && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-bold text-white">Recent Channels</span>
+                    <span className="text-[#b4b4be] tabular-nums">
+                      {activeRecentIdx + 1}/{recentStripChannels.length} · ← prev · → next · ↑ menu · ↓ category
+                    </span>
+                  </div>
+                  <div className="flex gap-2.5 overflow-x-auto pb-1">
+                    {recentStripChannels.map((item, idx) => {
+                      const isRunning = item.id === channel.id;
+                      const badge = isRunning ? 'PLAYING' : idx < activeRecentIdx ? 'LEFT' : 'NEXT';
+                      return (
+                        <button
+                          key={`rec-${item.id}`}
+                          ref={isRunning ? activeCardRef : undefined}
+                          type="button"
+                          onClick={() => switchChannelKeepStep(item, 2, true)}
+                          className={`flex w-36 shrink-0 flex-col gap-1 text-left transition-transform ${
+                            isRunning ? 'scale-[1.04]' : 'opacity-80 hover:opacity-100'
+                          }`}
+                        >
+                          <div
+                            className={`relative flex h-16 w-full items-center justify-center overflow-hidden rounded-lg bg-[#141418] ${
+                              isRunning ? 'ring-2 ring-white' : 'ring-1 ring-white/15'
+                            }`}
+                            style={{
+                              backgroundImage: `radial-gradient(circle, ${getChannelColor(item.name)}44 0%, #111115 80%)`,
+                            }}
+                          >
+                            {item.logoUrl ? (
+                              <img src={item.logoUrl} alt="" className="max-h-[64%] max-w-[70%] object-contain" />
+                            ) : (
+                              <span className="font-display text-xs font-bold text-white/90">
+                                {getChannelInitials(item.name)}
+                              </span>
+                            )}
+                            <span
+                              className={`absolute left-1 top-1 rounded px-1.5 py-0.5 text-[8px] font-bold text-white ${
+                                isRunning ? accentClass : 'bg-black/75'
+                              }`}
+                            >
+                              {badge}
+                            </span>
+                          </div>
+                          <span className={`truncate text-[11px] ${isRunning ? 'font-bold text-white' : 'text-[#d4d4dc]'}`}>
+                            {item.name}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
 
-              <div className="flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={togglePlay}
-                    aria-label={playing ? 'Pause' : 'Play'}
-                    className="rounded-lg p-1.5 text-white hover:bg-white/15"
-                  >
-                    {playing ? <Pause className="h-5 w-5" /> : <Play className="h-5 w-5 fill-current" />}
-                  </button>
-                  {prevChannel && prevChannel.id !== channel.id && (
-                    <button
-                      type="button"
-                      onClick={() => onSelectChannel(prevChannel)}
-                      aria-label="Previous channel"
-                      className="rounded-lg p-1.5 text-white/85 hover:bg-white/15 hover:text-white"
-                    >
-                      <SkipBack className="h-4 w-4" />
-                    </button>
-                  )}
-                  {nextChannel && nextChannel.id !== channel.id && (
-                    <button
-                      type="button"
-                      onClick={() => onSelectChannel(nextChannel)}
-                      aria-label="Next channel"
-                      className="rounded-lg p-1.5 text-white/85 hover:bg-white/15 hover:text-white"
-                    >
-                      <SkipForward className="h-4 w-4" />
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={toggleMute}
-                    aria-label={muted ? 'Unmute' : 'Mute'}
-                    className="rounded-lg p-1.5 text-white/85 hover:bg-white/15 hover:text-white"
-                  >
-                    {muted || volume === 0 ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
-                  </button>
-                  <input
-                    type="range"
-                    min={0}
-                    max={1}
-                    step={0.05}
-                    value={muted ? 0 : volume}
-                    onChange={(e) => handleVolumeChange(Number(e.target.value))}
-                    aria-label="Volume"
-                    className="hidden h-1 w-20 accent-white sm:block"
-                  />
-                  <span className="ml-1 whitespace-nowrap text-xs font-medium text-white/85">
-                    LIVE
-                  </span>
+              {/* Step 3: Category Strip (Stops at FIRST on Left; continues to NEXT category past Last on Right) */}
+              {downStep === 3 && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="truncate font-bold text-white">Category · {stripCategory}</span>
+                    <span className="shrink-0 pl-2 text-[#b4b4be] tabular-nums">
+                      {activeCategoryIdx + 1}/{categoryChannels.length} ·{' '}
+                      {activeCategoryIdx === 0 ? 'At first' : '← prev'} · → next / next category
+                    </span>
+                  </div>
+                  <div className="flex gap-2.5 overflow-x-auto pb-1">
+                    {categoryChannels.map((item, idx) => {
+                      const isRunning = item.id === channel.id;
+                      const badge = isRunning
+                        ? 'PLAYING'
+                        : idx === 0
+                        ? 'FIRST'
+                        : idx === categoryChannels.length - 1
+                        ? 'LAST'
+                        : null;
+                      return (
+                        <button
+                          key={`cat-${item.id}`}
+                          ref={isRunning ? activeCardRef : undefined}
+                          type="button"
+                          onClick={() => switchChannelKeepStep(item, 3, false)}
+                          className={`flex w-36 shrink-0 flex-col gap-1 text-left transition-transform ${
+                            isRunning ? 'scale-[1.04]' : 'opacity-80 hover:opacity-100'
+                          }`}
+                        >
+                          <div
+                            className={`relative flex h-16 w-full items-center justify-center overflow-hidden rounded-lg bg-[#141418] ${
+                              isRunning ? 'ring-2 ring-white' : 'ring-1 ring-white/15'
+                            }`}
+                            style={{
+                              backgroundImage: `radial-gradient(circle, ${getChannelColor(item.name)}44 0%, #111115 80%)`,
+                            }}
+                          >
+                            {item.logoUrl ? (
+                              <img src={item.logoUrl} alt="" className="max-h-[64%] max-w-[70%] object-contain" />
+                            ) : (
+                              <span className="font-display text-xs font-bold text-white/90">
+                                {getChannelInitials(item.name)}
+                              </span>
+                            )}
+                            {badge && (
+                              <span
+                                className={`absolute left-1 top-1 rounded px-1.5 py-0.5 text-[8px] font-bold text-white ${
+                                  isRunning ? accentClass : 'bg-black/75'
+                                }`}
+                              >
+                                {badge}
+                              </span>
+                            )}
+                          </div>
+                          <span className={`truncate text-[11px] ${isRunning ? 'font-bold text-white' : 'text-[#d4d4dc]'}`}>
+                            {item.name}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
+              )}
 
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setReloadNonce((n) => n + 1)}
-                    aria-label="Reload stream"
-                    className="rounded-lg p-1.5 text-white/85 hover:bg-white/15 hover:text-white"
-                  >
-                    <RotateCw className="h-4 w-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={toggleFullscreen}
-                    aria-label={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
-                    className="rounded-lg p-1.5 text-white/85 hover:bg-white/15 hover:text-white"
-                  >
-                    {isFullscreen ? <Minimize className="h-4 w-4" /> : <Maximize className="h-4 w-4" />}
-                  </button>
+              {/* Step 4: All Channels Strip */}
+              {downStep === 4 && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="truncate font-bold text-white">All Channels · {channel.category}</span>
+                    <span className="shrink-0 pl-2 text-[#b4b4be] tabular-nums">
+                      {activeAllIdx + 1}/{orderedByCategory.length} · ← / → switch · ↑ category
+                    </span>
+                  </div>
+                  <div className="flex gap-2.5 overflow-x-auto pb-1">
+                    {orderedByCategory.map((item) => {
+                      const isRunning = item.id === channel.id;
+                      return (
+                        <button
+                          key={`all-${item.id}`}
+                          ref={isRunning ? activeCardRef : undefined}
+                          type="button"
+                          onClick={() => switchChannelKeepStep(item, 4, false)}
+                          className={`flex w-36 shrink-0 flex-col gap-1 text-left transition-transform ${
+                            isRunning ? 'scale-[1.04]' : 'opacity-80 hover:opacity-100'
+                          }`}
+                        >
+                          <div
+                            className={`relative flex h-16 w-full items-center justify-center overflow-hidden rounded-lg bg-[#141418] ${
+                              isRunning ? 'ring-2 ring-white' : 'ring-1 ring-white/15'
+                            }`}
+                            style={{
+                              backgroundImage: `radial-gradient(circle, ${getChannelColor(item.name)}44 0%, #111115 80%)`,
+                            }}
+                          >
+                            {item.logoUrl ? (
+                              <img src={item.logoUrl} alt="" className="max-h-[64%] max-w-[70%] object-contain" />
+                            ) : (
+                              <span className="font-display text-xs font-bold text-white/90">
+                                {getChannelInitials(item.name)}
+                              </span>
+                            )}
+                            <span
+                              className={`absolute left-1 top-1 max-w-[90%] truncate rounded px-1.5 py-0.5 text-[8px] font-bold text-white ${
+                                isRunning ? accentClass : 'bg-black/75'
+                              }`}
+                            >
+                              {isRunning ? 'PLAYING' : item.category}
+                            </span>
+                          </div>
+                          <span className={`truncate text-[11px] ${isRunning ? 'font-bold text-white' : 'text-[#d4d4dc]'}`}>
+                            {item.name}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
-              </div>
+              )}
 
-              {/* 2-Row Related Channels inside bottom half when pressing Down */}
-              {relatedOverlayOpen && relatedItems.length > 0 && (
-                <div className="mt-3 overflow-hidden border-t border-white/12 pt-2.5">
-                  <div className="mb-1.5 flex items-center justify-between text-[11px]">
-                    <span className="font-semibold text-white">Related Channels</span>
+              {/* Subtle 4-step indicator */}
+              <div className="mt-2 flex items-center justify-center gap-3">
+                {(['Menu', 'Recent', 'Category', 'All'] as const).map((label, i) => {
+                  const stepNum = (i + 1) as 1 | 2 | 3 | 4;
+                  const active = downStep === stepNum;
+                  return (
                     <button
+                      key={label}
                       type="button"
                       onClick={() => {
-                        setRelatedOverlayOpen(false);
-                        setControlsVisible(false);
+                        if (stepNum === 3) setStripCategory(channel.category?.trim() || 'General');
+                        setDownStep(stepNum);
+                        bumpControlsTimer(false, stepNum === 1 ? 6000 : 8500);
                       }}
-                      className="text-[#b4b4be] hover:text-white"
+                      className={`inline-flex items-center gap-1.5 rounded px-1.5 py-0.5 text-[10px] transition-colors ${
+                        active ? 'font-bold text-white' : 'font-medium text-[#9b9ba8] hover:text-white'
+                      }`}
                     >
-                      Press Up to hide
+                      <span
+                        className={`rounded-full ${
+                          active ? `h-1.5 w-1.5 ${accentClass}` : 'h-1 w-1 bg-white/30'
+                        }`}
+                      />
+                      {label}
                     </button>
-                  </div>
-                  <div className="grid max-h-[180px] grid-flow-col grid-rows-2 gap-2 overflow-x-auto pb-1">
-                    {relatedItems.slice(0, relatedLimit).map(({ channel: item }) => (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => onSelectChannel(item)}
-                        className="flex w-36 flex-col gap-1 text-left"
-                      >
-                        <div
-                          className="flex h-14 w-full items-center justify-center overflow-hidden rounded-md bg-[#141418] ring-1 ring-white/12 hover:ring-white"
-                          style={{
-                            backgroundImage: `radial-gradient(circle, ${getChannelColor(item.name)}44 0%, #111115 80%)`,
-                          }}
-                        >
-                          {item.logoUrl ? (
-                            <img src={item.logoUrl} alt="" className="max-h-[68%] max-w-[72%] object-contain" />
-                          ) : (
-                            <span className="font-display text-xs font-bold text-white/85">
-                              {getChannelInitials(item.name)}
-                            </span>
-                          )}
-                        </div>
-                        <span className="truncate text-[10px] font-semibold text-white">{item.name}</span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
+                  );
+                })}
+              </div>
             </div>
           </div>
 

@@ -41,6 +41,14 @@ export function ChannelCard({
   const [menuOpen, setMenuOpen] = useState(false);
   const holdTimerRef = useRef<number | null>(null);
   const didHoldRef = useRef(false);
+  const menuOpenedAtRef = useRef(0);
+
+  const openMenu = () => {
+    menuOpenedAtRef.current = Date.now();
+    setMenuOpen(true);
+  };
+
+  const canActInMenu = () => Date.now() - menuOpenedAtRef.current > 380;
 
   const bgColor = getChannelColor(`${channel.name}:${channel.category}`);
   const initials = getChannelInitials(channel.name);
@@ -63,7 +71,7 @@ export function ChannelCard({
     clearHoldTimer();
     holdTimerRef.current = window.setTimeout(() => {
       didHoldRef.current = true;
-      setMenuOpen(true);
+      openMenu();
     }, 500);
   };
 
@@ -84,7 +92,7 @@ export function ChannelCard({
       className={`group flex flex-col ${compact ? 'gap-2' : 'gap-2.5'}`}
       onContextMenu={(e) => {
         e.preventDefault();
-        setMenuOpen(true);
+        openMenu();
       }}
     >
       {/* Clean 16:9 YouTube-style thumbnail — long-press or right-click for Favorite / Remove / Hide menu */}
@@ -234,7 +242,9 @@ export function ChannelCard({
       {menuOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
-          onClick={() => setMenuOpen(false)}
+          onClick={() => {
+            if (canActInMenu()) setMenuOpen(false);
+          }}
         >
           <div
             className="w-full max-w-sm rounded-2xl bg-[#16161e] p-5 shadow-2xl ring-1 ring-white/20"
@@ -249,7 +259,9 @@ export function ChannelCard({
               </div>
               <button
                 type="button"
-                onClick={() => setMenuOpen(false)}
+                onClick={() => {
+                  if (canActInMenu()) setMenuOpen(false);
+                }}
                 aria-label="Close menu"
                 className="rounded-lg p-1 text-[#9b9ba8] hover:bg-white/10 hover:text-white"
               >
@@ -261,6 +273,7 @@ export function ChannelCard({
               <button
                 type="button"
                 onClick={() => {
+                  if (!canActInMenu()) return;
                   setMenuOpen(false);
                   onWatch(channel);
                 }}
@@ -275,6 +288,7 @@ export function ChannelCard({
               <button
                 type="button"
                 onClick={() => {
+                  if (!canActInMenu()) return;
                   onToggleFavorite(channel.id);
                   setMenuOpen(false);
                 }}
@@ -288,6 +302,7 @@ export function ChannelCard({
                 <button
                   type="button"
                   onClick={() => {
+                    if (!canActInMenu()) return;
                     onRemove();
                     setMenuOpen(false);
                   }}
@@ -302,6 +317,7 @@ export function ChannelCard({
                 <button
                   type="button"
                   onClick={() => {
+                    if (!canActInMenu()) return;
                     onHide();
                     setMenuOpen(false);
                   }}
@@ -314,7 +330,9 @@ export function ChannelCard({
 
               <button
                 type="button"
-                onClick={() => setMenuOpen(false)}
+                onClick={() => {
+                  if (canActInMenu()) setMenuOpen(false);
+                }}
                 className="rounded-xl px-4 py-2 text-xs font-medium text-[#9b9ba8] hover:bg-white/6 hover:text-white"
               >
                 Cancel

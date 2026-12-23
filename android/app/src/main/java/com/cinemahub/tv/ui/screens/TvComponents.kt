@@ -282,6 +282,9 @@ fun YouTubeChannelCard(
                         }
                         return@onPreviewKeyEvent true
                     }
+                    if (native.action == KeyEvent.ACTION_DOWN && longPressTriggered) {
+                        return@onPreviewKeyEvent true
+                    }
                     if (native.action == KeyEvent.ACTION_UP && longPressTriggered) {
                         longPressTriggered = false
                         return@onPreviewKeyEvent true
@@ -499,9 +502,15 @@ fun ChannelActionDialog(
     onDismiss: () -> Unit
 ) {
     val firstFocus = remember { FocusRequester() }
+    // Guard against the trailing ACTION_UP / repeat ACTION_DOWN from the long-press OK that opened this dialog
+    var acceptClicks by remember(channel.id) { mutableStateOf(false) }
+    var sawFreshDown by remember(channel.id) { mutableStateOf(false) }
 
     LaunchedEffect(channel.id) {
+        kotlinx.coroutines.delay(90)
         runCatching { firstFocus.requestFocus() }
+        kotlinx.coroutines.delay(320)
+        acceptClicks = true
     }
 
     Box(
@@ -510,14 +519,33 @@ fun ChannelActionDialog(
             .zIndex(50f)
             .background(Color(0xB8000000))
             .onPreviewKeyEvent { keyEvent ->
-                if (keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_DOWN &&
-                    keyEvent.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_BACK
-                ) {
+                val native = keyEvent.nativeKeyEvent
+                val isOk = native.keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
+                    native.keyCode == KeyEvent.KEYCODE_ENTER
+                if (native.action == KeyEvent.ACTION_DOWN && native.keyCode == KeyEvent.KEYCODE_BACK) {
                     onDismiss()
-                    true
-                } else false
+                    return@onPreviewKeyEvent true
+                }
+                if (isOk) {
+                    // Wait until any leftover hold repeat/release finishes and the user presses OK fresh
+                    if (native.action == KeyEvent.ACTION_DOWN) {
+                        if (native.repeatCount == 0 && acceptClicks) {
+                            sawFreshDown = true
+                            return@onPreviewKeyEvent false
+                        }
+                        return@onPreviewKeyEvent true
+                    }
+                    if (native.action == KeyEvent.ACTION_UP) {
+                        if (!acceptClicks || !sawFreshDown) {
+                            return@onPreviewKeyEvent true
+                        }
+                        sawFreshDown = false
+                        return@onPreviewKeyEvent false
+                    }
+                }
+                false
             }
-            .clickable(onClick = onDismiss),
+            .clickable(onClick = { if (acceptClicks) onDismiss() }),
         contentAlignment = Alignment.Center
     ) {
         Column(
@@ -553,6 +581,7 @@ fun ChannelActionDialog(
                 primary = true,
                 accent = accent,
                 onClick = {
+                    if (!acceptClicks) return@TvActionButton
                     onDismiss()
                     onPlay()
                 },
@@ -561,6 +590,7 @@ fun ChannelActionDialog(
             TvActionButton(
                 label = if (isFavorite) "Remove from Favorites" else "Move to Favorites",
                 onClick = {
+                    if (!acceptClicks) return@TvActionButton
                     onToggleFavorite()
                     onDismiss()
                 },
@@ -570,6 +600,7 @@ fun ChannelActionDialog(
                 TvActionButton(
                     label = "Remove from Recently Watched",
                     onClick = {
+                        if (!acceptClicks) return@TvActionButton
                         onRemoveRecent()
                         onDismiss()
                     },
@@ -580,6 +611,7 @@ fun ChannelActionDialog(
                 TvActionButton(
                     label = "Remove from Frequently Watched",
                     onClick = {
+                        if (!acceptClicks) return@TvActionButton
                         onRemoveFrequent()
                         onDismiss()
                     },
@@ -590,6 +622,7 @@ fun ChannelActionDialog(
                 TvActionButton(
                     label = "Not Favorite (Hide Channel)",
                     onClick = {
+                        if (!acceptClicks) return@TvActionButton
                         onHide()
                         onDismiss()
                     },
@@ -598,7 +631,7 @@ fun ChannelActionDialog(
             }
             TvActionButton(
                 label = "Cancel",
-                onClick = onDismiss,
+                onClick = { if (acceptClicks) onDismiss() },
                 modifier = Modifier.fillMaxWidth()
             )
         }

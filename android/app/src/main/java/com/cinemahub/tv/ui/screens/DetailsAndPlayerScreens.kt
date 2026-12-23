@@ -3,11 +3,11 @@ package com.cinemahub.tv.ui.screens
 import android.view.KeyEvent
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -18,18 +18,17 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyHorizontalGrid
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -44,7 +43,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -56,8 +54,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -71,19 +67,45 @@ import androidx.tv.material3.Text
 import coil.compose.AsyncImage
 import com.cinemahub.tv.data.CatalogData
 import com.cinemahub.tv.data.EpgProgram
+import com.cinemahub.tv.data.EpgSnapshot
 import com.cinemahub.tv.data.IptvChannel
 import com.cinemahub.tv.ui.theme.CinemaMuted
 import com.cinemahub.tv.ui.theme.CinemaRed
 import com.cinemahub.tv.ui.theme.CinemaText
 import kotlinx.coroutines.delay
 
-private enum class LeftDrawerMode { NONE, CHANNELS, CATEGORIES }
-
+/**
+ * 4-button stepped player controller:
+ * - downStep == 0 (Full Screen):
+ *     Left / Right  -> switch prev/next channel across all categories (loops cleanly)
+ *     Up            -> does nothing
+ *     Down / OK     -> opens Step 1 (Menu only)
+ * - downStep == 1 (Menu Only):
+ *     Left / Right  -> move focus across menu buttons (Pause, Favorite, Not Favorite, Exit)
+ *     Up            -> hide everything back to Full Screen (0)
+ *     Down          -> Step 2 (Recent strip anchored around running channel)
+ * - downStep == 2 (Recent Strip):
+ *     Running channel is shown with previous channels on its LEFT and next recent channels on its RIGHT.
+ *     Right         -> switches to next channel on the right; old running channel moves to LEFT.
+ *     Left          -> switches to previous channel on the left.
+ *     Up            -> back to Step 1
+ *     Down          -> Step 3 (Current Category strip)
+ * - downStep == 3 (Category Strip):
+ *     Left          -> previous channel in same category (STOPS at first channel of the category)
+ *     Right         -> next channel in same category (past the last channel, continues to NEXT category)
+ *     Up            -> back to Step 2
+ *     Down          -> Step 4 (All Channels strip)
+ * - downStep == 4 (All Channels Strip):
+ *     Left / Right  -> move across all channels grouped by category (loops cleanly)
+ *     Up            -> back to Step 3
+ *     Down          -> stays on Step 4
+ */
 @OptIn(UnstableApi::class)
 @Composable
 fun IptvPlayerScreen(
     initialChannel: IptvChannel,
     queue: List<IptvChannel>,
+    recentIds: List<String> = emptyList(),
     favoriteIds: Set<String>,
     epgMap: Map<String, List<EpgProgram>>,
     incognito: Boolean,
@@ -93,40 +115,75 @@ fun IptvPlayerScreen(
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
-    var currentChannel by remember(initialChannel) { mutableStateOf(initialChannel) }
-    var showBottomOverlay by remember { mutableStateOf(false) }
-    var leftDrawerMode by remember { mutableStateOf(LeftDrawerMode.NONE) }
-    var drawerCategory by remember(initialChannel) { mutableStateOf(initialChannel.category) }
+    var currentChannel by remember(initialChannel.id) { mutableStateOf(initialChannel) }
+    var downStep by remember { mutableIntStateOf(0) } // 0=hidden, 1=menu, 2=recent, 3=category, 4=all
+    var stripCategory by remember(initialChannel.id) { mutableStateOf(initialChannel.category) }
     var interactionTick by remember { mutableIntStateOf(0) }
-    var controlsRowFocused by remember { mutableStateOf(false) }
+    var zapToastVisible by remember { mutableStateOf(false) }
+    var zapToastTick by remember { mutableIntStateOf(0) }
     var isPlaying by remember { mutableStateOf(true) }
-    var relatedLimit by remember(currentChannel.id) { mutableIntStateOf(20) }
     var playerError by remember { mutableStateOf<String?>(null) }
 
     val rootFocus = remember { FocusRequester() }
     val firstControlFocus = remember { FocusRequester() }
-    val firstDrawerFocus = remember { FocusRequester() }
+
+    val recentRowState = rememberLazyListState()
+    val categoryRowState = rememberLazyListState()
+    val allRowState = rememberLazyListState()
 
     val accent = if (incognito) IncognitoAccent else CinemaRed
     val epg = CatalogData.findEpgSnapshot(currentChannel, epgMap)
     val isFav = favoriteIds.contains(currentChannel.id)
 
-    val relatedItems = remember(currentChannel, queue) {
-        CatalogData.rankRelatedChannels(currentChannel, queue)
-    }
-
-    val categoryList = remember(queue) {
-        val counts = LinkedHashMap<String, Int>()
+    // Group queue contiguously by category so zapping flows smoothly through each category
+    val groupedByCategory = remember(queue) {
+        val map = LinkedHashMap<String, MutableList<IptvChannel>>()
         for (ch in queue) {
-            counts[ch.category] = (counts[ch.category] ?: 0) + 1
+            val cat = ch.category.ifBlank { "General" }
+            map.getOrPut(cat) { mutableListOf() }.add(ch)
         }
-        val sorted = counts.entries.sortedByDescending { it.value }.map { it.key to it.value }
-        listOf("All" to queue.size) + sorted
+        map
+    }
+    val categoryNames = remember(groupedByCategory) { groupedByCategory.keys.toList() }
+    val orderedByCategory = remember(groupedByCategory) {
+        groupedByCategory.values.flatten()
+    }
+    val channelById = remember(orderedByCategory) {
+        orderedByCategory.associateBy { it.id }
     }
 
-    val drawerChannels = remember(queue, drawerCategory) {
-        if (drawerCategory == "All") queue
-        else queue.filter { it.category == drawerCategory }
+    // Session tape for Step 2: [left/older channels] -> [RUNNING CHANNEL] -> [next recent / upcoming]
+    var sessionTape by remember(initialChannel.id) {
+        val ordered = LinkedHashSet<String>()
+        ordered.add(initialChannel.id)
+        for (id in recentIds) {
+            if (channelById.containsKey(id)) ordered.add(id)
+        }
+        for (ch in orderedByCategory) {
+            ordered.add(ch.id)
+        }
+        mutableStateOf(ordered.toList())
+    }
+    var sessionIdx by remember(initialChannel.id) { mutableIntStateOf(0) }
+
+    // Keep tape synced when queue updates (e.g., hiding a channel)
+    val recentStripChannels = remember(sessionTape, channelById) {
+        sessionTape.mapNotNull { channelById[it] }
+    }
+    val activeRecentIdx = remember(recentStripChannels, currentChannel.id, sessionIdx) {
+        val idx = recentStripChannels.indexOfFirst { it.id == currentChannel.id }
+        if (idx >= 0) idx else sessionIdx.coerceIn(0, (recentStripChannels.size - 1).coerceAtLeast(0))
+    }
+
+    val categoryChannels = remember(groupedByCategory, stripCategory, currentChannel) {
+        groupedByCategory[stripCategory] ?: listOf(currentChannel)
+    }
+    val activeCategoryIdx = remember(categoryChannels, currentChannel.id) {
+        categoryChannels.indexOfFirst { it.id == currentChannel.id }.coerceAtLeast(0)
+    }
+
+    val activeAllIdx = remember(orderedByCategory, currentChannel.id) {
+        orderedByCategory.indexOfFirst { it.id == currentChannel.id }.coerceAtLeast(0)
     }
 
     val exoPlayer = remember {
@@ -137,20 +194,43 @@ fun IptvPlayerScreen(
         }
     }
 
-    fun hideAllOverlays() {
-        showBottomOverlay = false
-        leftDrawerMode = LeftDrawerMode.NONE
-        runCatching { rootFocus.requestFocus() }
-    }
-
-    fun playChannel(channel: IptvChannel) {
+    fun playChannel(
+        channel: IptvChannel,
+        keepStep: Int = downStep,
+        showToastIfHidden: Boolean = false,
+        updateTapeFromJump: Boolean = true
+    ) {
+        val previousId = currentChannel.id
         currentChannel = channel
-        drawerCategory = channel.category
+        stripCategory = channel.category.ifBlank { "General" }
         playerError = null
-        // Brief clean start: auto-hides after 4s
-        showBottomOverlay = false
-        leftDrawerMode = LeftDrawerMode.NONE
+        downStep = keepStep
         onChannelChanged(channel)
+
+        if (updateTapeFromJump && previousId != channel.id) {
+            val curList = sessionTape.toMutableList()
+            val prevPos = curList.indexOf(previousId)
+            val insertAt = if (prevPos >= 0) prevPos + 1 else 0
+            val existingNew = curList.indexOf(channel.id)
+            if (existingNew >= 0) {
+                curList.removeAt(existingNew)
+                val adjustedInsert = if (existingNew < insertAt) insertAt - 1 else insertAt
+                curList.add(adjustedInsert.coerceIn(0, curList.size), channel.id)
+                sessionIdx = adjustedInsert.coerceIn(0, curList.lastIndex)
+            } else {
+                curList.add(insertAt.coerceIn(0, curList.size), channel.id)
+                sessionIdx = insertAt.coerceIn(0, curList.lastIndex)
+            }
+            sessionTape = curList
+        }
+
+        if (showToastIfHidden && keepStep == 0) {
+            zapToastVisible = true
+            zapToastTick++
+        } else if (keepStep > 0) {
+            zapToastVisible = false
+            interactionTick++
+        }
 
         val headers = HashMap<String, String>()
         if (!channel.httpReferrer.isNullOrBlank()) {
@@ -169,43 +249,101 @@ fun IptvPlayerScreen(
         exoPlayer.setMediaSource(mediaSource)
         exoPlayer.prepare()
         exoPlayer.playWhenReady = true
-        runCatching { rootFocus.requestFocus() }
     }
 
-    fun switchChannel(delta: Int) {
-        if (queue.isEmpty()) return
-        val idx = queue.indexOfFirst { it.id == currentChannel.id }
-        val nextIdx = if (idx == -1) 0 else (idx + delta + queue.size) % queue.size
-        val target = queue.getOrNull(nextIdx)
-        if (target != null) playChannel(target)
+    fun zapAll(delta: Int, keepStep: Int, showToast: Boolean = false) {
+        if (orderedByCategory.isEmpty()) return
+        val idx = orderedByCategory.indexOfFirst { it.id == currentChannel.id }
+        val base = if (idx == -1) 0 else idx
+        val nextIdx = (base + delta + orderedByCategory.size) % orderedByCategory.size
+        val target = orderedByCategory.getOrNull(nextIdx) ?: return
+        if (target.id != currentChannel.id) {
+            playChannel(target, keepStep = keepStep, showToastIfHidden = showToast, updateTapeFromJump = true)
+        }
+    }
+
+    fun stepRecent(delta: Int) {
+        if (recentStripChannels.isEmpty()) return
+        val targetIdx = activeRecentIdx + delta
+        if (targetIdx !in recentStripChannels.indices) return
+        val target = recentStripChannels[targetIdx]
+        sessionIdx = targetIdx
+        playChannel(target, keepStep = 2, showToastIfHidden = false, updateTapeFromJump = false)
+    }
+
+    fun stepCategory(delta: Int) {
+        if (categoryChannels.isEmpty()) return
+        val targetIdx = activeCategoryIdx + delta
+        if (delta < 0) {
+            // Stop cleanly at the FIRST channel of the current category (do not go before it)
+            if (activeCategoryIdx <= 0) return
+            val target = categoryChannels[activeCategoryIdx - 1]
+            playChannel(target, keepStep = 3, showToastIfHidden = false, updateTapeFromJump = true)
+        } else {
+            if (targetIdx <= categoryChannels.lastIndex) {
+                val target = categoryChannels[targetIdx]
+                playChannel(target, keepStep = 3, showToastIfHidden = false, updateTapeFromJump = true)
+            } else {
+                // Past the last channel of current category -> continue to NEXT category
+                if (categoryNames.size <= 1) return
+                val catPos = categoryNames.indexOf(stripCategory).coerceAtLeast(0)
+                val nextCat = categoryNames[(catPos + 1) % categoryNames.size]
+                val nextList = groupedByCategory[nextCat].orEmpty()
+                val nextTarget = nextList.firstOrNull() ?: return
+                stripCategory = nextCat
+                playChannel(nextTarget, keepStep = 3, showToastIfHidden = false, updateTapeFromJump = true)
+            }
+        }
     }
 
     LaunchedEffect(initialChannel.id) {
-        playChannel(initialChannel)
+        playChannel(initialChannel, keepStep = 0, showToastIfHidden = true, updateTapeFromJump = false)
     }
 
-    // Request focus nicely when overlays open or close
-    LaunchedEffect(showBottomOverlay, leftDrawerMode) {
-        delay(60)
-        when {
-            leftDrawerMode != LeftDrawerMode.NONE -> runCatching { firstDrawerFocus.requestFocus() }
-            showBottomOverlay -> runCatching { firstControlFocus.requestFocus() }
-            else -> runCatching { rootFocus.requestFocus() }
+    // Focus management: Menu (Step 1) focuses buttons; Fullscreen (0) & Strips (2..4) focus root for instant D-pad control
+    LaunchedEffect(downStep) {
+        delay(50)
+        if (downStep == 1) {
+            runCatching { firstControlFocus.requestFocus() }
+        } else {
+            runCatching { rootFocus.requestFocus() }
+        }
+    }
+
+    // Auto-scroll horizontal strips smoothly so the currently running channel stays anchored cleanly
+    LaunchedEffect(downStep, activeRecentIdx) {
+        if (downStep == 2 && recentStripChannels.isNotEmpty()) {
+            val scrollTarget = (activeRecentIdx - 1).coerceAtLeast(0)
+            runCatching { recentRowState.animateScrollToItem(scrollTarget) }
+        }
+    }
+    LaunchedEffect(downStep, activeCategoryIdx, stripCategory) {
+        if (downStep == 3 && categoryChannels.isNotEmpty()) {
+            val scrollTarget = (activeCategoryIdx - 1).coerceAtLeast(0)
+            runCatching { categoryRowState.animateScrollToItem(scrollTarget) }
+        }
+    }
+    LaunchedEffect(downStep, activeAllIdx) {
+        if (downStep == 4 && orderedByCategory.isNotEmpty()) {
+            val scrollTarget = (activeAllIdx - 1).coerceAtLeast(0)
+            runCatching { allRowState.animateScrollToItem(scrollTarget) }
         }
     }
 
-    // Auto-hide controls & menus smoothly while video is playing
-    LaunchedEffect(showBottomOverlay, leftDrawerMode, interactionTick, isPlaying, playerError) {
-        if (playerError != null || !isPlaying) return@LaunchedEffect
-        if (showBottomOverlay) {
-            delay(5_000)
-            showBottomOverlay = false
-            runCatching { rootFocus.requestFocus() }
-        } else if (leftDrawerMode != LeftDrawerMode.NONE) {
-            delay(10_000)
-            leftDrawerMode = LeftDrawerMode.NONE
-            runCatching { rootFocus.requestFocus() }
-        }
+    // Auto-hide overlays smoothly while playing
+    LaunchedEffect(downStep, interactionTick, isPlaying, playerError) {
+        if (playerError != null || !isPlaying || downStep == 0) return@LaunchedEffect
+        val timeoutMs = if (downStep == 1) 6_000L else 9_000L
+        delay(timeoutMs)
+        downStep = 0
+        runCatching { rootFocus.requestFocus() }
+    }
+
+    // Brief corner toast when zapping channels in full screen
+    LaunchedEffect(zapToastTick) {
+        if (zapToastTick == 0) return@LaunchedEffect
+        delay(2_400L)
+        zapToastVisible = false
     }
 
     DisposableEffect(Unit) {
@@ -215,8 +353,8 @@ fun IptvPlayerScreen(
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                playerError = "Stream could not be played (${error.errorCodeName}). Press Down for related channels."
-                showBottomOverlay = true
+                playerError = "Stream could not be played (${error.errorCodeName}). Press Right for next channel or Down for menu."
+                downStep = 1
             }
         }
         exoPlayer.addListener(listener)
@@ -233,110 +371,137 @@ fun IptvPlayerScreen(
             .focusRequester(rootFocus)
             .focusable()
             .onPreviewKeyEvent { keyEvent ->
-                if (keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
-                    val code = keyEvent.nativeKeyEvent.keyCode
-                    if (showBottomOverlay || leftDrawerMode != LeftDrawerMode.NONE) {
+                if (keyEvent.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
+                val code = keyEvent.nativeKeyEvent.keyCode
+                if (downStep > 0) interactionTick++
+
+                when (code) {
+                    KeyEvent.KEYCODE_BACK -> {
+                        if (downStep > 0) {
+                            downStep = 0
+                            true
+                        } else {
+                            onClose()
+                            true
+                        }
+                    }
+                    KeyEvent.KEYCODE_CHANNEL_UP -> {
+                        zapAll(-1, keepStep = downStep, showToast = downStep == 0)
+                        true
+                    }
+                    KeyEvent.KEYCODE_CHANNEL_DOWN -> {
+                        zapAll(1, keepStep = downStep, showToast = downStep == 0)
+                        true
+                    }
+                    KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                        exoPlayer.playWhenReady = !exoPlayer.playWhenReady
+                        if (downStep == 0) downStep = 1
                         interactionTick++
+                        true
                     }
-                    when (code) {
-                        KeyEvent.KEYCODE_BACK -> {
-                            when {
-                                leftDrawerMode == LeftDrawerMode.CATEGORIES -> {
-                                    leftDrawerMode = LeftDrawerMode.NONE
-                                    runCatching { rootFocus.requestFocus() }
-                                }
-                                leftDrawerMode == LeftDrawerMode.CHANNELS -> {
-                                    leftDrawerMode = LeftDrawerMode.NONE
-                                    runCatching { rootFocus.requestFocus() }
-                                }
-                                showBottomOverlay -> hideAllOverlays()
-                                else -> onClose()
-                            }
-                            true
-                        }
-                        KeyEvent.KEYCODE_CHANNEL_UP -> {
-                            switchChannel(-1)
-                            true
-                        }
-                        KeyEvent.KEYCODE_CHANNEL_DOWN -> {
-                            switchChannel(1)
-                            true
-                        }
-                        KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
-                            exoPlayer.playWhenReady = !exoPlayer.playWhenReady
-                            showBottomOverlay = true
-                            interactionTick++
-                            true
-                        }
-                        KeyEvent.KEYCODE_DPAD_UP -> {
-                            when {
-                                // Inside Left Drawer vertical list: let D-pad Up scroll the list
-                                leftDrawerMode != LeftDrawerMode.NONE -> false
-                                // When bottom overlay controls row is focused (or no overlay), UP hides everything!
-                                showBottomOverlay && controlsRowFocused -> {
-                                    hideAllOverlays()
-                                    true
-                                }
-                                // When overlay is hidden, UP does NOTHING (never changes channel!)
-                                !showBottomOverlay -> true
-                                // Inside 2-row related grid, let D-pad Up step up to row 1 then to controls row
-                                else -> false
-                            }
-                        }
-                        KeyEvent.KEYCODE_DPAD_DOWN -> {
-                            when {
-                                leftDrawerMode != LeftDrawerMode.NONE -> false
-                                !showBottomOverlay -> {
-                                    showBottomOverlay = true
-                                    interactionTick++
-                                    true
-                                }
-                                else -> false
-                            }
-                        }
-                        KeyEvent.KEYCODE_DPAD_LEFT -> {
-                            when {
-                                leftDrawerMode == LeftDrawerMode.NONE && !showBottomOverlay -> {
-                                    drawerCategory = currentChannel.category
-                                    leftDrawerMode = LeftDrawerMode.CHANNELS
-                                    interactionTick++
-                                    true
-                                }
-                                leftDrawerMode == LeftDrawerMode.CHANNELS -> {
-                                    // 2nd Left press: drill up to All > Categories list
-                                    leftDrawerMode = LeftDrawerMode.CATEGORIES
-                                    interactionTick++
-                                    true
-                                }
-                                leftDrawerMode == LeftDrawerMode.CATEGORIES -> true
-                                else -> false
-                            }
-                        }
-                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                            when {
-                                leftDrawerMode == LeftDrawerMode.CHANNELS -> {
-                                    leftDrawerMode = LeftDrawerMode.NONE
-                                    runCatching { rootFocus.requestFocus() }
-                                    true
-                                }
-                                leftDrawerMode == LeftDrawerMode.CATEGORIES -> {
-                                    leftDrawerMode = LeftDrawerMode.CHANNELS
-                                    interactionTick++
-                                    true
-                                }
-                                else -> false
-                            }
-                        }
-                        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
-                            if (!showBottomOverlay && leftDrawerMode == LeftDrawerMode.NONE) {
-                                showBottomOverlay = true
-                                interactionTick++
+                    KeyEvent.KEYCODE_DPAD_UP -> {
+                        when (downStep) {
+                            // Full screen: Up does NOTHING (never changes channel)
+                            0 -> true
+                            // Step 1 -> hide everything back to full screen
+                            1 -> {
+                                downStep = 0
                                 true
-                            } else false
+                            }
+                            // Step 4 -> 3 -> 2 -> 1
+                            else -> {
+                                downStep -= 1
+                                true
+                            }
                         }
-                        else -> false
                     }
-                } else false
+                    KeyEvent.KEYCODE_DPAD_DOWN -> {
+                        when (downStep) {
+                            0 -> {
+                                zapToastVisible = false
+                                downStep = 1
+                            }
+                            1 -> downStep = 2
+                            2 -> {
+                                stripCategory = currentChannel.category.ifBlank { "General" }
+                                downStep = 3
+                            }
+                            3 -> downStep = 4
+                            else -> interactionTick++
+                        }
+                        true
+                    }
+                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+                        when (downStep) {
+                            // Full screen: switch to previous channel (across categories, wraps around)
+                            0 -> {
+                                zapAll(-1, keepStep = 0, showToast = true)
+                                true
+                            }
+                            // Step 1 (Menu): let D-pad Left move focus across the menu buttons
+                            1 -> false
+                            // Step 2 (Recent): move left to previous running channel
+                            2 -> {
+                                stepRecent(-1)
+                                true
+                            }
+                            // Step 3 (Category): move left within category; STOPS at first channel
+                            3 -> {
+                                stepCategory(-1)
+                                true
+                            }
+                            // Step 4 (All): move left across all channels
+                            4 -> {
+                                zapAll(-1, keepStep = 4, showToast = false)
+                                true
+                            }
+                            else -> false
+                        }
+                    }
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                        when (downStep) {
+                            // Full screen: switch to next channel (continues to next category, wraps around)
+                            0 -> {
+                                zapAll(1, keepStep = 0, showToast = true)
+                                true
+                            }
+                            // Step 1 (Menu): let D-pad Right move focus across the menu buttons
+                            1 -> false
+                            // Step 2 (Recent): switch to next recent channel; running channel slides LEFT
+                            2 -> {
+                                stepRecent(1)
+                                true
+                            }
+                            // Step 3 (Category): move right within category; past last channel -> NEXT category
+                            3 -> {
+                                stepCategory(1)
+                                true
+                            }
+                            // Step 4 (All): move right across all channels
+                            4 -> {
+                                zapAll(1, keepStep = 4, showToast = false)
+                                true
+                            }
+                            else -> false
+                        }
+                    }
+                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                        when (downStep) {
+                            0 -> {
+                                zapToastVisible = false
+                                downStep = 1
+                                true
+                            }
+                            1 -> false // Let focused menu button click normally
+                            else -> {
+                                // Hide back to full screen cleanly when confirming current playing channel
+                                downStep = 0
+                                true
+                            }
+                        }
+                    }
+                    else -> false
+                }
             }
     ) {
         // Non-focusable video surface so D-pad events always reach our player controller
@@ -352,6 +517,49 @@ fun IptvPlayerScreen(
             modifier = Modifier.fillMaxSize()
         )
 
+        // Minimal corner channel toast when zapping in full screen (downStep == 0)
+        AnimatedVisibility(
+            visible = zapToastVisible && downStep == 0 && playerError == null,
+            enter = fadeIn(tween(140)),
+            exit = fadeOut(tween(220)),
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(24.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xD80A0A10))
+                    .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(accent)
+                )
+                Column {
+                    Text(
+                        text = currentChannel.name,
+                        color = CinemaText,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${currentChannel.category} · ${activeAllIdx + 1}/${orderedByCategory.size}",
+                        color = CinemaMuted,
+                        fontSize = 11.sp,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+
         // Error card
         if (playerError != null) {
             Box(
@@ -362,364 +570,262 @@ fun IptvPlayerScreen(
                     .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(14.dp))
                     .padding(24.dp)
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
                     Text(text = playerError!!, color = CinemaText, fontSize = 14.sp)
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        TvActionButton(label = "Retry", primary = true, accent = accent, onClick = { playChannel(currentChannel) })
-                        TvActionButton(label = "Related", onClick = { showBottomOverlay = true })
+                        TvActionButton(
+                            label = "Retry",
+                            primary = true,
+                            accent = accent,
+                            onClick = { playChannel(currentChannel, keepStep = 0) }
+                        )
+                        TvActionButton(
+                            label = "Next Channel",
+                            onClick = { zapAll(1, keepStep = 0) }
+                        )
                         TvActionButton(label = "Close", onClick = onClose)
                     }
                 }
             }
         }
 
-        // Bottom YouTube-TV Overlay: Controls + 2-Row Related Channels (MAX HALF OF SCREEN)
+        // Stepped Bottom Overlay (Step 1: Menu | Step 2: Recent | Step 3: Category | Step 4: All Channels)
         AnimatedVisibility(
-            visible = showBottomOverlay,
-            enter = slideInVertically(tween(190)) { it } + fadeIn(tween(180)),
-            exit = slideOutVertically(tween(180)) { it } + fadeOut(tween(150)),
+            visible = downStep > 0,
+            enter = slideInVertically(tween(180)) { it / 2 } + fadeIn(tween(160)),
+            exit = slideOutVertically(tween(170)) { it / 2 } + fadeOut(tween(140)),
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .fillMaxWidth()
-                .fillMaxHeight(0.50f)
         ) {
             Column(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .fillMaxWidth()
                     .background(
                         Brush.verticalGradient(
-                            colors = listOf(Color(0x00000000), Color(0xD907070A), Color(0xF807070A))
+                            colors = listOf(Color(0x00000000), Color(0xDC07070B), Color(0xFA07070B))
                         )
                     )
-                    .padding(horizontal = 24.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.Bottom
+                    .padding(horizontal = 24.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Top controls & channel info row
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .onFocusChanged { controlsRowFocused = it.hasFocus },
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text(
-                            text = currentChannel.name,
-                            color = CinemaText,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "${currentChannel.playlistName} · ${currentChannel.category}" +
-                                if (epg != null) " · ${epg.now.title} (${CatalogData.formatTimeRange(epg.now.startMs, epg.now.stopMs)})"
-                                else " · Up: hide · Left: categories",
-                            color = CinemaMuted,
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TvActionButton(
-                            label = if (isPlaying) "Pause" else "Play",
-                            primary = true,
-                            accent = accent,
-                            onClick = {
-                                exoPlayer.playWhenReady = !exoPlayer.playWhenReady
-                                interactionTick++
-                            },
-                            modifier = Modifier.focusRequester(firstControlFocus)
-                        )
-                        TvActionButton(
-                            label = if (isFav) "★ Favorited" else "☆ Favorite",
-                            primary = isFav,
-                            accent = Color(0xFFD97706),
-                            onClick = {
-                                onToggleFavorite(currentChannel.id)
-                                interactionTick++
-                            }
-                        )
-                        TvActionButton(
-                            label = "Not Favorite",
-                            onClick = {
-                                val hiddenId = currentChannel.id
-                                val remaining = queue.filterNot { it.id == hiddenId }
-                                onHideChannel(hiddenId)
-                                if (remaining.isNotEmpty()) playChannel(remaining.first())
-                                else onClose()
-                            }
-                        )
-                        TvActionButton(
-                            label = "Categories",
-                            onClick = {
-                                showBottomOverlay = false
-                                drawerCategory = currentChannel.category
-                                leftDrawerMode = LeftDrawerMode.CHANNELS
-                                interactionTick++
-                            }
-                        )
-                        TvActionButton(label = "Hide", onClick = { hideAllOverlays() })
-                        TvActionButton(label = "Exit", onClick = onClose)
-                    }
-                }
-
-                if (epg != null) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 6.dp)
-                            .height(3.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(Color.White.copy(alpha = 0.24f))
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxHeight()
-                                .fillMaxWidth(epg.progressFraction)
-                                .background(accent)
-                        )
-                    }
-                }
-
-                // 2-Row Related Channels (Same name -> Same category -> More channels, with Load More)
-                if (relatedItems.isNotEmpty()) {
+                // Step 1: Compact Menu Bar (always visible on Step 1; shows subtle info header on Steps 2–4)
+                if (downStep == 1) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 10.dp, bottom = 6.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "Related Channels",
-                            color = CinemaText,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = "Showing ${minOf(relatedLimit, relatedItems.size)} of ${relatedItems.size} · Press Up to hide",
-                            color = CinemaMuted,
-                            fontSize = 10.sp
-                        )
-                    }
-
-                    LazyHorizontalGrid(
-                        rows = GridCells.Fixed(2),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f, fill = true),
-                        contentPadding = PaddingValues(vertical = 2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        items(relatedItems.take(relatedLimit), key = { it.first.id }) { (ch, reason) ->
-                            RelatedMiniCard(
-                                channel = ch,
-                                reason = reason,
-                                epg = CatalogData.findEpgSnapshot(ch, epgMap),
-                                accent = accent,
-                                onClick = { playChannel(ch) }
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                text = currentChannel.name,
+                                color = CinemaText,
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${currentChannel.playlistName} · ${currentChannel.category}" +
+                                    if (epg != null) " · ${epg.now.title} (${CatalogData.formatTimeRange(epg.now.startMs, epg.now.stopMs)})"
+                                    else " · Up: hide · Down: recent channels",
+                                color = CinemaMuted,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
-
-                        if (relatedItems.size > relatedLimit) {
-                            item(key = "load_more_related") {
-                                var focused by remember { mutableStateOf(false) }
-                                Box(
-                                    modifier = Modifier
-                                        .width(136.dp)
-                                        .fillMaxHeight()
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(if (focused) Color(0xFF333340) else Color(0xFF1A1A22))
-                                        .border(
-                                            width = if (focused) 2.dp else 1.dp,
-                                            color = if (focused) Color.White else Color.White.copy(alpha = 0.16f),
-                                            shape = RoundedCornerShape(8.dp)
-                                        )
-                                        .onFocusChanged { focused = it.isFocused }
-                                        .focusable()
-                                        .clickable {
-                                            relatedLimit += 16
-                                            interactionTick++
-                                        },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                        Text(
-                                            text = "Load More",
-                                            color = CinemaText,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                        Text(
-                                            text = "${relatedItems.size - relatedLimit} left",
-                                            color = CinemaMuted,
-                                            fontSize = 10.sp
-                                        )
-                                    }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TvActionButton(
+                                label = if (isPlaying) "Pause" else "Play",
+                                primary = true,
+                                accent = accent,
+                                onClick = {
+                                    exoPlayer.playWhenReady = !exoPlayer.playWhenReady
+                                    interactionTick++
+                                },
+                                modifier = Modifier.focusRequester(firstControlFocus)
+                            )
+                            TvActionButton(
+                                label = if (isFav) "★ Favorited" else "☆ Favorite",
+                                primary = isFav,
+                                accent = Color(0xFFD97706),
+                                onClick = {
+                                    onToggleFavorite(currentChannel.id)
+                                    interactionTick++
                                 }
-                            }
+                            )
+                            TvActionButton(
+                                label = "Not Favorite",
+                                onClick = {
+                                    val hiddenId = currentChannel.id
+                                    val remaining = queue.filterNot { it.id == hiddenId }
+                                    onHideChannel(hiddenId)
+                                    if (remaining.isNotEmpty()) playChannel(remaining.first(), keepStep = 0)
+                                    else onClose()
+                                }
+                            )
+                            TvActionButton(label = "Exit", onClick = onClose)
+                        }
+                    }
+
+                    if (epg != null) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(3.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(Color.White.copy(alpha = 0.24f))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .fillMaxWidth(epg.progressFraction)
+                                    .background(accent)
+                            )
                         }
                     }
                 }
-            }
-        }
 
-        // Left-side Category > Channel List Drawer (1st Left: same category list, 2nd Left: All > Categories list)
-        AnimatedVisibility(
-            visible = leftDrawerMode != LeftDrawerMode.NONE,
-            enter = slideInHorizontally(tween(190)) { -it } + fadeIn(tween(180)),
-            exit = slideOutHorizontally(tween(180)) { -it } + fadeOut(tween(150)),
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .fillMaxHeight()
-                .width(310.dp)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color(0xF00B0B11))
-                    .border(1.dp, Color.White.copy(alpha = 0.14f))
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                // Breadcrumb header: All > Category > Channel list
-                val breadcrumb = if (leftDrawerMode == LeftDrawerMode.CATEGORIES) {
-                    "All > Categories"
-                } else {
-                    "All > $drawerCategory > Channel list"
+                // Step 2: Recent Strip (Running channel anchored; next recent on RIGHT; switched channels move LEFT)
+                if (downStep == 2) {
+                    StripHeader(
+                        title = "Recent Channels",
+                        meta = "${activeRecentIdx + 1} / ${recentStripChannels.size} · ← prev · → next · ↑ menu · ↓ category",
+                        accent = accent
+                    )
+                    LazyRow(
+                        state = recentRowState,
+                        contentPadding = PaddingValues(vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        itemsIndexed(recentStripChannels, key = { _, ch -> "rec_${ch.id}" }) { idx, ch ->
+                            val isRunning = ch.id == currentChannel.id
+                            val badge = when {
+                                isRunning -> "PLAYING"
+                                idx < activeRecentIdx -> "LEFT"
+                                else -> "NEXT"
+                            }
+                            StripChannelCard(
+                                channel = ch,
+                                isRunning = isRunning,
+                                badge = badge,
+                                epg = CatalogData.findEpgSnapshot(ch, epgMap),
+                                accent = accent,
+                                onClick = {
+                                    sessionIdx = idx
+                                    playChannel(ch, keepStep = 2, showToastIfHidden = false, updateTapeFromJump = false)
+                                }
+                            )
+                        }
+                    }
                 }
-                Text(
-                    text = breadcrumb,
-                    color = accent,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
 
+                // Step 3: Category Strip (Stops at FIRST channel on Left; continues to NEXT category past Last on Right)
+                if (downStep == 3) {
+                    val atFirst = activeCategoryIdx == 0
+                    val catHint = if (atFirst) "At first channel" else "← prev"
+                    StripHeader(
+                        title = "Category · $stripCategory",
+                        meta = "${activeCategoryIdx + 1} / ${categoryChannels.size} · $catHint · → next / next category · ↑ recent · ↓ all",
+                        accent = accent
+                    )
+                    LazyRow(
+                        state = categoryRowState,
+                        contentPadding = PaddingValues(vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        itemsIndexed(categoryChannels, key = { _, ch -> "cat_${ch.id}" }) { idx, ch ->
+                            val isRunning = ch.id == currentChannel.id
+                            val badge = when {
+                                isRunning -> "PLAYING"
+                                idx == 0 -> "FIRST"
+                                idx == categoryChannels.lastIndex -> "LAST"
+                                else -> null
+                            }
+                            StripChannelCard(
+                                channel = ch,
+                                isRunning = isRunning,
+                                badge = badge,
+                                epg = CatalogData.findEpgSnapshot(ch, epgMap),
+                                accent = accent,
+                                onClick = {
+                                    playChannel(ch, keepStep = 3, showToastIfHidden = false, updateTapeFromJump = true)
+                                }
+                            )
+                        }
+                    }
+                }
+
+                // Step 4: All Channels Strip (ordered across every category)
+                if (downStep == 4) {
+                    StripHeader(
+                        title = "All Channels · ${currentChannel.category}",
+                        meta = "${activeAllIdx + 1} / ${orderedByCategory.size} · ← / → switch · ↑ category",
+                        accent = accent
+                    )
+                    LazyRow(
+                        state = allRowState,
+                        contentPadding = PaddingValues(vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        itemsIndexed(orderedByCategory, key = { _, ch -> "all_${ch.id}" }) { _, ch ->
+                            val isRunning = ch.id == currentChannel.id
+                            StripChannelCard(
+                                channel = ch,
+                                isRunning = isRunning,
+                                badge = if (isRunning) "PLAYING" else ch.category,
+                                epg = CatalogData.findEpgSnapshot(ch, epgMap),
+                                accent = accent,
+                                onClick = {
+                                    playChannel(ch, keepStep = 4, showToastIfHidden = false, updateTapeFromJump = true)
+                                }
+                            )
+                        }
+                    }
+                }
+
+                // Subtle 4-step indicator bar
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                    horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = if (leftDrawerMode == LeftDrawerMode.CATEGORIES) "All Categories" else drawerCategory,
-                        color = CinemaText,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Text(
-                        text = if (leftDrawerMode == LeftDrawerMode.CHANNELS) "← All · → Hide" else "→ Back",
-                        color = CinemaMuted,
-                        fontSize = 10.sp
-                    )
-                }
-
-                if (leftDrawerMode == LeftDrawerMode.CATEGORIES) {
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(categoryList.size, key = { categoryList[it].first }) { idx ->
-                            val (catName, count) = categoryList[idx]
-                            val isCurrent = catName == drawerCategory
-                            var focused by remember { mutableStateOf(false) }
-                            Row(
+                    val labels = listOf("Menu", "Recent", "Category", "All")
+                    labels.forEachIndexed { i, label ->
+                        val stepNum = i + 1
+                        val active = downStep == stepNum
+                        Row(
+                            modifier = Modifier
+                                .padding(horizontal = 8.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable {
+                                    if (stepNum == 3) stripCategory = currentChannel.category.ifBlank { "General" }
+                                    downStep = stepNum
+                                    interactionTick++
+                                }
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Box(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .then(if (idx == 0) Modifier.focusRequester(firstDrawerFocus) else Modifier)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(
-                                        when {
-                                            focused -> Color(0xFF313140)
-                                            isCurrent -> accent.copy(alpha = 0.24f)
-                                            else -> Color.White.copy(alpha = 0.05f)
-                                        }
-                                    )
-                                    .border(
-                                        width = if (focused) 2.dp else if (isCurrent) 1.dp else 0.dp,
-                                        color = if (focused) Color.White else if (isCurrent) accent.copy(alpha = 0.65f) else Color.Transparent,
-                                        shape = RoundedCornerShape(8.dp)
-                                    )
-                                    .onFocusChanged { focused = it.isFocused }
-                                    .focusable()
-                                    .clickable {
-                                        drawerCategory = catName
-                                        leftDrawerMode = LeftDrawerMode.CHANNELS
-                                        interactionTick++
-                                    }
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = if (catName == "All") "All Channels" else catName,
-                                    color = Color.White,
-                                    fontSize = 13.sp,
-                                    fontWeight = if (isCurrent || focused) FontWeight.Bold else FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Text(
-                                    text = "$count",
-                                    color = CinemaMuted,
-                                    fontSize = 11.sp
-                                )
-                            }
-                        }
-                    }
-                } else {
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        items(drawerChannels.size, key = { drawerChannels[it].id }) { idx ->
-                            val ch = drawerChannels[idx]
-                            val isActive = ch.id == currentChannel.id
-                            var focused by remember { mutableStateOf(false) }
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .then(if (idx == 0) Modifier.focusRequester(firstDrawerFocus) else Modifier)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(
-                                        when {
-                                            focused -> Color(0xFF313140)
-                                            isActive -> accent.copy(alpha = 0.28f)
-                                            else -> Color.White.copy(alpha = 0.04f)
-                                        }
-                                    )
-                                    .border(
-                                        width = if (focused) 2.dp else if (isActive) 1.dp else 0.dp,
-                                        color = if (focused) Color.White else if (isActive) accent.copy(alpha = 0.7f) else Color.Transparent,
-                                        shape = RoundedCornerShape(8.dp)
-                                    )
-                                    .onFocusChanged { focused = it.isFocused }
-                                    .focusable()
-                                    .clickable { playChannel(ch) }
-                                    .padding(horizontal = 12.dp, vertical = 8.dp)
-                            ) {
-                                Text(
-                                    text = ch.name,
-                                    color = Color.White,
-                                    fontSize = 13.sp,
-                                    fontWeight = if (isActive || focused) FontWeight.Bold else FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = buildString {
-                                        append(ch.playlistName)
-                                        if (ch.latencyMs != null) append(" · ${ch.latencyMs}ms")
-                                        if (isActive) append(" · Playing")
-                                    },
-                                    color = if (isActive) Color.White.copy(alpha = 0.85f) else CinemaMuted,
-                                    fontSize = 10.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
+                                    .size(if (active) 7.dp else 5.dp)
+                                    .clip(CircleShape)
+                                    .background(if (active) accent else Color.White.copy(alpha = 0.28f))
+                            )
+                            Text(
+                                text = label,
+                                color = if (active) Color.White else CinemaMuted,
+                                fontSize = 10.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
+                            )
                         }
                     }
                 }
@@ -729,42 +835,83 @@ fun IptvPlayerScreen(
 }
 
 @Composable
-private fun RelatedMiniCard(
+private fun StripHeader(
+    title: String,
+    meta: String,
+    accent: Color
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.weight(1f)
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(4.dp)
+                    .height(14.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(accent)
+            )
+            Text(
+                text = title,
+                color = CinemaText,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Text(
+            text = meta,
+            color = CinemaMuted,
+            fontSize = 10.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun StripChannelCard(
     channel: IptvChannel,
-    reason: String,
-    epg: com.cinemahub.tv.data.EpgSnapshot?,
+    isRunning: Boolean,
+    badge: String?,
+    epg: EpgSnapshot?,
     accent: Color,
     onClick: () -> Unit
 ) {
-    var focused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
-        targetValue = if (focused) 1.05f else 1f,
-        animationSpec = tween(durationMillis = 120),
-        label = "rel_scale"
+        targetValue = if (isRunning) 1.07f else 0.96f,
+        animationSpec = tween(durationMillis = 150),
+        label = "strip_scale"
     )
     val seedColor = remember(channel.name) { Color(CatalogData.colorFor(channel.name)) }
 
     Column(
         modifier = Modifier
-            .width(152.dp)
+            .width(156.dp)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
+                alpha = if (isRunning) 1f else 0.84f
             }
-            .onFocusChanged { focused = it.isFocused }
-            .focusable()
             .clickable(onClick = onClick)
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f)
-                .clip(RoundedCornerShape(8.dp))
-                .background(Brush.radialGradient(listOf(seedColor.copy(alpha = 0.42f), Color(0xFF121217))))
+                .height(84.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(Brush.radialGradient(listOf(seedColor.copy(alpha = 0.45f), Color(0xFF121218))))
                 .border(
-                    width = if (focused) 2.5.dp else 1.dp,
-                    color = if (focused) Color.White else Color.White.copy(alpha = 0.14f),
-                    shape = RoundedCornerShape(8.dp)
+                    width = if (isRunning) 2.5.dp else 1.dp,
+                    color = if (isRunning) Color.White else Color.White.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(9.dp)
                 )
         ) {
             if (!channel.logoUrl.isNullOrBlank()) {
@@ -774,28 +921,36 @@ private fun RelatedMiniCard(
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
                         .align(Alignment.Center)
-                        .fillMaxWidth(0.65f)
-                        .fillMaxHeight(0.62f)
+                        .fillMaxWidth(0.64f)
+                        .fillMaxHeight(0.60f)
                 )
             } else {
                 Text(
                     text = CatalogData.initialsFor(channel.name),
                     color = Color.White,
-                    fontSize = 15.sp,
+                    fontSize = 16.sp,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.align(Alignment.Center)
                 )
             }
 
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(4.dp)
-                    .clip(RoundedCornerShape(3.dp))
-                    .background(Color.Black.copy(alpha = 0.78f))
-                    .padding(horizontal = 4.dp, vertical = 1.dp)
-            ) {
-                Text(text = reason, color = Color.White, fontSize = 8.sp, fontWeight = FontWeight.Medium)
+            if (!badge.isNullOrBlank()) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(5.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(if (isRunning) accent else Color.Black.copy(alpha = 0.78f))
+                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                ) {
+                    Text(
+                        text = badge,
+                        color = Color.White,
+                        fontSize = 8.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
             }
 
             if (epg != null) {
@@ -817,12 +972,12 @@ private fun RelatedMiniCard(
         }
         Text(
             text = channel.name,
-            color = if (focused) Color.White else CinemaText,
+            color = if (isRunning) Color.White else CinemaText,
             fontSize = 11.sp,
-            fontWeight = if (focused) FontWeight.Bold else FontWeight.SemiBold,
+            fontWeight = if (isRunning) FontWeight.Bold else FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = 3.dp)
+            modifier = Modifier.padding(top = 4.dp, start = 2.dp, end = 2.dp)
         )
     }
 }

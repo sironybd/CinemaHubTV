@@ -580,6 +580,7 @@ fun CinemaHubApp(
         IptvPlayerScreen(
             initialChannel = ch,
             queue = queue,
+            recentIds = if (wScope == PlaylistScope.INCOGNITO) emptyList() else recentIds,
             favoriteIds = if (wScope == PlaylistScope.INCOGNITO) incFavoriteIds else favoriteIds,
             epgMap = if (wScope == PlaylistScope.INCOGNITO) incEpgMap else epgMap,
             incognito = wScope == PlaylistScope.INCOGNITO,

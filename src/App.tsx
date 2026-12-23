@@ -529,6 +529,7 @@ export default function App() {
             <WatchView
               channel={activeWatch.channel}
               queue={watchQueue}
+              recentIds={activeWatch.scope === 'incognito' ? store.incRecentIds : store.recentIds}
               favorites={activeWatch.scope === 'incognito' ? incFavSet : standardFavSet}
               epgMap={activeWatch.scope === 'incognito' ? store.incEpgMap : store.epgMap}
               nowTick={store.nowTick}
