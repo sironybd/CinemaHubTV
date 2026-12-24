@@ -66,6 +66,7 @@ fun HomeIptvScreen(
     favoriteChannels: List<IptvChannel>,
     recentChannels: List<IptvChannel>,
     frequentChannels: List<IptvChannel>,
+    brandGroups: List<CatalogData.BrandGroup> = emptyList(),
     watchCounts: Map<String, Int>,
     favoriteIds: Set<String>,
     hiddenCount: Int,
@@ -81,6 +82,8 @@ fun HomeIptvScreen(
     showFrequentRow: Boolean = true,
     showRecentRow: Boolean = true,
     showCategoryRows: Boolean = true,
+    customBrandRowsEnabled: Boolean = true,
+    disabledBrandGroups: Set<String> = emptySet(),
     searchQuery: String = "",
     onSearchQueryChange: (String) -> Unit = {},
     onVoiceSearch: () -> Unit = {},
@@ -156,13 +159,19 @@ fun HomeIptvScreen(
         recentChannels.take(CatalogData.MAX_RECENT_DISPLAY)
     }
 
+    val visibleBrandGroups = remember(brandGroups, customBrandRowsEnabled, disabledBrandGroups) {
+        if (!customBrandRowsEnabled) emptyList()
+        else brandGroups.filterNot { disabledBrandGroups.contains(it.key) }
+    }
+
     val anyPersonalRowVisible = activeCategory == "All" && (
         (showFavoritesRow && favoriteChannels.isNotEmpty()) ||
             (showFrequentRow && frequentChannels.isNotEmpty()) ||
-            (showRecentRow && cappedRecent.isNotEmpty())
+            (showRecentRow && cappedRecent.isNotEmpty()) ||
+            visibleBrandGroups.isNotEmpty()
         )
     val anyCategoryRowVisible = showCategoryRows && visibleCategoryNames.isNotEmpty()
-    val allRowsDisabled = !showFavoritesRow && !showFrequentRow && !showRecentRow && !showCategoryRows
+    val allRowsDisabled = !showFavoritesRow && !showFrequentRow && !showRecentRow && !showCategoryRows && !customBrandRowsEnabled
 
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
@@ -222,26 +231,6 @@ fun HomeIptvScreen(
                             total = scanProgress.total,
                             onCancel = onCancelScan
                         )
-                    }
-
-                    if (categories.size > 1) {
-                        LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .focusGroup()
-                                .focusProperties {
-                                    up = searchFocusRequester
-                                }
-                        ) {
-                            items(categories, key = { "chip_$it" }) { cat ->
-                                TvFilterChip(
-                                    label = cat,
-                                    selected = cat == activeCategory,
-                                    onClick = { onSelectCategory(cat) }
-                                )
-                            }
-                        }
                     }
                 }
             }
@@ -377,6 +366,27 @@ fun HomeIptvScreen(
                     }
                 }
 
+                // 3.5. Custom brand-name horizontal shelves (> 5 channels sharing the same leading name)
+                if (activeCategory == "All" && visibleBrandGroups.isNotEmpty()) {
+                    items(visibleBrandGroups, key = { bg -> "shelf_brand_${bg.key}" }) { group ->
+                        HorizontalChannelShelf(
+                            shelfKey = "brand_${group.key}",
+                            title = group.name,
+                            subtitle = "Brand group",
+                            channels = group.channels,
+                            favoriteIds = favoriteIds,
+                            epgMap = epgMap,
+                            nowTick = nowTick,
+                            small = isSmall,
+                            cardWidth = cardWidth,
+                            spacing = spacing,
+                            onWatchChannel = onWatchChannel,
+                            onToggleFavorite = onToggleFavorite,
+                            onLongPress = { ch -> menuTarget = ch to "working" }
+                        )
+                    }
+                }
+
                 // 4. Category horizontal shelves (one scrollable row per category; > 10 channels else "Other")
                 if (showCategoryRows) {
                     if (visibleCategoryNames.isNotEmpty()) {
@@ -427,7 +437,7 @@ fun HomeIptvScreen(
                     item(key = "rows_hidden") {
                         EmptyNoticeCard(
                             title = if (allRowsDisabled) "All Home rows are turned off" else "No channels to show in enabled rows",
-                            message = "Turn on Favorites, Frequently Watched, Recently Watched, or Category Rows in Settings.",
+                            message = "Turn on Favorites, Frequently Watched, Recently Watched, Brand Rows, or Category Rows in Settings.",
                             actionLabel = "Open Settings",
                             onAction = onOpenSettings
                         )

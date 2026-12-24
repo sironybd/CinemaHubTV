@@ -2,7 +2,6 @@ package com.cinemahub.tv.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -27,6 +26,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
+import com.cinemahub.tv.data.CatalogData
 import com.cinemahub.tv.ui.theme.CinemaMuted
 import com.cinemahub.tv.ui.theme.CinemaSurface
 import com.cinemahub.tv.ui.theme.CinemaText
@@ -47,6 +47,9 @@ fun SettingsScreen(
     showHomeFrequent: Boolean,
     showHomeRecent: Boolean,
     showHomeCategories: Boolean,
+    customBrandRowsEnabled: Boolean,
+    brandGroups: List<CatalogData.BrandGroup>,
+    disabledBrandGroups: Set<String>,
     errorSkipSeconds: Int,
     showSkipNowButton: Boolean,
     showStayHereButton: Boolean,
@@ -67,6 +70,9 @@ fun SettingsScreen(
     onToggleHomeFrequent: () -> Unit,
     onToggleHomeRecent: () -> Unit,
     onToggleHomeCategories: () -> Unit,
+    onToggleCustomBrandRows: () -> Unit,
+    onToggleBrandGroup: (String) -> Unit,
+    onEnableAllBrandGroups: () -> Unit,
     onSelectErrorSkipSeconds: (Int) -> Unit,
     onToggleShowSkipNowButton: () -> Unit,
     onToggleShowStayHereButton: () -> Unit,
@@ -111,18 +117,17 @@ fun SettingsScreen(
         "category" to "Category",
         "all" to "All Channels"
     )
+    val skipDelayOptions = listOf(0, 1, 2, 3, 5, 8, 10)
 
+    // No nested focusGroup() wrappers inside FlowRows so D-pad Up/Down moves naturally top-to-bottom.
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 24.dp, vertical = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+            .padding(horizontal = 20.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 text = "Settings",
                 color = CinemaText,
@@ -130,122 +135,169 @@ fun SettingsScreen(
                 fontWeight = FontWeight.Bold
             )
             Text(
-                text = "● Active",
-                color = Color(0xFFFF6B72),
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(Color(0x33E50914))
-                    .border(1.dp, Color(0x99E50914), RoundedCornerShape(6.dp))
-                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                text = "Customize Home rows, custom brand shelves, player controls, error auto-skip, and playlist scanning.",
+                color = CinemaMuted,
+                fontSize = 12.sp,
+                modifier = Modifier.fillMaxWidth()
             )
         }
-        Text(
-            text = "Customize thumbnail size, stream latency limit, auto-scanning, and program guide updates.",
-            color = CinemaMuted,
-            fontSize = 12.sp
-        )
 
         // Thumbnail Size option
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(CinemaSurface)
-                .border(1.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(12.dp))
-                .padding(16.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
-                Text(text = "Thumbnail size", color = CinemaText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                Text(
-                    text = "Medium shows 3 cards per row; Small shows 4 compact cards per row.",
-                    color = CinemaMuted,
-                    fontSize = 12.sp,
-                    modifier = Modifier.padding(top = 2.dp)
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.focusGroup()) {
+        SettingCard {
+            Text(text = "Thumbnail size", color = CinemaText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                text = "Medium shows 3 cards per row; Small shows 4 compact cards per row.",
+                color = CinemaMuted,
+                fontSize = 12.sp,
+                modifier = Modifier.fillMaxWidth()
+            )
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 TvActionButton(
                     label = "Medium",
                     primary = thumbnailSize != "small",
+                    compact = true,
                     onClick = { onSelectThumbnailSize("medium") }
                 )
                 TvActionButton(
                     label = "Small",
                     primary = thumbnailSize == "small",
+                    compact = true,
                     onClick = { onSelectThumbnailSize("small") }
                 )
             }
         }
 
         // Home screen rows ON/OFF
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(CinemaSurface)
-                .border(1.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(12.dp))
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
+        SettingCard {
             Text(text = "Home screen rows", color = CinemaText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             Text(
-                text = "Turn Home screen horizontal shelves on or off. Each row starts with up to 20 channels and loads 10 more as you scroll right.",
+                text = "Turn Home screen horizontal shelves on or off. Rows show up to 20 channels and load 10 more as you scroll right.",
                 color = CinemaMuted,
-                fontSize = 12.sp
+                fontSize = 12.sp,
+                modifier = Modifier.fillMaxWidth()
             )
             FlowRow(
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.focusGroup()
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 TvActionButton(
                     label = "Favorites: ${if (showHomeFavorites) "ON" else "OFF"}",
                     primary = showHomeFavorites,
+                    compact = true,
                     onClick = onToggleHomeFavorites
                 )
                 TvActionButton(
                     label = "Frequently Watched: ${if (showHomeFrequent) "ON" else "OFF"}",
                     primary = showHomeFrequent,
+                    compact = true,
                     onClick = onToggleHomeFrequent
                 )
                 TvActionButton(
                     label = "Recently Watched: ${if (showHomeRecent) "ON" else "OFF"}",
                     primary = showHomeRecent,
+                    compact = true,
                     onClick = onToggleHomeRecent
                 )
                 TvActionButton(
                     label = "Category Rows: ${if (showHomeCategories) "ON" else "OFF"}",
                     primary = showHomeCategories,
+                    compact = true,
                     onClick = onToggleHomeCategories
                 )
             }
         }
 
+        // Custom brand categories (> 5 channels sharing the same leading name)
+        SettingCard {
+            Text(
+                text = "Custom brand categories (> 5 channels)",
+                color = CinemaText,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = "Automatically groups channels with the same leading brand name (e.g. Sony Sab, Sony Mix, Colors HD) into their own Home shelf. Toggle individual brands on or off below.",
+                color = CinemaMuted,
+                fontSize = 12.sp,
+                modifier = Modifier.fillMaxWidth()
+            )
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                TvActionButton(
+                    label = "Brand Rows: ${if (customBrandRowsEnabled) "ON" else "OFF"}",
+                    primary = customBrandRowsEnabled,
+                    compact = true,
+                    onClick = onToggleCustomBrandRows
+                )
+                if (customBrandRowsEnabled && disabledBrandGroups.isNotEmpty()) {
+                    TvActionButton(
+                        label = "Turn All ON",
+                        compact = true,
+                        onClick = onEnableAllBrandGroups
+                    )
+                }
+            }
+            if (customBrandRowsEnabled) {
+                if (brandGroups.isEmpty()) {
+                    Text(
+                        text = "Scan playlists first to detect brand groups with more than 5 matching channels.",
+                        color = CinemaMuted,
+                        fontSize = 11.sp,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                } else {
+                    Text(
+                        text = "Detected brands (${brandGroups.size}):",
+                        color = CinemaMuted,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        brandGroups.forEach { group ->
+                            val enabled = !disabledBrandGroups.contains(group.key)
+                            TvActionButton(
+                                label = "${group.name} (${group.channels.size}): ${if (enabled) "ON" else "OFF"}",
+                                primary = enabled,
+                                compact = true,
+                                onClick = { onToggleBrandGroup(group.key) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // Max Latency filter option
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(CinemaSurface)
-                .border(1.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(12.dp))
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
+        SettingCard {
             Text(text = "Channel latency filter", color = CinemaText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             Text(
-                text = "Working channels are sorted fastest-first. Limit latency to keep only the best-quality streams on Home.",
+                text = "Working channels are sorted fastest-first. Limit latency to keep only the best-responding streams on Home.",
                 color = CinemaMuted,
-                fontSize = 12.sp
+                fontSize = 12.sp,
+                modifier = Modifier.fillMaxWidth()
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.focusGroup()) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 latencyOptions.forEach { (value, label) ->
                     TvActionButton(
                         label = label,
                         primary = maxLatencyMs == value,
+                        compact = true,
                         onClick = { onSelectMaxLatency(value) }
                     )
                 }
@@ -253,15 +305,7 @@ fun SettingsScreen(
         }
 
         // Player Down 4-Step Control Settings
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(CinemaSurface)
-                .border(1.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(12.dp))
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
+        SettingCard {
             Text(
                 text = "Player Down-button controls (4 steps)",
                 color = CinemaText,
@@ -269,23 +313,24 @@ fun SettingsScreen(
                 fontWeight = FontWeight.SemiBold
             )
             Text(
-                text = "Step 1 is always Menu. Customize Step 2, and make Step 3 or Step 4 optional.",
+                text = "Step 1 is fixed to Menu. Choose Step 2, and optionally enable or skip Step 3 and Step 4.",
                 color = CinemaMuted,
-                fontSize = 12.sp
+                fontSize = 12.sp,
+                modifier = Modifier.fillMaxWidth()
             )
-
             Text(text = "Step 1: Menu (Fixed)", color = CinemaText, fontSize = 12.sp, fontWeight = FontWeight.Medium)
 
             Text(text = "Step 2:", color = CinemaMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
             FlowRow(
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.focusGroup()
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 step2Options.forEach { (value, label) ->
                     TvActionButton(
                         label = label,
                         primary = playerStep2Mode == value,
+                        compact = true,
                         onClick = { onSelectPlayerStep2Mode(value) }
                     )
                 }
@@ -293,14 +338,15 @@ fun SettingsScreen(
 
             Text(text = "Step 3 (optional):", color = CinemaMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
             FlowRow(
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.focusGroup()
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 optionalStepOptions.forEach { (value, label) ->
                     TvActionButton(
                         label = label,
                         primary = playerStep3Mode == value,
+                        compact = true,
                         onClick = { onSelectPlayerStep3Mode(value) }
                     )
                 }
@@ -308,14 +354,15 @@ fun SettingsScreen(
 
             Text(text = "Step 4 (optional):", color = CinemaMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
             FlowRow(
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.focusGroup()
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 optionalStepOptions.forEach { (value, label) ->
                     TvActionButton(
                         label = label,
                         primary = playerStep4Mode == value,
+                        compact = true,
                         onClick = { onSelectPlayerStep4Mode(value) }
                     )
                 }
@@ -323,16 +370,7 @@ fun SettingsScreen(
         }
 
         // Stream Error Auto-Skip Delay & Overlay Buttons
-        val skipDelayOptions = listOf(0, 1, 2, 3, 5, 8, 10)
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(CinemaSurface)
-                .border(1.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(12.dp))
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
+        SettingCard {
             Text(
                 text = "Stream error auto-skip",
                 color = CinemaText,
@@ -342,78 +380,78 @@ fun SettingsScreen(
             Text(
                 text = "Choose how long to wait before skipping an unavailable channel, and which buttons appear on the transparent error card.",
                 color = CinemaMuted,
-                fontSize = 12.sp
+                fontSize = 12.sp,
+                modifier = Modifier.fillMaxWidth()
             )
             Text(text = "Skip delay:", color = CinemaMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
             FlowRow(
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.focusGroup()
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 skipDelayOptions.forEach { sec ->
                     TvActionButton(
                         label = if (sec == 0) "Off" else "${sec}s",
                         primary = errorSkipSeconds == sec,
+                        compact = true,
                         onClick = { onSelectErrorSkipSeconds(sec) }
                     )
                 }
             }
             Text(text = "Overlay buttons:", color = CinemaMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
             FlowRow(
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.focusGroup()
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 TvActionButton(
-                    label = if (showSkipNowButton) "\"Skip now\": On" else "\"Skip now\": Off",
+                    label = if (showSkipNowButton) "Skip now: ON" else "Skip now: OFF",
                     primary = showSkipNowButton,
+                    compact = true,
                     onClick = onToggleShowSkipNowButton
                 )
                 TvActionButton(
-                    label = if (showStayHereButton) "\"Stay here\": On" else "\"Stay here\": Off",
+                    label = if (showStayHereButton) "Stay here: ON" else "Stay here: OFF",
                     primary = showStayHereButton,
+                    compact = true,
                     onClick = onToggleShowStayHereButton
                 )
             }
         }
 
         // Dynamic Language Filter
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(CinemaSurface)
-                .border(1.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(12.dp))
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
+        SettingCard {
             Text(text = "Languages", color = CinemaText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             Text(
-                text = "Choose languages detected from your playlists. Unselected languages will be hidden on Home, Search, and watch lists.",
+                text = "Choose languages detected from your playlists. Unselected languages are hidden on Home, Search, and watch lists.",
                 color = CinemaMuted,
-                fontSize = 12.sp
+                fontSize = 12.sp,
+                modifier = Modifier.fillMaxWidth()
             )
             if (availableLanguages.isEmpty()) {
                 Text(
                     text = "Scan playlists first to detect available channel languages.",
                     color = CinemaMuted,
-                    fontSize = 11.sp
+                    fontSize = 11.sp,
+                    modifier = Modifier.fillMaxWidth()
                 )
             } else {
                 FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.focusGroup()
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     TvActionButton(
                         label = "All Languages",
                         primary = selectedLanguages.isEmpty(),
+                        compact = true,
                         onClick = onClearLanguages
                     )
                     availableLanguages.forEach { (lang, count) ->
                         TvActionButton(
                             label = "$lang · $count",
                             primary = selectedLanguages.contains(lang),
+                            compact = true,
                             onClick = { onToggleLanguage(lang) }
                         )
                     }
@@ -431,20 +469,13 @@ fun SettingsScreen(
         }
 
         // Optional Separate 2nd Profile
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(CinemaSurface)
-                .border(1.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(12.dp))
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
+        SettingCard {
             Text(text = "Separate profile (optional)", color = CinemaText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             Text(
                 text = "Create a 2nd profile with your own name and separate playlists, favorites, and watch lists. Hidden from the sidebar until created.",
                 color = CinemaMuted,
-                fontSize = 12.sp
+                fontSize = 12.sp,
+                modifier = Modifier.fillMaxWidth()
             )
             if (!profile2Enabled) {
                 Row(
@@ -461,6 +492,7 @@ fun SettingsScreen(
                     TvActionButton(
                         label = "Create Profile",
                         primary = true,
+                        compact = true,
                         accent = IncognitoAccent,
                         onClick = {
                             onCreateProfile2(newProfileName.trim().ifBlank { "Profile 2" })
@@ -469,45 +501,45 @@ fun SettingsScreen(
                     )
                 }
             } else {
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(text = profile2Name, color = CinemaText, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TvActionButton(
+                        label = "Open $profile2Name",
+                        primary = true,
+                        compact = true,
+                        accent = IncognitoAccent,
+                        onClick = onOpenProfile2
+                    )
+                    if (confirmDeleteProfile) {
                         TvActionButton(
-                            label = "Open",
+                            label = "Confirm Delete",
                             primary = true,
-                            accent = IncognitoAccent,
-                            onClick = onOpenProfile2
+                            compact = true,
+                            accent = Color(0xFFDC2626),
+                            onClick = {
+                                confirmDeleteProfile = false
+                                onDeleteProfile2()
+                            }
                         )
-                        if (confirmDeleteProfile) {
-                            TvActionButton(
-                                label = "Confirm Delete",
-                                primary = true,
-                                accent = Color(0xFFDC2626),
-                                onClick = {
-                                    confirmDeleteProfile = false
-                                    onDeleteProfile2()
-                                }
-                            )
-                            TvActionButton(label = "Cancel", onClick = { confirmDeleteProfile = false })
-                        } else {
-                            TvActionButton(label = "Delete Profile", onClick = { confirmDeleteProfile = true })
-                        }
+                        TvActionButton(label = "Cancel", compact = true, onClick = { confirmDeleteProfile = false })
+                    } else {
+                        TvActionButton(label = "Delete Profile", compact = true, onClick = { confirmDeleteProfile = true })
                     }
                 }
                 Text(text = "Auto-delete if unused for:", color = CinemaMuted, fontSize = 11.sp)
                 FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.focusGroup()
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     autoDeleteOptions.forEach { (days, label) ->
                         TvActionButton(
                             label = label,
                             primary = profile2AutoDeleteDays == days,
+                            compact = true,
                             accent = IncognitoAccent,
                             onClick = { onSetProfile2AutoDeleteDays(days) }
                         )
@@ -517,15 +549,7 @@ fun SettingsScreen(
         }
 
         // Channel scan schedule
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(CinemaSurface)
-                .border(1.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(12.dp))
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
+        SettingCard {
             val scanStatusText = if (lastScanAt > 0L) {
                 val daysAgo = ((System.currentTimeMillis() - lastScanAt) / 86_400_000L).coerceAtLeast(0L)
                 val agoText = if (daysAgo == 0L) "Today" else "${daysAgo}d ago"
@@ -539,45 +563,40 @@ fun SettingsScreen(
                 "Not scanned yet"
             }
 
-            Row(
+            Text(text = "Channel scan schedule", color = CinemaText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                text = "Choose when playlists verify live channels. $scanStatusText",
+                color = CinemaMuted,
+                fontSize = 12.sp,
+                modifier = Modifier.fillMaxWidth()
+            )
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
-                    Text(text = "Channel scan schedule", color = CinemaText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        text = "Choose when playlists verify live channels. $scanStatusText",
-                        color = CinemaMuted,
-                        fontSize = 12.sp,
-                        modifier = Modifier.padding(top = 2.dp)
-                    )
-                }
                 TvActionButton(
                     label = if (isScanning) "Scanning..." else "Re-scan now",
                     primary = true,
+                    compact = true,
                     onClick = onRescanAll
                 )
-            }
-
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.focusGroup()
-            ) {
                 TvActionButton(
                     label = "First time only",
                     primary = scanMode == "first_time",
+                    compact = true,
                     onClick = { onSelectScanMode("first_time") }
                 )
                 TvActionButton(
                     label = "Every launch",
                     primary = scanMode == "on_launch",
+                    compact = true,
                     onClick = { onSelectScanMode("on_launch") }
                 )
                 TvActionButton(
                     label = "Every ${scanIntervalDays}d",
                     primary = scanMode == "every_n_days",
+                    compact = true,
                     onClick = { onSelectScanMode("every_n_days") }
                 )
             }
@@ -585,23 +604,26 @@ fun SettingsScreen(
             if (scanMode == "every_n_days") {
                 Text(text = "Choose interval (days):", color = CinemaMuted, fontSize = 11.sp)
                 FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.focusGroup()
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     listOf(1, 2, 3, 7, 14, 30).forEach { d ->
                         TvActionButton(
                             label = "${d}d",
                             primary = scanIntervalDays == d,
+                            compact = true,
                             onClick = { onSetScanIntervalDays(d) }
                         )
                     }
                     TvActionButton(
                         label = "-1d",
+                        compact = true,
                         onClick = { onSetScanIntervalDays((scanIntervalDays - 1).coerceAtLeast(1)) }
                     )
                     TvActionButton(
                         label = "+1d",
+                        compact = true,
                         onClick = { onSetScanIntervalDays((scanIntervalDays + 1).coerceAtMost(365)) }
                     )
                 }
@@ -622,34 +644,35 @@ fun SettingsScreen(
             onAction = onResetDefaultPlaylists
         )
 
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(CinemaSurface)
-                .border(1.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(12.dp))
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
+        SettingCard {
             Text(text = "Google TV Remote & Voice Tips", color = CinemaText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-            Text(text = "Search uses your TV's default on-screen keyboard and Google TV voice search.", color = CinemaMuted, fontSize = 12.sp)
-            Text(text = "Full screen: Left / Right switches channels across categories; Up does nothing.", color = CinemaMuted, fontSize = 12.sp)
-            Text(text = "Down steps through your configured Menu, Step 2, Step 3, and Step 4 strips; Up steps back or hides.", color = CinemaMuted, fontSize = 12.sp)
+            Text(text = "Press Left to expand the navigation rail; press Right or Back to collapse it.", color = CinemaMuted, fontSize = 12.sp, modifier = Modifier.fillMaxWidth())
+            Text(text = "Search uses your TV's default on-screen keyboard and Google TV voice search.", color = CinemaMuted, fontSize = 12.sp, modifier = Modifier.fillMaxWidth())
+            Text(text = "Full screen: Left / Right switches channels in your active list; Down steps through Menu, Step 2, Step 3, and Step 4.", color = CinemaMuted, fontSize = 12.sp, modifier = Modifier.fillMaxWidth())
         }
 
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(CinemaSurface)
-                .border(1.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(12.dp))
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
+        SettingCard {
             Text(text = "About & Developer", color = CinemaText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             Text(text = "Credit: Shahidul Islam", color = CinemaMuted, fontSize = 12.sp)
             Text(text = "Contact: sirony15@gmail.com", color = CinemaText, fontSize = 12.sp, fontWeight = FontWeight.Medium)
         }
+    }
+}
+
+@Composable
+private fun SettingCard(
+    content: @Composable () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(CinemaSurface)
+            .border(1.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(10.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        content()
     }
 }
 
@@ -664,17 +687,22 @@ private fun SettingRowCard(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(10.dp))
             .background(CinemaSurface)
-            .border(1.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(12.dp))
-            .padding(16.dp),
+            .border(1.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(10.dp))
+            .padding(14.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
+        Column(modifier = Modifier.weight(1f).padding(end = 14.dp)) {
             Text(text = title, color = CinemaText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-            Text(text = subtitle, color = CinemaMuted, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
+            Text(
+                text = subtitle,
+                color = CinemaMuted,
+                fontSize = 12.sp,
+                modifier = Modifier.fillMaxWidth().padding(top = 2.dp)
+            )
         }
-        TvActionButton(label = actionLabel, primary = primary, onClick = onAction)
+        TvActionButton(label = actionLabel, primary = primary, compact = true, onClick = onAction)
     }
 }

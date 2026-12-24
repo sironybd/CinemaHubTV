@@ -29,6 +29,7 @@ import {
   MAX_RECENT_DISPLAY,
   REPO_URL,
   buildDisplayCategories,
+  detectBrandGroups,
   getDisplayCategory,
 } from './data/defaultPlaylists';
 import { useIptvStore } from './hooks/useIptvStore';
@@ -100,10 +101,20 @@ export default function App() {
 
   const categories = useMemo(() => ['All', ...displayCategories], [displayCategories]);
 
-  const activeCategory =
-    selectedCategory === 'All' || categories.includes(selectedCategory)
-      ? selectedCategory
-      : 'All';
+  const activeCategory = 'All';
+
+  const detectedBrandGroups = useMemo(
+    () => detectBrandGroups(latencyFilteredWorking),
+    [latencyFilteredWorking]
+  );
+  const disabledBrandSet = useMemo(
+    () => new Set(store.disabledBrandGroups.map((k) => k.toLowerCase())),
+    [store.disabledBrandGroups]
+  );
+  const visibleBrandGroups = useMemo(() => {
+    if (!store.customBrandRowsEnabled) return [];
+    return detectedBrandGroups.filter((g) => !disabledBrandSet.has(g.key));
+  }, [detectedBrandGroups, disabledBrandSet, store.customBrandRowsEnabled]);
 
   const filteredHomeWorking = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -615,32 +626,9 @@ export default function App() {
                 </div>
               )}
 
-              {/* HOME (YouTube-style working-only front page with row caps & direct EPG on thumbnails) */}
+              {/* HOME (YouTube TV-style working-only front page with row caps & direct EPG on thumbnails) */}
               {nav === 'home' && (
                 <div className="space-y-6">
-                  {/* Interactive category filter strip */}
-                  {categories.length > 1 && (
-                    <div className="tv-row-scroll flex items-center gap-2 overflow-x-auto pb-1">
-                      {categories.map((cat) => {
-                        const active = activeCategory === cat;
-                        return (
-                          <button
-                            key={cat}
-                            type="button"
-                            onClick={() => setSelectedCategory(cat)}
-                            className={`whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
-                              active
-                                ? 'bg-[#f5f5f7] text-[#0a0a0c]'
-                                : 'bg-white/8 text-[#d4d4dc] hover:bg-white/14 hover:text-white'
-                            }`}
-                          >
-                            {cat}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-
                   {/* Active search query results grid */}
                   {searchQuery.trim() ? (
                     <section className="space-y-3">
@@ -763,6 +751,23 @@ export default function App() {
                         />
                       )}
 
+                      {/* 3.5. Custom brand-name horizontal shelves (> 5 channels sharing the same leading name) */}
+                      {activeCategory === 'All' &&
+                        visibleBrandGroups.map((group) => (
+                          <ChannelShelf
+                            key={`shelf-brand-${group.key}`}
+                            title={group.name}
+                            channels={group.channels}
+                            favorites={standardFavSet}
+                            epgMap={store.epgMap}
+                            nowTick={store.nowTick}
+                            size={store.thumbnailSize}
+                            onHide={(id) => store.hideChannel('standard', id)}
+                            onWatch={(c) => openWatch(c, 'standard')}
+                            onToggleFavorite={(id) => store.toggleFavorite('standard', id)}
+                          />
+                        ))}
+
                       {/* 4. Category horizontal shelves (one scrollable row per category; > 10 channels else Other) */}
                       {store.showHomeCategories && visibleCategoryNames.length > 0 ? (
                         visibleCategoryNames.map((cat) => {
@@ -786,7 +791,8 @@ export default function App() {
                           activeCategory === 'All' &&
                           ((store.showHomeFavorites && store.favoriteChannels.length > 0) ||
                             (store.showHomeFrequent && frequentWorking.length > 0) ||
-                            (store.showHomeRecent && recentWorking.length > 0))
+                            (store.showHomeRecent && recentWorking.length > 0) ||
+                            visibleBrandGroups.length > 0)
                         ) ? (
                         <div className="rounded-xl bg-[#141418] px-6 py-14 text-center ring-1 ring-white/5">
                           <Tv className="mx-auto h-9 w-9 text-white/35" />
@@ -794,7 +800,8 @@ export default function App() {
                             {!store.showHomeFavorites &&
                             !store.showHomeFrequent &&
                             !store.showHomeRecent &&
-                            !store.showHomeCategories
+                            !store.showHomeCategories &&
+                            !store.customBrandRowsEnabled
                               ? 'All Home rows are turned off'
                               : store.scanProgress.active
                               ? 'Scanning your playlists for live channels...'
@@ -806,8 +813,9 @@ export default function App() {
                             {!store.showHomeFavorites &&
                             !store.showHomeFrequent &&
                             !store.showHomeRecent &&
-                            !store.showHomeCategories
-                              ? 'Turn on Favorites, Frequently watched, Recently watched, or Category rows in Settings.'
+                            !store.showHomeCategories &&
+                            !store.customBrandRowsEnabled
+                              ? 'Turn on Favorites, Frequently watched, Recently watched, Brand rows, or Category rows in Settings.'
                               : store.scanProgress.active
                               ? 'Fastest working channels appear here first. Live show info shows directly on each thumbnail when guide data is available.'
                               : filteredOutByLatency > 0
@@ -818,7 +826,8 @@ export default function App() {
                             {!store.showHomeFavorites &&
                             !store.showHomeFrequent &&
                             !store.showHomeRecent &&
-                            !store.showHomeCategories ? (
+                            !store.showHomeCategories &&
+                            !store.customBrandRowsEnabled ? (
                               <button
                                 type="button"
                                 onClick={() => handleNavigate('settings')}
@@ -1069,12 +1078,9 @@ export default function App() {
                 <div className="max-w-3xl space-y-5">
                   <div className="flex flex-wrap items-center gap-3">
                     <h1 className="font-display text-2xl font-bold text-white">Settings</h1>
-                    <span className="rounded-md bg-[#e50914]/20 px-2.5 py-0.5 text-[11px] font-bold text-[#ff6b72] shadow-[0_0_12px_rgba(229,9,20,0.45)] ring-1 ring-[#e50914]/60">
-                      ● Active
-                    </span>
                   </div>
                   <p className="mt-1 text-sm text-[#a6a6b2]">
-                    Customize thumbnail size, stream latency limit, scanning, and Android TV downloads.
+                    Customize Home rows, custom brand shelves, player controls, error auto-skip, and playlist scanning.
                   </p>
 
                   <div className="divide-y divide-white/8 overflow-hidden rounded-xl bg-[#141418] ring-1 ring-white/5">
@@ -1173,16 +1179,80 @@ export default function App() {
                             key={item.label}
                             type="button"
                             onClick={item.toggle}
-                            className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ring-1 ${
+                            className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ring-1 focus-visible:bg-[#f1f1f1] focus-visible:text-[#0f0f0f] focus-visible:ring-white focus-visible:outline-none ${
                               item.active
                                 ? 'bg-[#e50914] text-white ring-[#e50914]'
-                                : 'bg-[#0a0a0c] text-[#d4d4dc] ring-white/10 hover:bg-white/8'
+                                : 'bg-[#212128] text-[#e4e4ec] ring-white/10 hover:bg-white/14'
                             }`}
                           >
                             {item.label}: {item.active ? 'ON' : 'OFF'}
                           </button>
                         ))}
                       </div>
+                    </div>
+
+                    {/* Custom brand categories (> 5 channels sharing the same leading name) */}
+                    <div className="flex flex-col gap-3 p-4">
+                      <div>
+                        <p className="text-sm font-semibold text-white">Custom brand categories (&gt; 5 channels)</p>
+                        <p className="text-xs text-[#9b9ba8]">
+                          Automatically groups channels with the same leading brand name (e.g. Sony Sab, Sony Mix, Colors HD) into their own Home shelf. Toggle each brand on or off individually.
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() => store.setCustomBrandRowsEnabled(!store.customBrandRowsEnabled)}
+                          className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ring-1 focus-visible:bg-[#f1f1f1] focus-visible:text-[#0f0f0f] focus-visible:ring-white focus-visible:outline-none ${
+                            store.customBrandRowsEnabled
+                              ? 'bg-[#e50914] text-white ring-[#e50914]'
+                              : 'bg-[#212128] text-[#e4e4ec] ring-white/10 hover:bg-white/14'
+                          }`}
+                        >
+                          Brand rows: {store.customBrandRowsEnabled ? 'ON' : 'OFF'}
+                        </button>
+                        {store.customBrandRowsEnabled && disabledBrandSet.size > 0 && (
+                          <button
+                            type="button"
+                            onClick={store.enableAllBrandGroups}
+                            className="rounded-lg bg-[#212128] px-3 py-1.5 text-xs font-semibold text-[#e4e4ec] ring-1 ring-white/10 transition-colors hover:bg-white/14 focus-visible:bg-[#f1f1f1] focus-visible:text-[#0f0f0f] focus-visible:outline-none"
+                          >
+                            Turn all ON
+                          </button>
+                        )}
+                      </div>
+                      {store.customBrandRowsEnabled && (
+                        detectedBrandGroups.length === 0 ? (
+                          <p className="text-xs text-[#8f8f9e]">
+                            Scan playlists first to detect brand groups with more than 5 matching channels.
+                          </p>
+                        ) : (
+                          <div className="space-y-1.5">
+                            <p className="text-[11px] font-semibold uppercase tracking-wide text-[#9b9ba8]">
+                              Detected brands ({detectedBrandGroups.length})
+                            </p>
+                            <div className="flex flex-wrap gap-2">
+                              {detectedBrandGroups.map((group) => {
+                                const enabled = !disabledBrandSet.has(group.key);
+                                return (
+                                  <button
+                                    key={group.key}
+                                    type="button"
+                                    onClick={() => store.toggleBrandGroup(group.key)}
+                                    className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ring-1 focus-visible:bg-[#f1f1f1] focus-visible:text-[#0f0f0f] focus-visible:ring-white focus-visible:outline-none ${
+                                      enabled
+                                        ? 'bg-[#e50914] text-white ring-[#e50914]'
+                                        : 'bg-[#212128] text-[#c8c8d4] ring-white/10 hover:bg-white/14'
+                                    }`}
+                                  >
+                                    {group.name} ({group.channels.length}): {enabled ? 'ON' : 'OFF'}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )
+                      )}
                     </div>
 
                     {/* Player Down 4-Step Control Settings */}

@@ -37,6 +37,8 @@ class PreferencesRepository(private val context: Context) {
         val showHomeFrequent = booleanPreferencesKey("show_home_frequent")
         val showHomeRecent = booleanPreferencesKey("show_home_recent")
         val showHomeCategories = booleanPreferencesKey("show_home_categories")
+        val customBrandRowsEnabled = booleanPreferencesKey("custom_brand_rows_enabled")
+        val disabledBrandGroups = stringPreferencesKey("disabled_brand_groups_json")
         val errorSkipSeconds = intPreferencesKey("error_skip_seconds")
         val showSkipNowButton = booleanPreferencesKey("show_skip_now_button")
         val showStayHereButton = booleanPreferencesKey("show_stay_here_button")
@@ -203,6 +205,22 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun saveShowHomeCategories(enabled: Boolean) {
         context.iptvDataStore.edit { it[Keys.showHomeCategories] = enabled }
+    }
+
+    suspend fun loadCustomBrandRowsEnabled(): Boolean =
+        context.iptvDataStore.data.map { it[Keys.customBrandRowsEnabled] ?: true }.first()
+
+    suspend fun saveCustomBrandRowsEnabled(enabled: Boolean) {
+        context.iptvDataStore.edit { it[Keys.customBrandRowsEnabled] = enabled }
+    }
+
+    suspend fun loadDisabledBrandGroups(): Set<String> {
+        val raw = context.iptvDataStore.data.map { it[Keys.disabledBrandGroups] }.first() ?: return emptySet()
+        return decodeStringList(raw).map { it.lowercase() }.toSet()
+    }
+
+    suspend fun saveDisabledBrandGroups(keys: Set<String>) {
+        context.iptvDataStore.edit { it[Keys.disabledBrandGroups] = encodeStringList(keys.map { k -> k.lowercase() }) }
     }
 
     suspend fun loadErrorSkipSeconds(): Int {

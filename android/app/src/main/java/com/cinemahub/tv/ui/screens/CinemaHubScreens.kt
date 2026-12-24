@@ -1,5 +1,9 @@
 package com.cinemahub.tv.ui.screens
 
+import android.view.KeyEvent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -36,10 +40,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -91,10 +98,14 @@ fun CinemaHubApp(
     var showHomeFrequent by remember { mutableStateOf(true) }
     var showHomeRecent by remember { mutableStateOf(true) }
     var showHomeCategories by remember { mutableStateOf(true) }
+    var customBrandRowsEnabled by remember { mutableStateOf(true) }
+    var disabledBrandGroups by remember { mutableStateOf<Set<String>>(emptySet()) }
     var errorSkipSeconds by remember { mutableStateOf(3) }
     var showSkipNowButton by remember { mutableStateOf(true) }
     var showStayHereButton by remember { mutableStateOf(true) }
+    var sidebarExpanded by remember { mutableStateOf(false) }
     var nowTick by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val focusManager = LocalFocusManager.current
 
     // Standard IPTV state
     var playlists by remember { mutableStateOf<List<IptvPlaylist>>(CatalogData.defaultPlaylists) }
@@ -517,6 +528,8 @@ fun CinemaHubApp(
         showHomeFrequent = prefsRepo.loadShowHomeFrequent()
         showHomeRecent = prefsRepo.loadShowHomeRecent()
         showHomeCategories = prefsRepo.loadShowHomeCategories()
+        customBrandRowsEnabled = prefsRepo.loadCustomBrandRowsEnabled()
+        disabledBrandGroups = prefsRepo.loadDisabledBrandGroups()
         errorSkipSeconds = prefsRepo.loadErrorSkipSeconds()
         showSkipNowButton = prefsRepo.loadShowSkipNowButton()
         showStayHereButton = prefsRepo.loadShowStayHereButton()
@@ -631,6 +644,9 @@ fun CinemaHubApp(
         else workingChannels.filter { it.latencyMs == null || it.latencyMs <= maxLatencyMs }
     }
     val filteredByLatencyCount = (workingChannels.size - latencyFilteredWorking.size).coerceAtLeast(0)
+    val detectedBrandGroups = remember(latencyFilteredWorking) {
+        CatalogData.detectBrandGroups(latencyFilteredWorking)
+    }
     val offlineCount = (visibleStandardChannels.size - allWorkingUnfiltered.size).coerceAtLeast(0)
     val hiddenChannels = remember(channels, hiddenIds) { channels.filter { hiddenIds.contains(it.id) } }
     val favoriteChannels = remember(visibleStandardChannels, favoriteIds, favoriteSnapshots, hiddenIds) {
@@ -727,22 +743,41 @@ fun CinemaHubApp(
 
     val inIncognito = nav == NavSection.INCOGNITO
 
+    val railWidth by animateDpAsState(
+        targetValue = if (sidebarExpanded) 204.dp else 60.dp,
+        animationSpec = tween(durationMillis = 170, easing = FastOutSlowInEasing),
+        label = "rail_width"
+    )
+
     Row(
         modifier = Modifier
             .fillMaxSize()
             .background(if (inIncognito) IncognitoCanvas else CinemaBlack)
     ) {
-        // YouTube-style left navigation rail optimized for Xiaomi TV Box D-pad
+        // YouTube TV-style collapsible left rail: slim icon strip until focused via D-pad Left
         Column(
             modifier = Modifier
-                .width(188.dp)
+                .width(railWidth)
                 .fillMaxHeight()
                 .background(if (inIncognito) Color(0xFF0E0E17) else CinemaRail)
-                .padding(horizontal = 10.dp, vertical = 18.dp),
+                .onFocusChanged { sidebarExpanded = it.hasFocus }
+                .onPreviewKeyEvent { keyEvent ->
+                    val native = keyEvent.nativeKeyEvent
+                    if (sidebarExpanded && native.action == KeyEvent.ACTION_DOWN) {
+                        if (native.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT || native.keyCode == KeyEvent.KEYCODE_BACK) {
+                            sidebarExpanded = false
+                            focusManager.moveFocus(FocusDirection.Right)
+                            return@onPreviewKeyEvent true
+                        }
+                    }
+                    false
+                }
+                .padding(horizontal = if (sidebarExpanded) 10.dp else 8.dp, vertical = 18.dp),
+            horizontalAlignment = if (sidebarExpanded) Alignment.Start else Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                modifier = Modifier.padding(horizontal = if (sidebarExpanded) 8.dp else 0.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -760,20 +795,44 @@ fun CinemaHubApp(
                         modifier = Modifier.size(16.dp)
                     )
                 }
-                Text(text = "IPTV", color = CinemaText, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                if (sidebarExpanded) {
+                    Text(
+                        text = "IPTV",
+                        color = CinemaText,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(6.dp))
 
-            SidebarNavItem(label = "Home", icon = Icons.Filled.Home, selected = nav == NavSection.HOME) { nav = NavSection.HOME }
-            SidebarNavItem(label = "Favorites", icon = Icons.Filled.Star, selected = nav == NavSection.FAVORITES) { nav = NavSection.FAVORITES }
-            SidebarNavItem(label = "Playlists", icon = Icons.Filled.List, selected = nav == NavSection.PLAYLISTS) { nav = NavSection.PLAYLISTS }
-            SidebarNavItem(label = "Search", icon = Icons.Filled.Search, selected = nav == NavSection.SEARCH) { nav = NavSection.SEARCH }
+            SidebarNavItem(label = "Home", icon = Icons.Filled.Home, selected = nav == NavSection.HOME, expanded = sidebarExpanded) {
+                nav = NavSection.HOME
+                sidebarExpanded = false
+                focusManager.moveFocus(FocusDirection.Right)
+            }
+            SidebarNavItem(label = "Favorites", icon = Icons.Filled.Star, selected = nav == NavSection.FAVORITES, expanded = sidebarExpanded) {
+                nav = NavSection.FAVORITES
+                sidebarExpanded = false
+                focusManager.moveFocus(FocusDirection.Right)
+            }
+            SidebarNavItem(label = "Playlists", icon = Icons.Filled.List, selected = nav == NavSection.PLAYLISTS, expanded = sidebarExpanded) {
+                nav = NavSection.PLAYLISTS
+                sidebarExpanded = false
+                focusManager.moveFocus(FocusDirection.Right)
+            }
+            SidebarNavItem(label = "Search", icon = Icons.Filled.Search, selected = nav == NavSection.SEARCH, expanded = sidebarExpanded) {
+                nav = NavSection.SEARCH
+                sidebarExpanded = false
+                focusManager.moveFocus(FocusDirection.Right)
+            }
 
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 8.dp, horizontal = 8.dp)
+                    .padding(vertical = 8.dp, horizontal = if (sidebarExpanded) 8.dp else 4.dp)
                     .height(1.dp)
                     .background(Color.White.copy(alpha = 0.1f))
             )
@@ -783,14 +842,21 @@ fun CinemaHubApp(
                     label = profile2Name,
                     icon = Icons.Filled.Person,
                     selected = nav == NavSection.INCOGNITO,
+                    expanded = sidebarExpanded,
                     activeTint = IncognitoAccent
                 ) {
                     touchProfile2Used()
                     nav = NavSection.INCOGNITO
+                    sidebarExpanded = false
+                    focusManager.moveFocus(FocusDirection.Right)
                 }
             }
 
-            SidebarNavItem(label = "Settings", icon = Icons.Filled.Settings, selected = nav == NavSection.SETTINGS) { nav = NavSection.SETTINGS }
+            SidebarNavItem(label = "Settings", icon = Icons.Filled.Settings, selected = nav == NavSection.SETTINGS, expanded = sidebarExpanded) {
+                nav = NavSection.SETTINGS
+                sidebarExpanded = false
+                focusManager.moveFocus(FocusDirection.Right)
+            }
         }
 
         // Main content pane
@@ -801,6 +867,7 @@ fun CinemaHubApp(
                     favoriteChannels = favoriteChannels,
                     recentChannels = recentWorking,
                     frequentChannels = frequentWorking,
+                    brandGroups = detectedBrandGroups,
                     watchCounts = watchCounts,
                     favoriteIds = favoriteIds,
                     hiddenCount = offlineCount,
@@ -816,6 +883,8 @@ fun CinemaHubApp(
                     showFrequentRow = showHomeFrequent,
                     showRecentRow = showHomeRecent,
                     showCategoryRows = showHomeCategories,
+                    customBrandRowsEnabled = customBrandRowsEnabled,
+                    disabledBrandGroups = disabledBrandGroups,
                     searchQuery = searchQuery,
                     onSearchQueryChange = { searchQuery = it },
                     onVoiceSearch = {
@@ -1040,6 +1109,9 @@ fun CinemaHubApp(
                     showHomeFrequent = showHomeFrequent,
                     showHomeRecent = showHomeRecent,
                     showHomeCategories = showHomeCategories,
+                    customBrandRowsEnabled = customBrandRowsEnabled,
+                    brandGroups = detectedBrandGroups,
+                    disabledBrandGroups = disabledBrandGroups,
                     errorSkipSeconds = errorSkipSeconds,
                     showSkipNowButton = showSkipNowButton,
                     showStayHereButton = showStayHereButton,
@@ -1097,6 +1169,21 @@ fun CinemaHubApp(
                         val next = !showHomeCategories
                         showHomeCategories = next
                         scope.launch { prefsRepo.saveShowHomeCategories(next) }
+                    },
+                    onToggleCustomBrandRows = {
+                        val next = !customBrandRowsEnabled
+                        customBrandRowsEnabled = next
+                        scope.launch { prefsRepo.saveCustomBrandRowsEnabled(next) }
+                    },
+                    onToggleBrandGroup = { key ->
+                        val lower = key.lowercase()
+                        val next = if (disabledBrandGroups.contains(lower)) disabledBrandGroups - lower else disabledBrandGroups + lower
+                        disabledBrandGroups = next
+                        scope.launch { prefsRepo.saveDisabledBrandGroups(next) }
+                    },
+                    onEnableAllBrandGroups = {
+                        disabledBrandGroups = emptySet()
+                        scope.launch { prefsRepo.saveDisabledBrandGroups(emptySet()) }
                     },
                     onSelectErrorSkipSeconds = { sec ->
                         errorSkipSeconds = sec
@@ -1162,78 +1249,63 @@ private fun SidebarNavItem(
     label: String,
     icon: ImageVector,
     selected: Boolean,
+    expanded: Boolean,
     activeTint: Color = CinemaRed,
     onClick: () -> Unit
 ) {
     var focused by remember { mutableStateOf(false) }
-    val scale by androidx.compose.animation.core.animateFloatAsState(
-        targetValue = if (focused) 1.02f else 1f,
-        animationSpec = androidx.compose.animation.core.tween(durationMillis = 180, easing = androidx.compose.animation.core.FastOutSlowInEasing),
-        label = "nav_scale"
-    )
     val bg by androidx.compose.animation.animateColorAsState(
         targetValue = when {
-            selected && focused -> activeTint.copy(alpha = 0.26f)
-            selected -> activeTint.copy(alpha = 0.18f)
-            focused -> Color.White.copy(alpha = 0.10f)
+            focused -> Color(0xFFF1F1F1)
+            selected -> Color(0xFF23232B)
             else -> Color.Transparent
         },
-        animationSpec = androidx.compose.animation.core.tween(durationMillis = 180, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing),
         label = "nav_bg"
     )
-    val borderColor by androidx.compose.animation.animateColorAsState(
+    val contentTint by androidx.compose.animation.animateColorAsState(
         targetValue = when {
-            focused -> Color.White.copy(alpha = 0.88f)
-            selected -> activeTint.copy(alpha = 0.65f)
-            else -> Color.Transparent
+            focused -> Color(0xFF0F0F0F)
+            selected -> Color.White
+            else -> CinemaMuted
         },
-        animationSpec = androidx.compose.animation.core.tween(durationMillis = 180, easing = androidx.compose.animation.core.FastOutSlowInEasing),
-        label = "nav_border"
+        animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing),
+        label = "nav_fg"
     )
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (selected) activeTint.copy(alpha = 0.16f) else if (focused) Color.White.copy(alpha = 0.14f) else Color.Transparent)
-            .padding(if (selected || focused) 1.5.dp else 0.dp)
-            .clip(RoundedCornerShape(9.dp))
+            .clip(RoundedCornerShape(8.dp))
             .background(bg)
-            .border(
-                width = if (focused) 2.dp else if (selected) 1.2.dp else 0.dp,
-                color = borderColor,
-                shape = RoundedCornerShape(9.dp)
-            )
             .onFocusChanged { focused = it.hasFocus }
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = if (expanded) 10.dp else 0.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+        horizontalArrangement = if (expanded) Arrangement.spacedBy(12.dp) else Arrangement.Center
     ) {
-        if (selected) {
+        if (expanded && selected) {
             Box(
                 modifier = Modifier
                     .width(3.dp)
                     .height(16.dp)
                     .clip(CircleShape)
-                    .background(activeTint)
+                    .background(if (focused) Color(0xFF0F0F0F) else activeTint)
             )
         }
         Icon(
             imageVector = icon,
             contentDescription = label,
-            tint = if (selected || focused) Color.White else CinemaMuted,
-            modifier = Modifier.size(18.dp)
+            tint = contentTint,
+            modifier = Modifier.size(19.dp)
         )
-        Text(
-            text = label,
-            color = if (selected || focused) Color.White else CinemaMuted,
-            fontSize = 13.sp,
-            fontWeight = if (selected || focused) FontWeight.Bold else FontWeight.Medium,
-            maxLines = 1
-        )
+        if (expanded) {
+            Text(
+                text = label,
+                color = contentTint,
+                fontSize = 13.sp,
+                fontWeight = if (selected || focused) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1
+            )
+        }
     }
 }

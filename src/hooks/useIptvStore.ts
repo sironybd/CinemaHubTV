@@ -46,6 +46,8 @@ const STORAGE = {
   showHomeFrequent: 'iptv_show_home_frequent_v1',
   showHomeRecent: 'iptv_show_home_recent_v1',
   showHomeCategories: 'iptv_show_home_categories_v1',
+  customBrandRowsEnabled: 'iptv_custom_brand_rows_enabled_v1',
+  disabledBrandGroups: 'iptv_disabled_brand_groups_v1',
   errorSkipSeconds: 'iptv_error_skip_seconds_v1',
   showSkipNowButton: 'iptv_show_skip_now_btn_v1',
   showStayHereButton: 'iptv_show_stay_here_btn_v1',
@@ -215,6 +217,23 @@ export function useIptvStore() {
   const [showHomeCategories, setShowHomeCategories] = useState<boolean>(() =>
     readJson<boolean>(STORAGE.showHomeCategories, true)
   );
+  const [customBrandRowsEnabled, setCustomBrandRowsEnabled] = useState<boolean>(() =>
+    readJson<boolean>(STORAGE.customBrandRowsEnabled, true)
+  );
+  const [disabledBrandGroups, setDisabledBrandGroups] = useState<string[]>(() => {
+    const saved = readJson<string[]>(STORAGE.disabledBrandGroups, []);
+    return Array.isArray(saved) ? saved.filter((s) => typeof s === 'string') : [];
+  });
+  const toggleBrandGroup = useCallback((brandKey: string) => {
+    const normalized = brandKey.trim().toLowerCase();
+    if (!normalized) return;
+    setDisabledBrandGroups((prev) =>
+      prev.includes(normalized) ? prev.filter((k) => k !== normalized) : [...prev, normalized]
+    );
+  }, []);
+  const enableAllBrandGroups = useCallback(() => {
+    setDisabledBrandGroups([]);
+  }, []);
   const [errorSkipSeconds, setErrorSkipSecondsState] = useState<number>(() => {
     const saved = readJson<number>(STORAGE.errorSkipSeconds, 3);
     return [0, 1, 2, 3, 5, 8, 10].includes(saved) ? saved : 3;
@@ -380,6 +399,8 @@ export function useIptvStore() {
   useEffect(() => writeJson(STORAGE.showHomeFrequent, showHomeFrequent), [showHomeFrequent]);
   useEffect(() => writeJson(STORAGE.showHomeRecent, showHomeRecent), [showHomeRecent]);
   useEffect(() => writeJson(STORAGE.showHomeCategories, showHomeCategories), [showHomeCategories]);
+  useEffect(() => writeJson(STORAGE.customBrandRowsEnabled, customBrandRowsEnabled), [customBrandRowsEnabled]);
+  useEffect(() => writeJson(STORAGE.disabledBrandGroups, disabledBrandGroups), [disabledBrandGroups]);
   useEffect(() => writeJson(STORAGE.errorSkipSeconds, errorSkipSeconds), [errorSkipSeconds]);
   useEffect(() => writeJson(STORAGE.showSkipNowButton, showSkipNowButton), [showSkipNowButton]);
   useEffect(() => writeJson(STORAGE.showStayHereButton, showStayHereButton), [showStayHereButton]);
@@ -1310,6 +1331,11 @@ export function useIptvStore() {
     setShowHomeRecent,
     showHomeCategories,
     setShowHomeCategories,
+    customBrandRowsEnabled,
+    setCustomBrandRowsEnabled,
+    disabledBrandGroups,
+    toggleBrandGroup,
+    enableAllBrandGroups,
     errorSkipSeconds,
     setErrorSkipSeconds,
     showSkipNowButton,

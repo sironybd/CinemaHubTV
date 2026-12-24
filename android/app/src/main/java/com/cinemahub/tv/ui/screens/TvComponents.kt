@@ -71,46 +71,49 @@ fun TvActionButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     primary: Boolean = false,
+    compact: Boolean = false,
     accent: Color = CinemaRed,
     iconTint: Color? = null,
     leadingIcon: (@Composable (Color) -> Unit)? = null
 ) {
     var focused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
-        targetValue = if (focused) 1.035f else 1f,
-        animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing),
+        targetValue = if (focused) 1.03f else 1f,
+        animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
         label = "btn_scale"
     )
+    // Crisp YouTube TV flat-matte style: solid white pill with dark ink on focus, zero layout shift
     val bg by animateColorAsState(
         targetValue = when {
-            primary && focused -> accent
-            primary -> accent.copy(alpha = 0.88f)
-            focused -> Color(0xFF353542)
-            else -> CinemaSurfaceVariant
+            focused -> Color(0xFFF1F1F1)
+            primary -> accent
+            else -> Color(0xFF24242C)
         },
-        animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
         label = "btn_bg"
     )
-    val glowBorder by animateColorAsState(
+    val fg by animateColorAsState(
         targetValue = when {
-            focused && primary -> Color.White.copy(alpha = 0.94f)
-            focused -> Color.White.copy(alpha = 0.86f)
-            primary -> Color.White.copy(alpha = 0.42f)
+            focused -> Color(0xFF0F0F0F)
+            primary -> Color.White
+            else -> Color(0xFFE6E6EE)
+        },
+        animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
+        label = "btn_fg"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = when {
+            focused -> Color.White
+            primary -> Color.Transparent
             else -> Color.White.copy(alpha = 0.08f)
         },
-        animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
         label = "btn_border"
     )
-    val outerHalo by animateColorAsState(
-        targetValue = when {
-            focused && primary -> accent.copy(alpha = 0.42f)
-            focused -> Color.White.copy(alpha = 0.20f)
-            primary -> accent.copy(alpha = 0.20f)
-            else -> Color.Transparent
-        },
-        animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing),
-        label = "btn_halo"
-    )
+
+    val hPad = if (compact) 11.dp else 14.dp
+    val vPad = if (compact) 6.dp else 8.dp
+    val fontSize = if (compact) 11.5.sp else 12.5.sp
 
     Box(
         modifier = modifier
@@ -119,41 +122,38 @@ fun TvActionButton(
                 scaleX = scale
                 scaleY = scale
             }
-            .clip(RoundedCornerShape(12.dp))
-            .background(outerHalo)
-            .padding(if (focused || primary) 2.dp else 0.dp)
-            .clip(RoundedCornerShape(9.dp))
+            .clip(RoundedCornerShape(8.dp))
             .background(bg)
             .border(
-                width = if (focused) 1.8.dp else if (primary) 1.2.dp else 1.dp,
-                color = glowBorder,
-                shape = RoundedCornerShape(9.dp)
+                width = 1.dp,
+                color = borderColor,
+                shape = RoundedCornerShape(8.dp)
             )
             .onFocusChanged { focused = it.hasFocus }
             .clickable(onClick = onClick)
-            .padding(horizontal = 15.dp, vertical = 9.dp),
+            .padding(horizontal = hPad, vertical = vPad),
         contentAlignment = Alignment.Center
     ) {
         if (leadingIcon != null) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                leadingIcon(iconTint ?: Color.White)
+                leadingIcon(if (focused) Color(0xFF0F0F0F) else (iconTint ?: fg))
                 Text(
                     text = label,
-                    color = Color.White,
-                    fontSize = 13.sp,
-                    fontWeight = if (primary || focused) FontWeight.Bold else FontWeight.SemiBold,
+                    color = fg,
+                    fontSize = fontSize,
+                    fontWeight = if (primary || focused) FontWeight.Bold else FontWeight.Medium,
                     maxLines = 1
                 )
             }
         } else {
             Text(
                 text = label,
-                color = Color.White,
-                fontSize = 13.sp,
-                fontWeight = if (primary || focused) FontWeight.Bold else FontWeight.SemiBold,
+                color = fg,
+                fontSize = fontSize,
+                fontWeight = if (primary || focused) FontWeight.Bold else FontWeight.Medium,
                 maxLines = 1
             )
         }
@@ -169,32 +169,23 @@ fun TvFilterChip(
 ) {
     var focused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
-        targetValue = if (focused) 1.035f else 1f,
-        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+        targetValue = if (focused) 1.03f else 1f,
+        animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
         label = "chip_scale"
     )
     val bg by animateColorAsState(
         targetValue = when {
+            focused -> Color(0xFFF1F1F1)
             selected -> accent
-            focused -> Color(0xFF31313D)
-            else -> Color(0xFF1A1A22)
+            else -> Color(0xFF212128)
         },
-        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
         label = "chip_bg"
     )
     val fg by animateColorAsState(
-        targetValue = if (selected) Color(0xFF0A0A0C) else CinemaText,
-        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+        targetValue = if (focused || selected) Color(0xFF0F0F0F) else CinemaText,
+        animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
         label = "chip_fg"
-    )
-    val halo by animateColorAsState(
-        targetValue = when {
-            focused -> Color.White.copy(alpha = 0.22f)
-            selected -> accent.copy(alpha = 0.18f)
-            else -> Color.Transparent
-        },
-        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
-        label = "chip_halo"
     )
 
     Box(
@@ -204,29 +195,22 @@ fun TvFilterChip(
                 scaleX = scale
                 scaleY = scale
             }
-            .clip(RoundedCornerShape(11.dp))
-            .background(halo)
-            .padding(if (focused || selected) 2.dp else 0.dp)
             .clip(RoundedCornerShape(8.dp))
             .background(bg)
             .border(
-                width = if (focused) 1.8.dp else 1.dp,
-                color = when {
-                    focused -> Color.White.copy(alpha = 0.9f)
-                    selected -> Color.White.copy(alpha = 0.5f)
-                    else -> Color.White.copy(alpha = 0.08f)
-                },
+                width = 1.dp,
+                color = if (focused) Color.White else if (selected) Color.Transparent else Color.White.copy(alpha = 0.08f),
                 shape = RoundedCornerShape(8.dp)
             )
             .onFocusChanged { focused = it.hasFocus }
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 7.dp)
+            .padding(horizontal = 13.dp, vertical = 7.dp)
     ) {
         Text(
             text = label,
             color = fg,
             fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
+            fontWeight = if (focused || selected) FontWeight.Bold else FontWeight.Medium,
             maxLines = 1
         )
     }
@@ -324,30 +308,23 @@ fun YouTubeChannelCard(
                 onLongClick = onLongPress
             )
     ) {
-        // 16:9 Thumbnail with soft focus halo & live schedule overlay directly inside
+        // 16:9 Thumbnail with crisp YouTube TV white focus border (zero layout shift) & live schedule overlay
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(cornerRadius + 2.dp))
-                .background(if (cardFocused) Color.White.copy(alpha = 0.16f) else Color.Transparent)
-                .padding(if (cardFocused) 2.dp else 0.dp)
+                .aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(cornerRadius))
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(seedColor.copy(alpha = 0.40f), Color(0xFF141418))
+                    )
+                )
+                .border(
+                    width = if (cardFocused) 2.5.dp else 1.dp,
+                    color = borderColor,
+                    shape = RoundedCornerShape(cornerRadius)
+                )
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(16f / 9f)
-                    .clip(RoundedCornerShape(cornerRadius))
-                    .background(
-                        Brush.radialGradient(
-                            colors = listOf(seedColor.copy(alpha = 0.42f), Color(0xFF111116))
-                        )
-                    )
-                    .border(
-                        width = if (cardFocused) 2.dp else 1.dp,
-                        color = borderColor,
-                        shape = RoundedCornerShape(cornerRadius)
-                    )
-            ) {
                 if (logoRequest != null) {
                     AsyncImage(
                         model = logoRequest,
@@ -451,7 +428,6 @@ fun YouTubeChannelCard(
                                     .background(accentColor)
                             )
                         }
-                    }
                 }
             }
         }

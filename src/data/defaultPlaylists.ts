@@ -398,6 +398,81 @@ export function getDisplayCategory(channel: IptvChannel, categoryMap: Map<string
   return categoryMap.get(raw) ?? 'Other';
 }
 
+export const MIN_BRAND_GROUP_CHANNELS = 6; // Strictly more than 5 channels sharing the same leading brand name
+
+export interface BrandGroup {
+  key: string;
+  name: string;
+  channels: IptvChannel[];
+}
+
+const BRAND_NOISE_TOKENS = new Set([
+  'hd', 'sd', 'fhd', 'uhd', '4k', '8k', '1080p', '720p', '480p', '360p',
+  'hevc', 'h264', 'h265', 'live', 'tv', 'bd', 'bdix', 'in', 'ind', 'us', 'usa',
+  'uk', 'gb', 'pk', 'the', 'and', 'new', 'pro', 'plus', 'vip', 'hq', 'lq',
+  'channel', 'ch', 'server', 'srv', 'backup', 'mirror', 'alt', 'my', 'all',
+  'top', 'best', 'official', 'free', 'web', 'net', 'online', 'multi', 'audio', 'sub',
+]);
+
+function extractBrandToken(channelName: string): { key: string; raw: string } | null {
+  const cleaned = channelName
+    .replace(/\([^)]*\)|\[[^\]]*]/g, ' ')
+    .replace(/[^a-zA-Z0-9]+/g, ' ')
+    .trim();
+  if (!cleaned) return null;
+  const words = cleaned.split(/\s+/);
+  for (const word of words) {
+    const lower = word.toLowerCase();
+    if (lower.length < 3) continue;
+    if (/^\d+$/.test(lower)) continue;
+    if (BRAND_NOISE_TOKENS.has(lower)) continue;
+    return { key: lower, raw: word };
+  }
+  return null;
+}
+
+function formatBrandLabel(rawSamples: string[], fallbackKey: string): string {
+  // Preserve short all-caps acronyms (e.g. BBC, HBO, CNN, ESPN, MTV, ARY, PTV)
+  let upperCount = 0;
+  for (const s of rawSamples) {
+    if (s.length <= 4 && s === s.toUpperCase() && /[A-Z]/.test(s)) upperCount++;
+  }
+  if (fallbackKey.length <= 4 && upperCount >= rawSamples.length / 2) {
+    return fallbackKey.toUpperCase();
+  }
+  return fallbackKey.charAt(0).toUpperCase() + fallbackKey.slice(1);
+}
+
+export function detectBrandGroups(channels: IptvChannel[]): BrandGroup[] {
+  const buckets = new Map<string, { channels: IptvChannel[]; samples: string[] }>();
+  for (const ch of channels) {
+    const token = extractBrandToken(ch.name);
+    if (!token) continue;
+    const entry = buckets.get(token.key);
+    if (entry) {
+      entry.channels.push(ch);
+      if (entry.samples.length < 10) entry.samples.push(token.raw);
+    } else {
+      buckets.set(token.key, { channels: [ch], samples: [token.raw] });
+    }
+  }
+  const groups: BrandGroup[] = [];
+  for (const [key, entry] of buckets.entries()) {
+    if (entry.channels.length >= MIN_BRAND_GROUP_CHANNELS) {
+      groups.push({
+        key,
+        name: formatBrandLabel(entry.samples, key),
+        channels: entry.channels,
+      });
+    }
+  }
+  groups.sort((a, b) => {
+    if (b.channels.length !== a.channels.length) return b.channels.length - a.channels.length;
+    return a.name.localeCompare(b.name);
+  });
+  return groups.slice(0, 30);
+}
+
 const LANGUAGE_ALIASES: Array<[RegExp, string]> = [
   [/\b(bn|ben|bengali|bangla|bdix|bangladesh)\b/i, 'Bangla'],
   [/\b(hi|hin|hindi|bollywood|desi)\b/i, 'Hindi'],

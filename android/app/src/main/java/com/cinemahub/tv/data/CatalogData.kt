@@ -39,6 +39,74 @@ object CatalogData {
         return categoryMap[raw] ?: "Other"
     }
 
+    const val MIN_BRAND_GROUP_CHANNELS = 6 // Strictly more than 5 channels sharing the same leading brand word
+
+    data class BrandGroup(
+        val key: String,
+        val name: String,
+        val channels: List<IptvChannel>
+    )
+
+    private val brandNoiseTokens = setOf(
+        "hd", "sd", "fhd", "uhd", "4k", "8k", "1080p", "720p", "480p", "360p",
+        "hevc", "h264", "h265", "live", "tv", "bd", "bdix", "in", "ind", "us", "usa",
+        "uk", "gb", "pk", "the", "and", "new", "pro", "plus", "vip", "hq", "lq",
+        "channel", "ch", "server", "srv", "backup", "mirror", "alt", "my", "all",
+        "top", "best", "official", "free", "web", "net", "online", "multi", "audio", "sub"
+    )
+
+    private fun extractBrandToken(channelName: String): Pair<String, String>? {
+        val cleaned = channelName
+            .replace(bracketRegex, " ")
+            .replace(Regex("[^a-zA-Z0-9]+"), " ")
+            .trim()
+        if (cleaned.isEmpty()) return null
+        val words = cleaned.split(Regex("\\s+"))
+        for (w in words) {
+            val lower = w.lowercase(Locale.US)
+            if (lower.length < 3) continue
+            if (lower.all { it.isDigit() }) continue
+            if (brandNoiseTokens.contains(lower)) continue
+            return lower to w
+        }
+        return null
+    }
+
+    private fun formatBrandLabel(samples: List<String>, key: String): String {
+        val upperCount = samples.count { s ->
+            s.length <= 4 && s == s.uppercase(Locale.US) && s.any { it.isLetter() }
+        }
+        return if (key.length <= 4 && upperCount * 2 >= samples.size) {
+            key.uppercase(Locale.US)
+        } else {
+            key.replaceFirstChar { it.uppercase(Locale.US) }
+        }
+    }
+
+    fun detectBrandGroups(channels: List<IptvChannel>): List<BrandGroup> {
+        val buckets = LinkedHashMap<String, Pair<MutableList<IptvChannel>, MutableList<String>>>()
+        for (ch in channels) {
+            val (key, raw) = extractBrandToken(ch.name) ?: continue
+            val entry = buckets.getOrPut(key) { ArrayList<IptvChannel>() to ArrayList<String>() }
+            entry.first.add(ch)
+            if (entry.second.size < 10) entry.second.add(raw)
+        }
+        return buckets.entries
+            .filter { it.value.first.size >= MIN_BRAND_GROUP_CHANNELS }
+            .map { (key, entry) ->
+                BrandGroup(
+                    key = key,
+                    name = formatBrandLabel(entry.second, key),
+                    channels = entry.first
+                )
+            }
+            .sortedWith { a, b ->
+                val cmp = b.channels.size.compareTo(a.channels.size)
+                if (cmp != 0) cmp else a.name.compareTo(b.name, ignoreCase = true)
+            }
+            .take(30)
+    }
+
     val defaultPlaylists: List<IptvPlaylist> = listOf(
         IptvPlaylist(
             id = "pl-bdix-iptv",
