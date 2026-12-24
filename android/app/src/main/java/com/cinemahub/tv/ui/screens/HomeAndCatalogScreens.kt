@@ -36,6 +36,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
@@ -102,7 +103,7 @@ fun HomeIptvScreen(
     val isSmall = thumbnailSize == "small"
     val colCount = if (isSmall) 4 else 3
     val spacing = if (isSmall) 12.dp else 16.dp
-    val cardWidth = if (isSmall) 208.dp else 258.dp
+    val cardWidth = if (isSmall) 202.dp else 248.dp
     val searchPageSize = if (isSmall) 24 else 18
 
     val searchFocusRequester = remember { FocusRequester() }
@@ -176,17 +177,20 @@ fun HomeIptvScreen(
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp)
+            contentPadding = PaddingValues(top = 18.dp, bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             item(key = "header") {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(
+                    modifier = Modifier.padding(start = 24.dp, end = 28.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
                     // YouTube-style top bar with Search + Voice directly on the Main page
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .focusGroup(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column {
@@ -217,11 +221,11 @@ fun HomeIptvScreen(
                         )
 
                         if (searchQuery.isNotEmpty()) {
-                            TvActionButton(label = "Clear", onClick = { onSearchQueryChange("") })
+                            TvActionButton(label = "Clear", compact = true, onClick = { onSearchQueryChange("") })
                         }
-                        TvActionButton(label = "Voice", primary = true, onClick = onVoiceSearch)
-                        TvActionButton(label = "Scan", onClick = onRescanAll)
-                        TvActionButton(label = "Playlists", onClick = onOpenPlaylists)
+                        TvActionButton(label = "Voice", primary = true, compact = true, onClick = onVoiceSearch)
+                        TvActionButton(label = "Scan", compact = true, onClick = onRescanAll)
+                        TvActionButton(label = "Playlists", compact = true, onClick = onOpenPlaylists)
                     }
 
                     if (scanProgress.active) {
@@ -241,18 +245,21 @@ fun HomeIptvScreen(
                         text = "Search Results (${searchFiltered.size})",
                         color = CinemaText,
                         fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(start = 24.dp, end = 28.dp)
                     )
                 }
 
                 if (searchFiltered.isEmpty()) {
                     item(key = "search_empty") {
-                        EmptyNoticeCard(
-                            title = "No live channels match \"$searchQuery\"",
-                            message = "Try searching inside Playlists to also find offline or hidden channels.",
-                            actionLabel = "Open Playlists",
-                            onAction = onOpenPlaylists
-                        )
+                        Box(modifier = Modifier.padding(start = 24.dp, end = 28.dp)) {
+                            EmptyNoticeCard(
+                                title = "No live channels match \"$searchQuery\"",
+                                message = "Try searching inside Playlists to also find offline or hidden channels.",
+                                actionLabel = "Open Playlists",
+                                onAction = onOpenPlaylists
+                            )
+                        }
                     }
                 } else {
                     val rows = searchFiltered.take(searchVisibleLimit).chunked(colCount)
@@ -261,6 +268,7 @@ fun HomeIptvScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .padding(start = 24.dp, end = 28.dp, top = 2.dp, bottom = 4.dp)
                                 .focusGroup(),
                             horizontalArrangement = Arrangement.spacedBy(spacing)
                         ) {
@@ -409,40 +417,44 @@ fun HomeIptvScreen(
                         }
                     } else if (!anyPersonalRowVisible) {
                         item(key = "empty_home") {
-                            EmptyNoticeCard(
-                                title = when {
-                                    scanProgress.active -> "Scanning playlists for live channels..."
-                                    filteredByLanguageCount > 0 -> "No channels match your selected languages"
-                                    filteredByLatencyCount > 0 -> "No channels meet your latency limit"
-                                    else -> "No working channels ready yet"
-                                },
-                                message = when {
-                                    scanProgress.active -> "Fastest working channels appear here first. Live show schedules appear directly on each thumbnail."
-                                    filteredByLanguageCount > 0 -> "Open Settings → Languages to include more languages or show All Languages."
-                                    filteredByLatencyCount > 0 -> "Adjust your channel latency limit in Settings to display more working channels."
-                                    else -> "Scan your playlists or open Playlists to inspect offline streams."
-                                },
-                                actionLabel = when {
-                                    scanProgress.active -> null
-                                    filteredByLanguageCount > 0 || filteredByLatencyCount > 0 -> "Open Settings"
-                                    else -> "Scan playlists"
-                                },
-                                onAction = when {
-                                    scanProgress.active -> null
-                                    filteredByLanguageCount > 0 || filteredByLatencyCount > 0 -> onOpenSettings
-                                    else -> onRescanAll
-                                }
-                            )
+                            Box(modifier = Modifier.padding(start = 24.dp, end = 28.dp)) {
+                                EmptyNoticeCard(
+                                    title = when {
+                                        scanProgress.active -> "Scanning playlists for live channels..."
+                                        filteredByLanguageCount > 0 -> "No channels match your selected languages"
+                                        filteredByLatencyCount > 0 -> "No channels meet your latency limit"
+                                        else -> "No working channels ready yet"
+                                    },
+                                    message = when {
+                                        scanProgress.active -> "Fastest working channels appear here first. Live show schedules appear directly on each thumbnail."
+                                        filteredByLanguageCount > 0 -> "Open Settings → Languages to include more languages or show All Languages."
+                                        filteredByLatencyCount > 0 -> "Adjust your channel latency limit in Settings to display more working channels."
+                                        else -> "Scan your playlists or open Playlists to inspect offline streams."
+                                    },
+                                    actionLabel = when {
+                                        scanProgress.active -> null
+                                        filteredByLanguageCount > 0 || filteredByLatencyCount > 0 -> "Open Settings"
+                                        else -> "Scan playlists"
+                                    },
+                                    onAction = when {
+                                        scanProgress.active -> null
+                                        filteredByLanguageCount > 0 || filteredByLatencyCount > 0 -> onOpenSettings
+                                        else -> onRescanAll
+                                    }
+                                )
+                            }
                         }
                     }
                 } else if (allRowsDisabled || (!anyPersonalRowVisible && !anyCategoryRowVisible)) {
                     item(key = "rows_hidden") {
-                        EmptyNoticeCard(
-                            title = if (allRowsDisabled) "All Home rows are turned off" else "No channels to show in enabled rows",
-                            message = "Turn on Favorites, Frequently Watched, Recently Watched, Brand Rows, or Category Rows in Settings.",
-                            actionLabel = "Open Settings",
-                            onAction = onOpenSettings
-                        )
+                        Box(modifier = Modifier.padding(start = 24.dp, end = 28.dp)) {
+                            EmptyNoticeCard(
+                                title = if (allRowsDisabled) "All Home rows are turned off" else "No channels to show in enabled rows",
+                                message = "Turn on Favorites, Frequently Watched, Recently Watched, Brand Rows, or Category Rows in Settings.",
+                                actionLabel = "Open Settings",
+                                onAction = onOpenSettings
+                            )
+                        }
                     }
                 }
 
@@ -464,7 +476,7 @@ fun HomeIptvScreen(
                             text = meta,
                             color = CinemaMuted,
                             fontSize = 11.sp,
-                            modifier = Modifier.padding(top = 4.dp, bottom = 6.dp)
+                            modifier = Modifier.padding(start = 24.dp, end = 28.dp, top = 4.dp, bottom = 6.dp)
                         )
                     }
                 }
@@ -533,9 +545,11 @@ private fun HorizontalChannelShelf(
         }
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 24.dp, end = 28.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -563,14 +577,16 @@ private fun HorizontalChannelShelf(
                 }
             }
             if (actionLabel != null && onAction != null) {
-                TvActionButton(label = actionLabel, onClick = onAction)
+                TvActionButton(label = actionLabel, compact = true, onClick = onAction)
             }
         }
 
         LazyRow(
             state = rowState,
+            contentPadding = PaddingValues(start = 24.dp, end = 32.dp, top = 6.dp, bottom = 10.dp),
             modifier = Modifier
                 .fillMaxWidth()
+                .clipToBounds()
                 .focusGroup(),
             horizontalArrangement = Arrangement.spacedBy(spacing)
         ) {
@@ -677,7 +693,7 @@ fun FavoritesIptvScreen(
         LazyVerticalGrid(
             columns = GridCells.Fixed(colCount),
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 18.dp),
+            contentPadding = PaddingValues(start = 24.dp, end = 28.dp, top = 18.dp, bottom = 28.dp),
             horizontalArrangement = Arrangement.spacedBy(spacing),
             verticalArrangement = Arrangement.spacedBy(spacing)
         ) {

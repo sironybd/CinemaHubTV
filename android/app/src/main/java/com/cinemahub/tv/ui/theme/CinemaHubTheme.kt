@@ -7,7 +7,7 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.darkColorScheme
 
 val CinemaBlack = Color(0xFF0A0A0C)
-val CinemaRail = Color(0xFF0E0E12)
+val CinemaRail = Color(0xFF111116)
 val CinemaSurface = Color(0xFF141418)
 val CinemaSurfaceVariant = Color(0xFF1F1F26)
 val CinemaRed = Color(0xFFE50914)

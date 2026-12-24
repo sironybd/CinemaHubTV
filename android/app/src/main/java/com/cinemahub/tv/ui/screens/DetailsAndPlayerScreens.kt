@@ -95,6 +95,26 @@ private class PlayerHolder {
     var token: Int = 0
 }
 
+private val VALID_REQUIRED_STEP_MODES = setOf("recent", "frequent", "favorite", "category", "all")
+private val VALID_OPTIONAL_STEP_MODES = setOf("none", "recent", "frequent", "favorite", "category", "all")
+
+private fun sanitizeRequiredStepMode(mode: String, fallback: String): String =
+    if (mode in VALID_REQUIRED_STEP_MODES) mode else fallback
+
+private fun sanitizeOptionalStepMode(mode: String, fallback: String): String =
+    if (mode in VALID_OPTIONAL_STEP_MODES) mode else fallback
+
+private fun computeEnabledStepNumbers(step3Mode: String, step4Mode: String): IntArray {
+    val has3 = step3Mode != "none"
+    val has4 = step4Mode != "none"
+    return when {
+        has3 && has4 -> intArrayOf(1, 2, 3, 4)
+        has3 -> intArrayOf(1, 2, 3)
+        has4 -> intArrayOf(1, 2, 4)
+        else -> intArrayOf(1, 2)
+    }
+}
+
 private fun modeTitle(mode: String): String = when (mode) {
     "menu" -> "Menu"
     "recent" -> "Recent"
@@ -227,18 +247,12 @@ fun IptvPlayerScreen(
         pendingCountdown = 0
     }
 
-    val enabledSteps = remember(step3Mode, step4Mode) {
-        buildList {
-            add(1)
-            add(2)
-            if (step3Mode != "none") add(3)
-            if (step4Mode != "none") add(4)
-        }
-    }
-    val currentEnabledSteps by rememberUpdatedState(enabledSteps)
-    val currentStep2Mode by rememberUpdatedState(step2Mode)
-    val currentStep3Mode by rememberUpdatedState(step3Mode)
-    val currentStep4Mode by rememberUpdatedState(step4Mode)
+    val safeStep2Mode = sanitizeRequiredStepMode(step2Mode, "recent")
+    val safeStep3Mode = sanitizeOptionalStepMode(step3Mode, "category")
+    val safeStep4Mode = sanitizeOptionalStepMode(step4Mode, "all")
+    val currentStep2Mode by rememberUpdatedState(safeStep2Mode)
+    val currentStep3Mode by rememberUpdatedState(safeStep3Mode)
+    val currentStep4Mode by rememberUpdatedState(safeStep4Mode)
 
     fun modeForStep(step: Int): String = when (step) {
         1 -> "menu"
@@ -297,10 +311,7 @@ fun IptvPlayerScreen(
     }
     val frequentStripChannels = remember(frequentBaseChannels, currentChannel.id) {
         if (frequentBaseChannels.any { it.id == currentChannel.id }) frequentBaseChannels
-        else buildList(frequentBaseChannels.size + 1) {
-            add(currentChannel)
-            addAll(frequentBaseChannels)
-        }
+        else listOf(currentChannel) + frequentBaseChannels
     }
 
     val favoriteBaseChannels = remember(orderedByCategory, favoriteIds) {
@@ -308,10 +319,7 @@ fun IptvPlayerScreen(
     }
     val favoriteStripChannels = remember(favoriteBaseChannels, currentChannel.id) {
         if (favoriteBaseChannels.any { it.id == currentChannel.id }) favoriteBaseChannels
-        else buildList(favoriteBaseChannels.size + 1) {
-            add(currentChannel)
-            addAll(favoriteBaseChannels)
-        }
+        else listOf(currentChannel) + favoriteBaseChannels
     }
 
     val categoryChannels = remember(groupedByCategory, stripCategory) {
@@ -896,9 +904,10 @@ fun IptvPlayerScreen(
     }
 
     // Ensure downStep stays within currently enabled steps if Settings changed
-    LaunchedEffect(enabledSteps) {
-        if (downStep > 0 && !enabledSteps.contains(downStep)) {
-            downStep = enabledSteps.lastOrNull() ?: 0
+    LaunchedEffect(safeStep3Mode, safeStep4Mode) {
+        val steps = computeEnabledStepNumbers(safeStep3Mode, safeStep4Mode)
+        if (downStep > 0 && !steps.contains(downStep)) {
+            downStep = steps.lastOrNull() ?: 0
         }
     }
 
@@ -1043,7 +1052,7 @@ fun IptvPlayerScreen(
                                 true
                             }
                             else -> {
-                                val steps = currentEnabledSteps
+                                val steps = computeEnabledStepNumbers(currentStep3Mode, currentStep4Mode)
                                 val pos = steps.indexOf(downStep)
                                 val nextStep = if (pos > 0) steps[pos - 1] else 0
                                 if (nextStep != 1) runCatching { rootFocus.requestFocus() }
@@ -1055,7 +1064,7 @@ fun IptvPlayerScreen(
                     }
                     KeyEvent.KEYCODE_DPAD_DOWN -> {
                         zapToastVisible = false
-                        val steps = currentEnabledSteps
+                        val steps = computeEnabledStepNumbers(currentStep3Mode, currentStep4Mode)
                         if (downStep == 0) {
                             downStep = 1
                             if (pendingChannel != null) pendingKeepStep = 1
@@ -1570,7 +1579,7 @@ fun IptvPlayerScreen(
 
                     LazyRow(
                         state = stripRowState,
-                        contentPadding = PaddingValues(vertical = 2.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -1630,49 +1639,101 @@ fun IptvPlayerScreen(
                     }
                 }
 
-                // Dynamic step indicator bar showing step number & active mode
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    enabledSteps.forEach { stepNum ->
-                        val active = downStep == stepNum
-                        val label = "$stepNum · ${modeTitle(modeForStep(stepNum))}"
-                        Row(
-                            modifier = Modifier
-                                .padding(horizontal = 8.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .clickable {
-                                    if (modeForStep(stepNum) == "category") {
-                                        stripCategory = CatalogData.effectiveCategory(currentChannel, displayCategoryMap)
-                                    }
-                                    if (stepNum != 1) runCatching { rootFocus.requestFocus() }
-                                    downStep = stepNum
-                                    if (pendingChannel != null) pendingKeepStep = stepNum
-                                    interactionTick++
-                                }
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(if (active) 7.dp else 5.dp)
-                                    .clip(CircleShape)
-                                    .background(if (active) accent else Color.White.copy(alpha = 0.28f))
-                            )
-                            Text(
-                                text = label,
-                                color = if (active) Color.White else CinemaMuted,
-                                fontSize = 10.sp,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
-                            )
+                // Explicit step indicator bar (literal 1..4 so no list/register corruption can ever occur)
+                PlayerStepIndicatorBar(
+                    downStep = downStep,
+                    step2Mode = safeStep2Mode,
+                    step3Mode = safeStep3Mode,
+                    step4Mode = safeStep4Mode,
+                    accent = accent,
+                    onSelectStep = { stepNum, mode ->
+                        if (mode == "category") {
+                            stripCategory = CatalogData.effectiveCategory(currentChannel, displayCategoryMap)
                         }
+                        if (stepNum != 1) runCatching { rootFocus.requestFocus() }
+                        downStep = stepNum
+                        if (pendingChannel != null) pendingKeepStep = stepNum
+                        interactionTick++
                     }
-                }
+                )
             }
         }
+    }
+}
+
+@Composable
+private fun PlayerStepIndicatorBar(
+    downStep: Int,
+    step2Mode: String,
+    step3Mode: String,
+    step4Mode: String,
+    accent: Color,
+    onSelectStep: (Int, String) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        StepIndicatorDot(
+            label = "1 · Menu",
+            active = downStep == 1,
+            accent = accent,
+            onClick = { onSelectStep(1, "menu") }
+        )
+        StepIndicatorDot(
+            label = "2 · ${modeTitle(step2Mode)}",
+            active = downStep == 2,
+            accent = accent,
+            onClick = { onSelectStep(2, step2Mode) }
+        )
+        if (step3Mode != "none") {
+            StepIndicatorDot(
+                label = "3 · ${modeTitle(step3Mode)}",
+                active = downStep == 3,
+                accent = accent,
+                onClick = { onSelectStep(3, step3Mode) }
+            )
+        }
+        if (step4Mode != "none") {
+            StepIndicatorDot(
+                label = "4 · ${modeTitle(step4Mode)}",
+                active = downStep == 4,
+                accent = accent,
+                onClick = { onSelectStep(4, step4Mode) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun StepIndicatorDot(
+    label: String,
+    active: Boolean,
+    accent: Color,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .padding(horizontal = 8.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(if (active) 7.dp else 5.dp)
+                .clip(CircleShape)
+                .background(if (active) accent else Color.White.copy(alpha = 0.28f))
+        )
+        Text(
+            text = label,
+            color = if (active) Color.White else CinemaMuted,
+            fontSize = 10.sp,
+            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
+        )
     }
 }
 

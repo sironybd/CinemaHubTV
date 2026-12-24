@@ -126,7 +126,7 @@ fun SettingsScreen(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 16.dp),
+            .padding(start = 24.dp, end = 28.dp, top = 18.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -320,12 +320,10 @@ fun SettingsScreen(
                 fontSize = 12.sp,
                 modifier = Modifier.fillMaxWidth()
             )
-            val activeFlowText = buildList {
-                add("Menu")
-                add(stepLabel(playerStep2Mode))
-                if (playerStep3Mode != "none") add(stepLabel(playerStep3Mode))
-                if (playerStep4Mode != "none") add(stepLabel(playerStep4Mode))
-            }.joinToString(" → ")
+            val activeParts = mutableListOf("Menu", stepLabel(playerStep2Mode))
+            if (playerStep3Mode != "none") activeParts.add(stepLabel(playerStep3Mode))
+            if (playerStep4Mode != "none") activeParts.add(stepLabel(playerStep4Mode))
+            val activeFlowText = activeParts.joinToString(" → ")
             Text(
                 text = "Active order: $activeFlowText",
                 color = Color(0xFFFFB4B8),

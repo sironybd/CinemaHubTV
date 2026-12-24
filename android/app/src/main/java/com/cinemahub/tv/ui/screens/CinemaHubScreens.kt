@@ -3,6 +3,7 @@ package com.cinemahub.tv.ui.screens
 import android.view.KeyEvent
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -40,7 +41,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -51,6 +54,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
 import com.cinemahub.tv.R
@@ -743,124 +747,30 @@ fun CinemaHubApp(
 
     val inIncognito = nav == NavSection.INCOGNITO
 
+    val collapsedRailWidth = 64.dp
     val railWidth by animateDpAsState(
-        targetValue = if (sidebarExpanded) 204.dp else 60.dp,
+        targetValue = if (sidebarExpanded) 220.dp else collapsedRailWidth,
         animationSpec = tween(durationMillis = 170, easing = FastOutSlowInEasing),
         label = "rail_width"
     )
+    val scrimAlpha by animateFloatAsState(
+        targetValue = if (sidebarExpanded) 0.56f else 0f,
+        animationSpec = tween(durationMillis = 170, easing = FastOutSlowInEasing),
+        label = "rail_scrim"
+    )
 
-    Row(
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(if (inIncognito) IncognitoCanvas else CinemaBlack)
     ) {
-        // YouTube TV-style collapsible left rail: slim icon strip until focused via D-pad Left
-        Column(
+        // Main content pane sits in a fixed 64dp-offset slot and clips cleanly so thumbnails never go behind the rail
+        Box(
             modifier = Modifier
-                .width(railWidth)
-                .fillMaxHeight()
-                .background(if (inIncognito) Color(0xFF0E0E17) else CinemaRail)
-                .onFocusChanged { sidebarExpanded = it.hasFocus }
-                .onPreviewKeyEvent { keyEvent ->
-                    val native = keyEvent.nativeKeyEvent
-                    if (sidebarExpanded && native.action == KeyEvent.ACTION_DOWN) {
-                        if (native.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT || native.keyCode == KeyEvent.KEYCODE_BACK) {
-                            sidebarExpanded = false
-                            focusManager.moveFocus(FocusDirection.Right)
-                            return@onPreviewKeyEvent true
-                        }
-                    }
-                    false
-                }
-                .padding(horizontal = if (sidebarExpanded) 10.dp else 8.dp, vertical = 18.dp),
-            horizontalAlignment = if (sidebarExpanded) Alignment.Start else Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+                .fillMaxSize()
+                .padding(start = collapsedRailWidth)
+                .clipToBounds()
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = if (sidebarExpanded) 8.dp else 0.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .background(if (inIncognito) IncognitoAccent else CinemaRed),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        painter = painterResource(id = R.drawable.ic_tv_logo),
-                        contentDescription = "IPTV",
-                        tint = Color.White,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-                if (sidebarExpanded) {
-                    Text(
-                        text = "IPTV",
-                        color = CinemaText,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(6.dp))
-
-            SidebarNavItem(label = "Home", icon = Icons.Filled.Home, selected = nav == NavSection.HOME, expanded = sidebarExpanded) {
-                nav = NavSection.HOME
-                sidebarExpanded = false
-                focusManager.moveFocus(FocusDirection.Right)
-            }
-            SidebarNavItem(label = "Favorites", icon = Icons.Filled.Star, selected = nav == NavSection.FAVORITES, expanded = sidebarExpanded) {
-                nav = NavSection.FAVORITES
-                sidebarExpanded = false
-                focusManager.moveFocus(FocusDirection.Right)
-            }
-            SidebarNavItem(label = "Playlists", icon = Icons.Filled.List, selected = nav == NavSection.PLAYLISTS, expanded = sidebarExpanded) {
-                nav = NavSection.PLAYLISTS
-                sidebarExpanded = false
-                focusManager.moveFocus(FocusDirection.Right)
-            }
-            SidebarNavItem(label = "Search", icon = Icons.Filled.Search, selected = nav == NavSection.SEARCH, expanded = sidebarExpanded) {
-                nav = NavSection.SEARCH
-                sidebarExpanded = false
-                focusManager.moveFocus(FocusDirection.Right)
-            }
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 8.dp, horizontal = if (sidebarExpanded) 8.dp else 4.dp)
-                    .height(1.dp)
-                    .background(Color.White.copy(alpha = 0.1f))
-            )
-
-            if (profile2Enabled) {
-                SidebarNavItem(
-                    label = profile2Name,
-                    icon = Icons.Filled.Person,
-                    selected = nav == NavSection.INCOGNITO,
-                    expanded = sidebarExpanded,
-                    activeTint = IncognitoAccent
-                ) {
-                    touchProfile2Used()
-                    nav = NavSection.INCOGNITO
-                    sidebarExpanded = false
-                    focusManager.moveFocus(FocusDirection.Right)
-                }
-            }
-
-            SidebarNavItem(label = "Settings", icon = Icons.Filled.Settings, selected = nav == NavSection.SETTINGS, expanded = sidebarExpanded) {
-                nav = NavSection.SETTINGS
-                sidebarExpanded = false
-                focusManager.moveFocus(FocusDirection.Right)
-            }
-        }
-
-        // Main content pane
-        Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
             when (nav) {
                 NavSection.HOME -> HomeIptvScreen(
                     workingChannels = latencyFilteredWorking,
@@ -1240,6 +1150,143 @@ fun CinemaHubApp(
                     }
                 )
             }
+        }
+
+        // Subtle scrim dims thumbnails behind the expanded menu (never reflows or pushes content sideways)
+        if (scrimAlpha > 0.01f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(start = collapsedRailWidth)
+                    .zIndex(10f)
+                    .focusProperties { canFocus = false }
+                    .background(Color.Black.copy(alpha = scrimAlpha))
+                    .clickable(enabled = sidebarExpanded) {
+                        sidebarExpanded = false
+                        focusManager.moveFocus(FocusDirection.Right)
+                    }
+            )
+        }
+
+        // YouTube TV-style left rail: slim fixed strip that expands over content on focus/Left D-pad
+        Box(
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .width(railWidth)
+                .fillMaxHeight()
+                .zIndex(20f)
+                .background(if (inIncognito) Color(0xFF0E0E17) else CinemaRail)
+                .onFocusChanged { sidebarExpanded = it.hasFocus }
+                .onPreviewKeyEvent { keyEvent ->
+                    val native = keyEvent.nativeKeyEvent
+                    if (sidebarExpanded && native.action == KeyEvent.ACTION_DOWN) {
+                        if (native.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT || native.keyCode == KeyEvent.KEYCODE_BACK) {
+                            sidebarExpanded = false
+                            focusManager.moveFocus(FocusDirection.Right)
+                            return@onPreviewKeyEvent true
+                        }
+                    }
+                    false
+                }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = if (sidebarExpanded) 10.dp else 8.dp, vertical = 18.dp),
+                horizontalAlignment = if (sidebarExpanded) Alignment.Start else Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = if (sidebarExpanded) 8.dp else 0.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(if (inIncognito) IncognitoAccent else CinemaRed),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            painter = painterResource(id = R.drawable.ic_tv_logo),
+                            contentDescription = "IPTV",
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    if (sidebarExpanded) {
+                        Text(
+                            text = "IPTV",
+                            color = CinemaText,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                SidebarNavItem(label = "Home", icon = Icons.Filled.Home, selected = nav == NavSection.HOME, expanded = sidebarExpanded) {
+                    nav = NavSection.HOME
+                    sidebarExpanded = false
+                    focusManager.moveFocus(FocusDirection.Right)
+                }
+                SidebarNavItem(label = "Favorites", icon = Icons.Filled.Star, selected = nav == NavSection.FAVORITES, expanded = sidebarExpanded) {
+                    nav = NavSection.FAVORITES
+                    sidebarExpanded = false
+                    focusManager.moveFocus(FocusDirection.Right)
+                }
+                SidebarNavItem(label = "Playlists", icon = Icons.Filled.List, selected = nav == NavSection.PLAYLISTS, expanded = sidebarExpanded) {
+                    nav = NavSection.PLAYLISTS
+                    sidebarExpanded = false
+                    focusManager.moveFocus(FocusDirection.Right)
+                }
+                SidebarNavItem(label = "Search", icon = Icons.Filled.Search, selected = nav == NavSection.SEARCH, expanded = sidebarExpanded) {
+                    nav = NavSection.SEARCH
+                    sidebarExpanded = false
+                    focusManager.moveFocus(FocusDirection.Right)
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp, horizontal = if (sidebarExpanded) 8.dp else 4.dp)
+                        .height(1.dp)
+                        .background(Color.White.copy(alpha = 0.1f))
+                )
+
+                if (profile2Enabled) {
+                    SidebarNavItem(
+                        label = profile2Name,
+                        icon = Icons.Filled.Person,
+                        selected = nav == NavSection.INCOGNITO,
+                        expanded = sidebarExpanded,
+                        activeTint = IncognitoAccent
+                    ) {
+                        touchProfile2Used()
+                        nav = NavSection.INCOGNITO
+                        sidebarExpanded = false
+                        focusManager.moveFocus(FocusDirection.Right)
+                    }
+                }
+
+                SidebarNavItem(label = "Settings", icon = Icons.Filled.Settings, selected = nav == NavSection.SETTINGS, expanded = sidebarExpanded) {
+                    nav = NavSection.SETTINGS
+                    sidebarExpanded = false
+                    focusManager.moveFocus(FocusDirection.Right)
+                }
+            }
+
+            // Crisp right-edge hairline divider separating menu from content
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .width(1.dp)
+                    .fillMaxHeight()
+                    .background(Color.White.copy(alpha = if (sidebarExpanded) 0.16f else 0.08f))
+            )
         }
     }
 }
