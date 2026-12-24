@@ -2,6 +2,7 @@ package com.cinemahub.tv.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -42,6 +43,13 @@ fun SettingsScreen(
     playerStep2Mode: String,
     playerStep3Mode: String,
     playerStep4Mode: String,
+    showHomeFavorites: Boolean,
+    showHomeFrequent: Boolean,
+    showHomeRecent: Boolean,
+    showHomeCategories: Boolean,
+    errorSkipSeconds: Int,
+    showSkipNowButton: Boolean,
+    showStayHereButton: Boolean,
     availableLanguages: List<Pair<String, Int>>,
     selectedLanguages: Set<String>,
     hiddenChannelsCount: Int,
@@ -55,6 +63,13 @@ fun SettingsScreen(
     onSelectPlayerStep2Mode: (String) -> Unit,
     onSelectPlayerStep3Mode: (String) -> Unit,
     onSelectPlayerStep4Mode: (String) -> Unit,
+    onToggleHomeFavorites: () -> Unit,
+    onToggleHomeFrequent: () -> Unit,
+    onToggleHomeRecent: () -> Unit,
+    onToggleHomeCategories: () -> Unit,
+    onSelectErrorSkipSeconds: (Int) -> Unit,
+    onToggleShowSkipNowButton: () -> Unit,
+    onToggleShowStayHereButton: () -> Unit,
     onToggleLanguage: (String) -> Unit,
     onClearLanguages: () -> Unit,
     onRestoreAllHidden: () -> Unit,
@@ -152,7 +167,7 @@ fun SettingsScreen(
                     modifier = Modifier.padding(top = 2.dp)
                 )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.focusGroup()) {
                 TvActionButton(
                     label = "Medium",
                     primary = thumbnailSize != "small",
@@ -162,6 +177,50 @@ fun SettingsScreen(
                     label = "Small",
                     primary = thumbnailSize == "small",
                     onClick = { onSelectThumbnailSize("small") }
+                )
+            }
+        }
+
+        // Home screen rows ON/OFF
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(CinemaSurface)
+                .border(1.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(12.dp))
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(text = "Home screen rows", color = CinemaText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                text = "Turn Home screen horizontal shelves on or off. Each row starts with up to 20 channels and loads 10 more as you scroll right.",
+                color = CinemaMuted,
+                fontSize = 12.sp
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.focusGroup()
+            ) {
+                TvActionButton(
+                    label = "Favorites: ${if (showHomeFavorites) "ON" else "OFF"}",
+                    primary = showHomeFavorites,
+                    onClick = onToggleHomeFavorites
+                )
+                TvActionButton(
+                    label = "Frequently Watched: ${if (showHomeFrequent) "ON" else "OFF"}",
+                    primary = showHomeFrequent,
+                    onClick = onToggleHomeFrequent
+                )
+                TvActionButton(
+                    label = "Recently Watched: ${if (showHomeRecent) "ON" else "OFF"}",
+                    primary = showHomeRecent,
+                    onClick = onToggleHomeRecent
+                )
+                TvActionButton(
+                    label = "Category Rows: ${if (showHomeCategories) "ON" else "OFF"}",
+                    primary = showHomeCategories,
+                    onClick = onToggleHomeCategories
                 )
             }
         }
@@ -182,7 +241,7 @@ fun SettingsScreen(
                 color = CinemaMuted,
                 fontSize = 12.sp
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.focusGroup()) {
                 latencyOptions.forEach { (value, label) ->
                     TvActionButton(
                         label = label,
@@ -220,7 +279,8 @@ fun SettingsScreen(
             Text(text = "Step 2:", color = CinemaMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.focusGroup()
             ) {
                 step2Options.forEach { (value, label) ->
                     TvActionButton(
@@ -234,7 +294,8 @@ fun SettingsScreen(
             Text(text = "Step 3 (optional):", color = CinemaMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.focusGroup()
             ) {
                 optionalStepOptions.forEach { (value, label) ->
                     TvActionButton(
@@ -248,7 +309,8 @@ fun SettingsScreen(
             Text(text = "Step 4 (optional):", color = CinemaMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.focusGroup()
             ) {
                 optionalStepOptions.forEach { (value, label) ->
                     TvActionButton(
@@ -257,6 +319,61 @@ fun SettingsScreen(
                         onClick = { onSelectPlayerStep4Mode(value) }
                     )
                 }
+            }
+        }
+
+        // Stream Error Auto-Skip Delay & Overlay Buttons
+        val skipDelayOptions = listOf(0, 1, 2, 3, 5, 8, 10)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(CinemaSurface)
+                .border(1.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(12.dp))
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "Stream error auto-skip",
+                color = CinemaText,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = "Choose how long to wait before skipping an unavailable channel, and which buttons appear on the transparent error card.",
+                color = CinemaMuted,
+                fontSize = 12.sp
+            )
+            Text(text = "Skip delay:", color = CinemaMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.focusGroup()
+            ) {
+                skipDelayOptions.forEach { sec ->
+                    TvActionButton(
+                        label = if (sec == 0) "Off" else "${sec}s",
+                        primary = errorSkipSeconds == sec,
+                        onClick = { onSelectErrorSkipSeconds(sec) }
+                    )
+                }
+            }
+            Text(text = "Overlay buttons:", color = CinemaMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.focusGroup()
+            ) {
+                TvActionButton(
+                    label = if (showSkipNowButton) "\"Skip now\": On" else "\"Skip now\": Off",
+                    primary = showSkipNowButton,
+                    onClick = onToggleShowSkipNowButton
+                )
+                TvActionButton(
+                    label = if (showStayHereButton) "\"Stay here\": On" else "\"Stay here\": Off",
+                    primary = showStayHereButton,
+                    onClick = onToggleShowStayHereButton
+                )
             }
         }
 
@@ -285,7 +402,8 @@ fun SettingsScreen(
             } else {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.focusGroup()
                 ) {
                     TvActionButton(
                         label = "All Languages",
@@ -383,7 +501,8 @@ fun SettingsScreen(
                 Text(text = "Auto-delete if unused for:", color = CinemaMuted, fontSize = 11.sp)
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.focusGroup()
                 ) {
                     autoDeleteOptions.forEach { (days, label) ->
                         TvActionButton(
@@ -443,7 +562,8 @@ fun SettingsScreen(
 
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.focusGroup()
             ) {
                 TvActionButton(
                     label = "First time only",
@@ -466,7 +586,8 @@ fun SettingsScreen(
                 Text(text = "Choose interval (days):", color = CinemaMuted, fontSize = 11.sp)
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.focusGroup()
                 ) {
                     listOf(1, 2, 3, 7, 14, 30).forEach { d ->
                         TvActionButton(

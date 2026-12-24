@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   DEFAULT_PLAYLISTS,
+  MAX_RECENT_DISPLAY,
   dedupeChannels,
   getAvailableLanguages,
   inferChannelLanguage,
@@ -27,6 +28,7 @@ const STORAGE = {
   playlists: 'cinemahub_iptv_playlists_v1',
   channels: 'cinemahub_iptv_channels_v1',
   favorites: 'cinemahub_iptv_favorites_v1',
+  favoriteSnapshots: 'iptv_favorite_snapshots_v1',
   recent: 'cinemahub_iptv_recent_v1',
   watchCounts: 'iptv_watch_counts_v1',
   hidden: 'iptv_hidden_ids_v1',
@@ -40,9 +42,17 @@ const STORAGE = {
   playerStep2Mode: 'iptv_player_step2_mode_v1',
   playerStep3Mode: 'iptv_player_step3_mode_v1',
   playerStep4Mode: 'iptv_player_step4_mode_v1',
+  showHomeFavorites: 'iptv_show_home_favorites_v1',
+  showHomeFrequent: 'iptv_show_home_frequent_v1',
+  showHomeRecent: 'iptv_show_home_recent_v1',
+  showHomeCategories: 'iptv_show_home_categories_v1',
+  errorSkipSeconds: 'iptv_error_skip_seconds_v1',
+  showSkipNowButton: 'iptv_show_skip_now_btn_v1',
+  showStayHereButton: 'iptv_show_stay_here_btn_v1',
   incPlaylists: 'cinemahub_incognito_playlists_v1',
   incChannels: 'cinemahub_incognito_channels_v1',
   incFavorites: 'cinemahub_incognito_favorites_v1',
+  incFavoriteSnapshots: 'iptv_inc_favorite_snapshots_v1',
   incRecent: 'cinemahub_incognito_recent_v1',
   incWatchCounts: 'iptv_inc_watch_counts_v1',
   incHidden: 'iptv_inc_hidden_ids_v1',
@@ -134,6 +144,9 @@ export function useIptvStore() {
   const [favorites, setFavorites] = useState<string[]>(() =>
     readJson<string[]>(STORAGE.favorites, [])
   );
+  const [favoriteSnapshots, setFavoriteSnapshots] = useState<Record<string, IptvChannel>>(() =>
+    readJson<Record<string, IptvChannel>>(STORAGE.favoriteSnapshots, {})
+  );
   const [recentIds, setRecentIds] = useState<string[]>(() =>
     readJson<string[]>(STORAGE.recent, [])
   );
@@ -190,6 +203,32 @@ export function useIptvStore() {
       ? (saved as PlayerStepMode)
       : 'all';
   });
+  const [showHomeFavorites, setShowHomeFavorites] = useState<boolean>(() =>
+    readJson<boolean>(STORAGE.showHomeFavorites, true)
+  );
+  const [showHomeFrequent, setShowHomeFrequent] = useState<boolean>(() =>
+    readJson<boolean>(STORAGE.showHomeFrequent, true)
+  );
+  const [showHomeRecent, setShowHomeRecent] = useState<boolean>(() =>
+    readJson<boolean>(STORAGE.showHomeRecent, true)
+  );
+  const [showHomeCategories, setShowHomeCategories] = useState<boolean>(() =>
+    readJson<boolean>(STORAGE.showHomeCategories, true)
+  );
+  const [errorSkipSeconds, setErrorSkipSecondsState] = useState<number>(() => {
+    const saved = readJson<number>(STORAGE.errorSkipSeconds, 3);
+    return [0, 1, 2, 3, 5, 8, 10].includes(saved) ? saved : 3;
+  });
+  const setErrorSkipSeconds = useCallback((sec: number) => {
+    const clean = [0, 1, 2, 3, 5, 8, 10].includes(sec) ? sec : 3;
+    setErrorSkipSecondsState(clean);
+  }, []);
+  const [showSkipNowButton, setShowSkipNowButton] = useState<boolean>(() =>
+    readJson<boolean>(STORAGE.showSkipNowButton, true)
+  );
+  const [showStayHereButton, setShowStayHereButton] = useState<boolean>(() =>
+    readJson<boolean>(STORAGE.showStayHereButton, true)
+  );
 
   // Completely isolated Incognito storage
   const [incPlaylists, setIncPlaylists] = useState<IptvPlaylist[]>(() =>
@@ -200,6 +239,9 @@ export function useIptvStore() {
   );
   const [incFavorites, setIncFavorites] = useState<string[]>(() =>
     readJson<string[]>(STORAGE.incFavorites, [])
+  );
+  const [incFavoriteSnapshots, setIncFavoriteSnapshots] = useState<Record<string, IptvChannel>>(() =>
+    readJson<Record<string, IptvChannel>>(STORAGE.incFavoriteSnapshots, {})
   );
   const [incRecentIds, setIncRecentIds] = useState<string[]>(() =>
     readJson<string[]>(STORAGE.incRecent, [])
@@ -247,26 +289,82 @@ export function useIptvStore() {
     incognito: false,
   });
   const bootScannedRef = useRef(false);
+  const favoritesRef = useRef(favorites);
+  const incFavoritesRef = useRef(incFavorites);
+  const favoriteSnapshotsRef = useRef(favoriteSnapshots);
+  const incFavoriteSnapshotsRef = useRef(incFavoriteSnapshots);
+  favoritesRef.current = favorites;
+  incFavoritesRef.current = incFavorites;
+  favoriteSnapshotsRef.current = favoriteSnapshots;
+  incFavoriteSnapshotsRef.current = incFavoriteSnapshots;
+
+  // Keep saved snapshots synced for every favorited channel currently present in the catalog
+  useEffect(() => {
+    const favSet = new Set(favorites);
+    if (favSet.size === 0) return;
+    setFavoriteSnapshots((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const ch of channels) {
+        if (favSet.has(ch.id)) {
+          const cur = next[ch.id];
+          if (!cur || cur.status !== ch.status || cur.latencyMs !== ch.latencyMs || cur.streamUrl !== ch.streamUrl || cur.logoUrl !== ch.logoUrl) {
+            next[ch.id] = ch;
+            changed = true;
+          }
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [channels, favorites]);
+
+  useEffect(() => {
+    const favSet = new Set(incFavorites);
+    if (favSet.size === 0) return;
+    setIncFavoriteSnapshots((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const ch of incChannels) {
+        if (favSet.has(ch.id)) {
+          const cur = next[ch.id];
+          if (!cur || cur.status !== ch.status || cur.latencyMs !== ch.latencyMs || cur.streamUrl !== ch.streamUrl || cur.logoUrl !== ch.logoUrl) {
+            next[ch.id] = ch;
+            changed = true;
+          }
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [incChannels, incFavorites]);
 
   // Persist changes
   useEffect(() => writeJson(STORAGE.playlists, playlists), [playlists]);
   useEffect(() => {
-    // Store compact snapshot (avoid blowing 5 MB localStorage quota on giant playlists)
+    // Store compact snapshot (prioritize favorited and working channels so favorites are never truncated)
+    const favSet = new Set(favorites);
+    const prioritized = [...channels].sort((a, b) => {
+      const aFav = favSet.has(a.id) ? 0 : 1;
+      const bFav = favSet.has(b.id) ? 0 : 1;
+      if (aFav !== bFav) return aFav - bFav;
+      const aWork = a.status === 'working' ? 0 : 1;
+      const bWork = b.status === 'working' ? 0 : 1;
+      return aWork - bWork;
+    });
     try {
-      const compact = channels.slice(0, 2500);
+      const compact = prioritized.slice(0, 2500);
       localStorage.setItem(STORAGE.channels, JSON.stringify(compact));
     } catch {
-      // If quota exceeded, keep working channels first
       try {
-        const workingOnly = channels.filter((c) => c.status === 'working').slice(0, 1200);
-        localStorage.setItem(STORAGE.channels, JSON.stringify(workingOnly));
+        const keepOnly = prioritized.filter((c) => favSet.has(c.id) || c.status === 'working').slice(0, 1200);
+        localStorage.setItem(STORAGE.channels, JSON.stringify(keepOnly));
       } catch {
         // Ignore
       }
     }
-  }, [channels]);
+  }, [channels, favorites]);
   useEffect(() => writeJson(STORAGE.favorites, favorites), [favorites]);
-  useEffect(() => writeJson(STORAGE.recent, recentIds.slice(0, 40)), [recentIds]);
+  useEffect(() => writeJson(STORAGE.favoriteSnapshots, favoriteSnapshots), [favoriteSnapshots]);
+  useEffect(() => writeJson(STORAGE.recent, recentIds.slice(0, MAX_RECENT_DISPLAY)), [recentIds]);
   useEffect(() => writeJson(STORAGE.watchCounts, watchCounts), [watchCounts]);
   useEffect(() => writeJson(STORAGE.hidden, hiddenIds), [hiddenIds]);
   useEffect(() => writeJson(STORAGE.languages, selectedLanguages), [selectedLanguages]);
@@ -278,16 +376,33 @@ export function useIptvStore() {
   useEffect(() => writeJson(STORAGE.playerStep2Mode, playerStep2Mode), [playerStep2Mode]);
   useEffect(() => writeJson(STORAGE.playerStep3Mode, playerStep3Mode), [playerStep3Mode]);
   useEffect(() => writeJson(STORAGE.playerStep4Mode, playerStep4Mode), [playerStep4Mode]);
+  useEffect(() => writeJson(STORAGE.showHomeFavorites, showHomeFavorites), [showHomeFavorites]);
+  useEffect(() => writeJson(STORAGE.showHomeFrequent, showHomeFrequent), [showHomeFrequent]);
+  useEffect(() => writeJson(STORAGE.showHomeRecent, showHomeRecent), [showHomeRecent]);
+  useEffect(() => writeJson(STORAGE.showHomeCategories, showHomeCategories), [showHomeCategories]);
+  useEffect(() => writeJson(STORAGE.errorSkipSeconds, errorSkipSeconds), [errorSkipSeconds]);
+  useEffect(() => writeJson(STORAGE.showSkipNowButton, showSkipNowButton), [showSkipNowButton]);
+  useEffect(() => writeJson(STORAGE.showStayHereButton, showStayHereButton), [showStayHereButton]);
 
   // Persist isolated Incognito storage
   useEffect(() => writeJson(STORAGE.incPlaylists, incPlaylists), [incPlaylists]);
   useEffect(() => {
+    const favSet = new Set(incFavorites);
+    const prioritized = [...incChannels].sort((a, b) => {
+      const aFav = favSet.has(a.id) ? 0 : 1;
+      const bFav = favSet.has(b.id) ? 0 : 1;
+      if (aFav !== bFav) return aFav - bFav;
+      const aWork = a.status === 'working' ? 0 : 1;
+      const bWork = b.status === 'working' ? 0 : 1;
+      return aWork - bWork;
+    });
     try {
-      localStorage.setItem(STORAGE.incChannels, JSON.stringify(incChannels.slice(0, 1500)));
+      localStorage.setItem(STORAGE.incChannels, JSON.stringify(prioritized.slice(0, 1500)));
     } catch {
       // Ignore quota
     }
-  }, [incChannels]);
+  }, [incChannels, incFavorites]);
+  useEffect(() => writeJson(STORAGE.incFavoriteSnapshots, incFavoriteSnapshots), [incFavoriteSnapshots]);
   useEffect(() => writeJson(STORAGE.incFavorites, incFavorites), [incFavorites]);
   useEffect(() => writeJson(STORAGE.incRecent, incRecentIds.slice(0, 40)), [incRecentIds]);
   useEffect(() => writeJson(STORAGE.incWatchCounts, incWatchCounts), [incWatchCounts]);
@@ -411,7 +526,7 @@ export function useIptvStore() {
         }
         checked += batchUpdates.length;
 
-        const activeFavs = scope === 'incognito' ? incFavorites : favorites;
+        const activeFavs = scope === 'incognito' ? incFavoritesRef.current : favoritesRef.current;
         setTargetChannels((prev) => {
           const updated = prev.map((ch) => {
             const match = resultMap.get(ch.streamUrl);
@@ -599,7 +714,10 @@ export function useIptvStore() {
         ...Array.from(newByPlaylist.values()).flat(),
       ];
 
-      // Preserve prior status briefly while re-probing and deduplicate immediately
+      // Preserve prior status briefly while re-probing and NEVER drop favorited channels even if missing/offline
+      const activeFavs = scope === 'incognito' ? incFavoritesRef.current : favoritesRef.current;
+      const activeFavSet = new Set(activeFavs);
+      const activeSnapshots = scope === 'incognito' ? incFavoriteSnapshotsRef.current : favoriteSnapshotsRef.current;
       const prevStatusByUrl = new Map(currentChannels.map((c) => [c.streamUrl, c]));
       const hydrated = mergedChannels.map((c) => {
         if (!replacedIds.has(c.playlistId)) return c;
@@ -608,8 +726,19 @@ export function useIptvStore() {
           ? { ...c, status: old.status, latencyMs: old.latencyMs, lastCheckedAt: old.lastCheckedAt }
           : c;
       });
-      const activeFavs = scope === 'incognito' ? incFavorites : favorites;
-      const { unique: deduped } = dedupeChannels(hydrated, activeFavs);
+      const hydratedIds = new Set(hydrated.map((c) => c.id));
+      const preservedFavs: IptvChannel[] = [];
+      for (const favId of activeFavSet) {
+        if (hydratedIds.has(favId)) continue;
+        const fromPrev = currentChannels.find((c) => c.id === favId);
+        const fromSnap = activeSnapshots[favId];
+        const kept = fromPrev ?? fromSnap;
+        if (kept) {
+          preservedFavs.push(kept);
+          hydratedIds.add(favId);
+        }
+      }
+      const { unique: deduped } = dedupeChannels([...hydrated, ...preservedFavs], activeFavs);
 
       setTargetChannels(deduped);
       setTargetPlaylists((prev) => recomputePlaylistCounts(prev, deduped));
@@ -843,15 +972,36 @@ export function useIptvStore() {
     }
   }, []);
 
-  const toggleFavorite = useCallback((scope: PlaylistScope, channelId: string) => {
-    const setter = scope === 'incognito' ? setIncFavorites : setFavorites;
-    setter((prev) => (prev.includes(channelId) ? prev.filter((id) => id !== channelId) : [channelId, ...prev]));
-  }, []);
+  const toggleFavorite = useCallback(
+    (scope: PlaylistScope, channelId: string) => {
+      const setter = scope === 'incognito' ? setIncFavorites : setFavorites;
+      const setSnapshots = scope === 'incognito' ? setIncFavoriteSnapshots : setFavoriteSnapshots;
+      const sourceChannels = scope === 'incognito' ? incChannels : channels;
+      const existingList = scope === 'incognito' ? incFavoritesRef.current : favoritesRef.current;
+      const removing = existingList.includes(channelId);
+      if (removing) {
+        setter((prev) => prev.filter((id) => id !== channelId));
+        setSnapshots((prev) => {
+          if (!(channelId in prev)) return prev;
+          const next = { ...prev };
+          delete next[channelId];
+          return next;
+        });
+      } else {
+        const ch = sourceChannels.find((c) => c.id === channelId);
+        if (ch) {
+          setSnapshots((prev) => ({ ...prev, [channelId]: ch }));
+        }
+        setter((prev) => (prev.includes(channelId) ? prev : [channelId, ...prev]));
+      }
+    },
+    [channels, incChannels]
+  );
 
   const recordWatch = useCallback((scope: PlaylistScope, channelId: string) => {
     const setRecent = scope === 'incognito' ? setIncRecentIds : setRecentIds;
     const setCounts = scope === 'incognito' ? setIncWatchCounts : setWatchCounts;
-    setRecent((prev) => [channelId, ...prev.filter((id) => id !== channelId)].slice(0, 40));
+    setRecent((prev) => [channelId, ...prev.filter((id) => id !== channelId)].slice(0, MAX_RECENT_DISPLAY));
     setCounts((prev) => ({ ...prev, [channelId]: (prev[channelId] ?? 0) + 1 }));
   }, []);
 
@@ -874,6 +1024,12 @@ export function useIptvStore() {
     if (scope === 'incognito') {
       setIncHiddenIds((prev) => (prev.includes(channelId) ? prev : [channelId, ...prev]));
       setIncFavorites((prev) => prev.filter((id) => id !== channelId));
+      setIncFavoriteSnapshots((prev) => {
+        if (!(channelId in prev)) return prev;
+        const next = { ...prev };
+        delete next[channelId];
+        return next;
+      });
       setIncRecentIds((prev) => prev.filter((id) => id !== channelId));
       setIncWatchCounts((prev) => {
         if (!(channelId in prev)) return prev;
@@ -884,6 +1040,12 @@ export function useIptvStore() {
     } else {
       setHiddenIds((prev) => (prev.includes(channelId) ? prev : [channelId, ...prev]));
       setFavorites((prev) => prev.filter((id) => id !== channelId));
+      setFavoriteSnapshots((prev) => {
+        if (!(channelId in prev)) return prev;
+        const next = { ...prev };
+        delete next[channelId];
+        return next;
+      });
       setRecentIds((prev) => prev.filter((id) => id !== channelId));
       setWatchCounts((prev) => {
         if (!(channelId in prev)) return prev;
@@ -966,6 +1128,7 @@ export function useIptvStore() {
     setIncPlaylists([]);
     setIncChannels([]);
     setIncFavorites([]);
+    setIncFavoriteSnapshots({});
     setIncRecentIds([]);
     setIncWatchCounts({});
     setIncHiddenIds([]);
@@ -1054,10 +1217,20 @@ export function useIptvStore() {
     [channels, hiddenSet]
   );
   const favoriteChannels = useMemo(() => {
-    const set = new Set(favorites);
-    // Favorites from ANY standard playlist appear on the front page (unless hidden)
-    return channels.filter((c) => set.has(c.id) && !hiddenSet.has(c.id));
-  }, [channels, favorites, hiddenSet]);
+    const byId = new Map(channels.map((c) => [c.id, c]));
+    const out: IptvChannel[] = [];
+    const seen = new Set<string>();
+    // Preserve Favorites order and include saved snapshots even if the server is offline or removed the channel
+    for (const id of favorites) {
+      if (hiddenSet.has(id) || seen.has(id)) continue;
+      const ch = byId.get(id) ?? favoriteSnapshots[id];
+      if (ch) {
+        out.push(ch);
+        seen.add(id);
+      }
+    }
+    return out;
+  }, [channels, favoriteSnapshots, favorites, hiddenSet]);
 
   const frequentChannels = useMemo(() => {
     const byId = new Map(channels.map((c) => [c.id, c]));
@@ -1083,9 +1256,19 @@ export function useIptvStore() {
     [incChannels, incHiddenSet]
   );
   const incFavoriteChannels = useMemo(() => {
-    const set = new Set(incFavorites);
-    return incChannels.filter((c) => set.has(c.id) && !incHiddenSet.has(c.id));
-  }, [incChannels, incFavorites, incHiddenSet]);
+    const byId = new Map(incChannels.map((c) => [c.id, c]));
+    const out: IptvChannel[] = [];
+    const seen = new Set<string>();
+    for (const id of incFavorites) {
+      if (incHiddenSet.has(id) || seen.has(id)) continue;
+      const ch = byId.get(id) ?? incFavoriteSnapshots[id];
+      if (ch) {
+        out.push(ch);
+        seen.add(id);
+      }
+    }
+    return out;
+  }, [incChannels, incFavoriteSnapshots, incFavorites, incHiddenSet]);
 
   return {
     playlists,
@@ -1119,6 +1302,20 @@ export function useIptvStore() {
     setPlayerStep3Mode,
     playerStep4Mode,
     setPlayerStep4Mode,
+    showHomeFavorites,
+    setShowHomeFavorites,
+    showHomeFrequent,
+    setShowHomeFrequent,
+    showHomeRecent,
+    setShowHomeRecent,
+    showHomeCategories,
+    setShowHomeCategories,
+    errorSkipSeconds,
+    setErrorSkipSeconds,
+    showSkipNowButton,
+    setShowSkipNowButton,
+    showStayHereButton,
+    setShowStayHereButton,
     nowTick,
 
     // Separate Profile 2 (optional, user-named)

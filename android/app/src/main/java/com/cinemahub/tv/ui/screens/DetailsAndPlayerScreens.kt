@@ -4,12 +4,18 @@ import android.view.KeyEvent
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -46,12 +52,15 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -78,6 +87,13 @@ import kotlinx.coroutines.delay
 
 private const val STRIP_WINDOW_RADIUS = 16
 
+private class PlayerHolder {
+    var active: ExoPlayer? = null
+    var preload: ExoPlayer? = null
+    var preloadListener: Player.Listener? = null
+    var token: Int = 0
+}
+
 private fun modeTitle(mode: String): String = when (mode) {
     "menu" -> "Menu"
     "recent" -> "Recent"
@@ -89,16 +105,12 @@ private fun modeTitle(mode: String): String = when (mode) {
 }
 
 /**
- * Customizable 4-step down player controller:
- * - downStep == 0 (Full Screen):
- *     Left / Right -> switch prev/next channel across all categories (loops cleanly)
- *     Up           -> does nothing
- *     Down / OK    -> opens Step 1 (Menu only)
- * - Step 1 is ALWAYS fixed to Menu (Pause/Play, Favorite with star icon, Not Favorite with eye-off icon, Exit).
- * - Step 2 is user-configured ("recent" | "frequent" | "favorite").
- * - Step 3 is optional ("none" | "recent" | "frequent" | "favorite" | "category" | "all").
- * - Step 4 is optional ("none" | "recent" | "frequent" | "favorite" | "category" | "all").
- * - Hiding a channel ("Not Favorite") switches to the NEXT channel in the list (never jumps back to start).
+ * Customizable 4-step down player controller with seamless background channel preloading
+ * and automatic 3-second skip countdown on broken streams:
+ * - While Channel A keeps playing, switching to Channel X preloads X silently first and
+ *   shows a loading circle on the right side (moving right/next) or left side (moving left/prev).
+ * - If a stream fails to play, a 3-second countdown automatically advances to the next channel
+ *   with a Cancel button so the user can stay and retry.
  */
 @OptIn(UnstableApi::class)
 @Composable
@@ -111,6 +123,9 @@ fun IptvPlayerScreen(
     step2Mode: String = "recent",
     step3Mode: String = "category",
     step4Mode: String = "all",
+    errorSkipSeconds: Int = 3,
+    showSkipNowButton: Boolean = true,
+    showStayHereButton: Boolean = true,
     epgMap: Map<String, List<EpgProgram>>,
     incognito: Boolean,
     onToggleFavorite: (String) -> Unit,
@@ -121,12 +136,34 @@ fun IptvPlayerScreen(
     val context = LocalContext.current
     var currentChannel by remember(initialChannel.id) { mutableStateOf(initialChannel) }
     var downStep by remember { mutableIntStateOf(0) } // 0=hidden, 1=menu, 2..4=configured strips
-    var stripCategory by remember(initialChannel.id) { mutableStateOf(initialChannel.category.ifBlank { "General" }) }
+    var stripCategory by remember(initialChannel.id) { mutableStateOf(initialChannel.category.trim().ifBlank { "Other" }) }
     var interactionTick by remember { mutableIntStateOf(0) }
     var zapToastVisible by remember { mutableStateOf(false) }
     var zapToastTick by remember { mutableIntStateOf(0) }
     var isPlaying by remember { mutableStateOf(true) }
+    var hasRenderedOnce by remember { mutableStateOf(false) }
     var playerError by remember { mutableStateOf<String?>(null) }
+    var errorSkipCountdown by remember { mutableStateOf<Int?>(null) }
+    var autoSkipCancelled by remember { mutableStateOf(false) }
+    var lastSwitchDir by remember { mutableIntStateOf(1) }
+
+    // Background preload state (Channel A stays visible while Channel X loads)
+    var pendingChannel by remember { mutableStateOf<IptvChannel?>(null) }
+    var pendingDirection by remember { mutableIntStateOf(1) } // -1=left, +1=right
+    var pendingError by remember { mutableStateOf<String?>(null) }
+    var pendingCountdown by remember { mutableIntStateOf(0) }
+    var pendingHasCountdown by remember { mutableStateOf(false) }
+    var pendingKeepStep by remember { mutableIntStateOf(0) }
+    var pendingShowToast by remember { mutableStateOf(false) }
+    var pendingUpdateTape by remember { mutableStateOf(true) }
+    var pendingTokenState by remember { mutableIntStateOf(0) }
+    var pendingSourceMode by remember { mutableStateOf("all") }
+    var pendingSourceCategory by remember(initialChannel.id) { mutableStateOf(initialChannel.category.trim().ifBlank { "Other" }) }
+
+    // Tracks which list (recent/frequent/favorite/category/all) triggered the current or last switch
+    var lastSourceMode by remember { mutableStateOf("all") }
+    var lastSourceCategory by remember(initialChannel.id) { mutableStateOf(initialChannel.category.trim().ifBlank { "Other" }) }
+    var lastSourceStep by remember { mutableIntStateOf(0) }
 
     val rootFocus = remember { FocusRequester() }
     val firstControlFocus = remember { FocusRequester() }
@@ -135,6 +172,59 @@ fun IptvPlayerScreen(
     val accent = if (incognito) IncognitoAccent else CinemaRed
     val epg = CatalogData.findEpgSnapshot(currentChannel, epgMap)
     val isFav = favoriteIds.contains(currentChannel.id)
+
+    fun createExoPlayer(): ExoPlayer {
+        val renderersFactory = DefaultRenderersFactory(context)
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
+        return ExoPlayer.Builder(context, renderersFactory).build()
+    }
+
+    fun buildMediaSource(channel: IptvChannel) = run {
+        val headers = HashMap<String, String>()
+        if (!channel.httpReferrer.isNullOrBlank()) {
+            headers["Referer"] = channel.httpReferrer
+        }
+        val httpFactory = DefaultHttpDataSource.Factory()
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(8_000)
+            .setReadTimeoutMs(10_000)
+            .setUserAgent(channel.userAgent ?: "IPTV/2.2 (Android TV)")
+        if (headers.isNotEmpty()) {
+            httpFactory.setDefaultRequestProperties(headers)
+        }
+        DefaultMediaSourceFactory(httpFactory).createMediaSource(MediaItem.fromUri(channel.streamUrl))
+    }
+
+    val playerHolder = remember { PlayerHolder() }
+    var activePlayer by remember {
+        mutableStateOf(
+            createExoPlayer().apply {
+                playWhenReady = true
+                playerHolder.active = this
+            }
+        )
+    }
+
+    fun releasePreloadPlayer() {
+        playerHolder.token++
+        val p = playerHolder.preload
+        val l = playerHolder.preloadListener
+        if (p != null) {
+            if (l != null) runCatching { p.removeListener(l) }
+            runCatching { p.stop() }
+            runCatching { p.release() }
+        }
+        playerHolder.preload = null
+        playerHolder.preloadListener = null
+    }
+
+    fun clearPendingSwitch() {
+        releasePreloadPlayer()
+        pendingChannel = null
+        pendingError = null
+        pendingHasCountdown = false
+        pendingCountdown = 0
+    }
 
     val enabledSteps = remember(step3Mode, step4Mode) {
         buildList {
@@ -155,35 +245,38 @@ fun IptvPlayerScreen(
 
     val activeMode = modeForStep(downStep)
 
-    // Group queue contiguously by category so zapping flows smoothly through each category
-    val groupedByCategory = remember(queue) {
+    val (orderedDisplayCats, displayCategoryMap) = remember(queue) {
+        CatalogData.buildDisplayCategories(queue)
+    }
+
+    // Group queue contiguously by effective category (>10 channels, else "Other")
+    val groupedByCategory = remember(queue, orderedDisplayCats, displayCategoryMap) {
         val map = LinkedHashMap<String, MutableList<IptvChannel>>()
+        for (cat in orderedDisplayCats) map[cat] = mutableListOf()
         for (ch in queue) {
-            val cat = ch.category.ifBlank { "General" }
+            val cat = CatalogData.effectiveCategory(ch, displayCategoryMap)
             map.getOrPut(cat) { mutableListOf() }.add(ch)
         }
-        map
+        map.filterValues { it.isNotEmpty() }.toMap(LinkedHashMap())
     }
     val categoryNames = remember(groupedByCategory) { groupedByCategory.keys.toList() }
     val orderedByCategory = remember(groupedByCategory) { groupedByCategory.values.flatten() }
     val channelById = remember(orderedByCategory) { orderedByCategory.associateBy { it.id } }
 
-    // Session tape for "recent" mode: [left/older] -> [RUNNING] -> [next recent / upcoming]
+    // Session tape for "recent" mode: strictly capped to 10 recently watched channels (no full-catalog padding)
     var sessionTape by remember(initialChannel.id) {
         val ordered = LinkedHashSet<String>()
         ordered.add(initialChannel.id)
         for (id in recentIds) {
+            if (ordered.size >= CatalogData.MAX_RECENT_DISPLAY) break
             if (channelById.containsKey(id)) ordered.add(id)
-        }
-        for (ch in orderedByCategory) {
-            ordered.add(ch.id)
         }
         mutableStateOf(ordered.toList())
     }
     var sessionIdx by remember(initialChannel.id) { mutableIntStateOf(0) }
 
     val recentStripChannels = remember(sessionTape, channelById) {
-        sessionTape.mapNotNull { channelById[it] }
+        sessionTape.mapNotNull { channelById[it] }.take(CatalogData.MAX_RECENT_DISPLAY)
     }
     val activeRecentIdx = remember(recentStripChannels, currentChannel.id, sessionIdx) {
         val idx = recentStripChannels.indexOfFirst { it.id == currentChannel.id }
@@ -234,7 +327,7 @@ fun IptvPlayerScreen(
         else activeStripChannels.indexOfFirst { it.id == currentChannel.id }.coerceAtLeast(0)
     }
 
-    // Centered sliding window (max 33 rendered cards) so Favorites & All Channels open instantaneously
+    // Centered sliding window (max 33 rendered cards) so Favorites & All Channels open instantly
     val windowSize = STRIP_WINDOW_RADIUS * 2 + 1
     val windowStart = remember(activeStripChannels.size, activeStripIdx, activeMode) {
         val total = activeStripChannels.size
@@ -254,43 +347,163 @@ fun IptvPlayerScreen(
         orderedByCategory.indexOfFirst { it.id == currentChannel.id }.coerceAtLeast(0)
     }
 
-    val exoPlayer = remember {
-        val renderersFactory = DefaultRenderersFactory(context)
-            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
-        ExoPlayer.Builder(context, renderersFactory).build().apply {
-            playWhenReady = true
+    fun listLabelFor(mode: String, catName: String): String = when (mode) {
+        "recent" -> "Recent"
+        "frequent" -> "Frequent"
+        "favorite" -> "Favorites"
+        "category" -> catName.ifBlank { "Category" }
+        else -> "All"
+    }
+
+    fun resolveErrorContext(): Triple<String, String, Int> {
+        return if (downStep >= 2 && activeMode != "none") {
+            Triple(activeMode, stripCategory, downStep)
+        } else {
+            Triple(lastSourceMode, lastSourceCategory, lastSourceStep)
         }
     }
 
-    fun playChannel(
+    fun getNextInMode(
+        from: IptvChannel,
+        dir: Int,
+        mode: String,
+        catName: String
+    ): Triple<IptvChannel, String, Boolean>? {
+        val step = if (dir < 0) -1 else 1
+        return when (mode) {
+            "recent" -> {
+                if (recentStripChannels.size <= 1) return null
+                val idx = recentStripChannels.indexOfFirst { it.id == from.id }
+                val base = if (idx >= 0) idx else activeRecentIdx
+                val nextIdx = (base + step + recentStripChannels.size) % recentStripChannels.size
+                val target = recentStripChannels.getOrNull(nextIdx) ?: return null
+                Triple(target, catName, true)
+            }
+            "frequent" -> {
+                if (frequentStripChannels.size <= 1) return null
+                val idx = frequentStripChannels.indexOfFirst { it.id == from.id }
+                val base = if (idx >= 0) idx else 0
+                val nextIdx = (base + step + frequentStripChannels.size) % frequentStripChannels.size
+                val target = frequentStripChannels.getOrNull(nextIdx) ?: return null
+                Triple(target, catName, false)
+            }
+            "favorite" -> {
+                if (favoriteStripChannels.size <= 1) return null
+                val idx = favoriteStripChannels.indexOfFirst { it.id == from.id }
+                val base = if (idx >= 0) idx else 0
+                val nextIdx = (base + step + favoriteStripChannels.size) % favoriteStripChannels.size
+                val target = favoriteStripChannels.getOrNull(nextIdx) ?: return null
+                Triple(target, catName, false)
+            }
+            "category" -> {
+                val catList = groupedByCategory[catName].orEmpty()
+                if (catList.isNotEmpty()) {
+                    val idx = catList.indexOfFirst { it.id == from.id }
+                    if (idx >= 0) {
+                        val nextIdx = idx + step
+                        if (nextIdx in catList.indices) {
+                            return Triple(catList[nextIdx], catName, false)
+                        }
+                        if (categoryNames.size > 1) {
+                            val catPos = categoryNames.indexOf(catName).coerceAtLeast(0)
+                            val nextCat = categoryNames[(catPos + step + categoryNames.size) % categoryNames.size]
+                            val nextCatList = groupedByCategory[nextCat].orEmpty()
+                            val target = if (step > 0) nextCatList.firstOrNull() else nextCatList.lastOrNull()
+                            if (target != null) return Triple(target, nextCat, false)
+                        }
+                        if (catList.size > 1) {
+                            val wrapped = (idx + step + catList.size) % catList.size
+                            return Triple(catList[wrapped], catName, false)
+                        }
+                        return null
+                    }
+                }
+                if (orderedByCategory.size <= 1) return null
+                val idx = orderedByCategory.indexOfFirst { it.id == from.id }
+                val base = if (idx >= 0) idx else activeAllIdx
+                val nextIdx = (base + step + orderedByCategory.size) % orderedByCategory.size
+                val target = orderedByCategory.getOrNull(nextIdx) ?: return null
+                Triple(target, CatalogData.effectiveCategory(target, displayCategoryMap), false)
+            }
+            else -> {
+                if (orderedByCategory.size <= 1) return null
+                val idx = orderedByCategory.indexOfFirst { it.id == from.id }
+                val base = if (idx >= 0) idx else activeAllIdx
+                val nextIdx = (base + step + orderedByCategory.size) % orderedByCategory.size
+                val target = orderedByCategory.getOrNull(nextIdx) ?: return null
+                Triple(target, CatalogData.effectiveCategory(target, displayCategoryMap), false)
+            }
+        }
+    }
+
+    val errorCtx = resolveErrorContext()
+    val errorListLabel = listLabelFor(errorCtx.first, errorCtx.second)
+    val errorSkipTarget = remember(
+        errorCtx,
+        currentChannel.id,
+        lastSwitchDir,
+        recentStripChannels,
+        frequentStripChannels,
+        favoriteStripChannels,
+        groupedByCategory,
+        categoryNames,
+        orderedByCategory
+    ) {
+        getNextInMode(currentChannel, lastSwitchDir, errorCtx.first, errorCtx.second)?.first
+    }
+
+    fun applyChannelMetadata(
         channel: IptvChannel,
-        keepStep: Int = downStep,
-        showToastIfHidden: Boolean = false,
-        updateTapeFromJump: Boolean = true
+        keepStep: Int,
+        showToastIfHidden: Boolean,
+        updateTapeFromJump: Boolean,
+        sourceMode: String = lastSourceMode,
+        sourceCategory: String = lastSourceCategory
     ) {
         val previousId = currentChannel.id
         currentChannel = channel
-        if (modeForStep(keepStep) != "category") {
-            stripCategory = channel.category.ifBlank { "General" }
+        val resolvedCat = if (sourceMode == "category" && sourceCategory.isNotBlank()) {
+            sourceCategory
+        } else if (modeForStep(keepStep) != "category") {
+            CatalogData.effectiveCategory(channel, displayCategoryMap)
+        } else {
+            stripCategory
         }
+        stripCategory = resolvedCat
+        lastSourceMode = sourceMode
+        lastSourceCategory = resolvedCat
+        lastSourceStep = keepStep
         playerError = null
+        errorSkipCountdown = null
+        autoSkipCancelled = false
         downStep = keepStep
         onChannelChanged(channel)
 
-        if (updateTapeFromJump && previousId != channel.id) {
+        if (!updateTapeFromJump) {
+            val tapeIdx = sessionTape.indexOf(channel.id)
+            if (tapeIdx >= 0) sessionIdx = tapeIdx
+        } else if (previousId != channel.id) {
             val curList = sessionTape.toMutableList()
             val prevPos = curList.indexOf(previousId)
             val insertAt = if (prevPos >= 0) prevPos + 1 else 0
             val existingNew = curList.indexOf(channel.id)
+            var nextIdx: Int
             if (existingNew >= 0) {
                 curList.removeAt(existingNew)
                 val adjustedInsert = if (existingNew < insertAt) insertAt - 1 else insertAt
-                curList.add(adjustedInsert.coerceIn(0, curList.size), channel.id)
-                sessionIdx = adjustedInsert.coerceIn(0, curList.lastIndex)
+                nextIdx = adjustedInsert.coerceIn(0, curList.size)
+                curList.add(nextIdx, channel.id)
             } else {
-                curList.add(insertAt.coerceIn(0, curList.size), channel.id)
-                sessionIdx = insertAt.coerceIn(0, curList.lastIndex)
+                nextIdx = insertAt.coerceIn(0, curList.size)
+                curList.add(nextIdx, channel.id)
             }
+            // Keep Recent strictly capped to 10 channels while preserving the active channel
+            while (curList.size > CatalogData.MAX_RECENT_DISPLAY) {
+                val removeIdx = if (nextIdx >= curList.lastIndex) 0 else curList.lastIndex
+                curList.removeAt(removeIdx)
+                if (removeIdx < nextIdx) nextIdx--
+            }
+            sessionIdx = nextIdx.coerceIn(0, curList.lastIndex)
             sessionTape = curList
         }
 
@@ -301,72 +514,241 @@ fun IptvPlayerScreen(
             zapToastVisible = false
             interactionTick++
         }
+    }
 
-        val headers = HashMap<String, String>()
-        if (!channel.httpReferrer.isNullOrBlank()) {
-            headers["Referer"] = channel.httpReferrer
+    fun playDirect(
+        channel: IptvChannel,
+        keepStep: Int = downStep,
+        showToastIfHidden: Boolean = false,
+        updateTapeFromJump: Boolean = true,
+        sourceMode: String = if (keepStep >= 2 && activeMode != "none") activeMode else lastSourceMode,
+        sourceCategory: String = stripCategory
+    ) {
+        clearPendingSwitch()
+        hasRenderedOnce = false
+        applyChannelMetadata(channel, keepStep, showToastIfHidden, updateTapeFromJump, sourceMode, sourceCategory)
+        val player = playerHolder.active ?: activePlayer
+        player.setMediaSource(buildMediaSource(channel))
+        player.prepare()
+        player.volume = 1f
+        player.playWhenReady = true
+    }
+
+    fun switchToChannel(
+        channel: IptvChannel,
+        keepStep: Int = downStep,
+        showToastIfHidden: Boolean = false,
+        updateTapeFromJump: Boolean = true,
+        direction: Int = 1,
+        sourceMode: String = if (keepStep >= 2 && activeMode != "none") activeMode else "all",
+        sourceCategory: String = stripCategory
+    ) {
+        val dir = if (direction < 0) -1 else 1
+        lastSwitchDir = dir
+        errorSkipCountdown = null
+        autoSkipCancelled = false
+
+        val canPreload = playerError == null && hasRenderedOnce && channel.id != currentChannel.id
+        if (!canPreload) {
+            playDirect(channel, keepStep, showToastIfHidden, updateTapeFromJump, sourceMode, sourceCategory)
+            return
         }
-        val httpFactory = DefaultHttpDataSource.Factory()
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(8_000)
-            .setReadTimeoutMs(10_000)
-            .setUserAgent(channel.userAgent ?: "IPTV/2.2 (Android TV)")
-        if (headers.isNotEmpty()) {
-            httpFactory.setDefaultRequestProperties(headers)
+
+        // Keep Channel A running smoothly while Channel X loads muted in a temporary standby player
+        releasePreloadPlayer()
+        val myToken = ++playerHolder.token
+        pendingTokenState = myToken
+        pendingChannel = channel
+        pendingDirection = dir
+        pendingError = null
+        pendingHasCountdown = false
+        pendingCountdown = 0
+        pendingKeepStep = keepStep
+        pendingShowToast = showToastIfHidden
+        pendingUpdateTape = updateTapeFromJump
+        pendingSourceMode = sourceMode
+        pendingSourceCategory = sourceCategory
+        lastSourceMode = sourceMode
+        lastSourceCategory = sourceCategory
+        lastSourceStep = keepStep
+        if (keepStep > 0) interactionTick++
+
+        val candidate = runCatching { createExoPlayer() }.getOrNull()
+        if (candidate == null) {
+            playDirect(channel, keepStep, showToastIfHidden, updateTapeFromJump, sourceMode, sourceCategory)
+            return
         }
-        val mediaSource = DefaultMediaSourceFactory(httpFactory)
-            .createMediaSource(MediaItem.fromUri(channel.streamUrl))
-        exoPlayer.setMediaSource(mediaSource)
-        exoPlayer.prepare()
-        exoPlayer.playWhenReady = true
+
+        candidate.volume = 0f
+        candidate.playWhenReady = true
+
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playerHolder.token != myToken) return
+                if (playbackState == Player.STATE_READY) {
+                    val oldActive = playerHolder.active
+                    runCatching { candidate.removeListener(this) }
+                    candidate.volume = 1f
+                    playerHolder.preload = null
+                    playerHolder.preloadListener = null
+                    playerHolder.active = candidate
+                    activePlayer = candidate
+                    if (oldActive != null && oldActive !== candidate) {
+                        runCatching { oldActive.stop() }
+                        runCatching { oldActive.release() }
+                    }
+                    hasRenderedOnce = true
+                    isPlaying = true
+                    pendingChannel = null
+                    pendingError = null
+                    pendingHasCountdown = false
+                    pendingCountdown = 0
+                    applyChannelMetadata(
+                        channel,
+                        pendingKeepStep,
+                        pendingShowToast,
+                        pendingUpdateTape,
+                        pendingSourceMode,
+                        pendingSourceCategory
+                    )
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                if (playerHolder.token != myToken) return
+                val isDecoderConflict = error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED
+                releasePreloadPlayer()
+                if (isDecoderConflict) {
+                    // Single-decoder TV box fallback: release Channel A and load X directly
+                    playDirect(
+                        channel,
+                        pendingKeepStep,
+                        pendingShowToast,
+                        pendingUpdateTape,
+                        pendingSourceMode,
+                        pendingSourceCategory
+                    )
+                } else {
+                    pendingError = "Unavailable (${error.errorCodeName})"
+                    if (errorSkipSeconds > 0) {
+                        pendingCountdown = errorSkipSeconds
+                        pendingHasCountdown = true
+                    } else {
+                        pendingCountdown = 0
+                        pendingHasCountdown = false
+                    }
+                }
+            }
+        }
+
+        playerHolder.preload = candidate
+        playerHolder.preloadListener = listener
+        candidate.addListener(listener)
+        candidate.setMediaSource(buildMediaSource(channel))
+        candidate.prepare()
     }
 
     fun zapAll(delta: Int, keepStep: Int, showToast: Boolean = false) {
         if (orderedByCategory.isEmpty()) return
-        val idx = orderedByCategory.indexOfFirst { it.id == currentChannel.id }
-        val base = if (idx == -1) 0 else idx
+        val dir = if (delta < 0) -1 else 1
+        val anchor = pendingChannel ?: currentChannel
+        val idx = orderedByCategory.indexOfFirst { it.id == anchor.id }
+        val base = if (idx == -1) activeAllIdx else idx
         val nextIdx = (base + delta + orderedByCategory.size) % orderedByCategory.size
         val target = orderedByCategory.getOrNull(nextIdx) ?: return
-        if (target.id != currentChannel.id) {
-            playChannel(target, keepStep = keepStep, showToastIfHidden = showToast, updateTapeFromJump = true)
+        if (target.id != currentChannel.id || pendingChannel != null) {
+            switchToChannel(
+                target,
+                keepStep = keepStep,
+                showToastIfHidden = showToast,
+                updateTapeFromJump = true,
+                direction = dir,
+                sourceMode = "all",
+                sourceCategory = CatalogData.effectiveCategory(target, displayCategoryMap)
+            )
         }
     }
 
     fun stepInActiveStrip(delta: Int) {
+        val dir = if (delta < 0) -1 else 1
+        val anchor = pendingChannel ?: currentChannel
         when (activeMode) {
             "recent" -> {
                 if (recentStripChannels.isEmpty()) return
-                val targetIdx = activeRecentIdx + delta
+                val baseIdx = recentStripChannels.indexOfFirst { it.id == anchor.id }.let { if (it >= 0) it else activeRecentIdx }
+                val targetIdx = baseIdx + delta
                 if (targetIdx !in recentStripChannels.indices) return
                 sessionIdx = targetIdx
-                playChannel(recentStripChannels[targetIdx], keepStep = downStep, showToastIfHidden = false, updateTapeFromJump = false)
+                switchToChannel(
+                    recentStripChannels[targetIdx],
+                    keepStep = downStep,
+                    showToastIfHidden = false,
+                    updateTapeFromJump = false,
+                    direction = dir,
+                    sourceMode = "recent",
+                    sourceCategory = stripCategory
+                )
             }
             "category" -> {
                 if (categoryChannels.isEmpty()) return
+                val baseIdx = categoryChannels.indexOfFirst { it.id == anchor.id }.let { if (it >= 0) it else activeStripIdx }
                 if (delta < 0) {
-                    // Stop cleanly at FIRST channel of the current category
-                    if (activeStripIdx <= 0) return
-                    playChannel(categoryChannels[activeStripIdx - 1], keepStep = downStep, showToastIfHidden = false, updateTapeFromJump = true)
+                    if (baseIdx <= 0) return
+                    switchToChannel(
+                        categoryChannels[baseIdx - 1],
+                        keepStep = downStep,
+                        showToastIfHidden = false,
+                        updateTapeFromJump = true,
+                        direction = -1,
+                        sourceMode = "category",
+                        sourceCategory = stripCategory
+                    )
                 } else {
-                    val targetIdx = activeStripIdx + 1
+                    val targetIdx = baseIdx + 1
                     if (targetIdx <= categoryChannels.lastIndex) {
-                        playChannel(categoryChannels[targetIdx], keepStep = downStep, showToastIfHidden = false, updateTapeFromJump = true)
+                        switchToChannel(
+                            categoryChannels[targetIdx],
+                            keepStep = downStep,
+                            showToastIfHidden = false,
+                            updateTapeFromJump = true,
+                            direction = 1,
+                            sourceMode = "category",
+                            sourceCategory = stripCategory
+                        )
                     } else if (categoryNames.size > 1) {
-                        // Continue seamlessly to NEXT category
                         val catPos = categoryNames.indexOf(stripCategory).coerceAtLeast(0)
                         val nextCat = categoryNames[(catPos + 1) % categoryNames.size]
                         val nextTarget = groupedByCategory[nextCat]?.firstOrNull() ?: return
                         stripCategory = nextCat
-                        playChannel(nextTarget, keepStep = downStep, showToastIfHidden = false, updateTapeFromJump = true)
+                        switchToChannel(
+                            nextTarget,
+                            keepStep = downStep,
+                            showToastIfHidden = false,
+                            updateTapeFromJump = true,
+                            direction = 1,
+                            sourceMode = "category",
+                            sourceCategory = nextCat
+                        )
                     }
                 }
             }
             "frequent", "favorite", "all" -> {
                 if (activeStripChannels.size <= 1) return
-                val nextIdx = (activeStripIdx + delta + activeStripChannels.size) % activeStripChannels.size
+                val baseIdx = activeStripChannels.indexOfFirst { it.id == anchor.id }.let { if (it >= 0) it else activeStripIdx }
+                val nextIdx = (baseIdx + delta + activeStripChannels.size) % activeStripChannels.size
                 val target = activeStripChannels.getOrNull(nextIdx) ?: return
-                if (target.id != currentChannel.id) {
-                    playChannel(target, keepStep = downStep, showToastIfHidden = false, updateTapeFromJump = true)
+                if (target.id != currentChannel.id || pendingChannel != null) {
+                    switchToChannel(
+                        target,
+                        keepStep = downStep,
+                        showToastIfHidden = false,
+                        updateTapeFromJump = true,
+                        direction = dir,
+                        sourceMode = activeMode,
+                        sourceCategory = stripCategory
+                    )
                 }
             }
         }
@@ -376,7 +758,6 @@ fun IptvPlayerScreen(
         val hiddenId = currentChannel.id
         val curIdx = orderedByCategory.indexOfFirst { it.id == hiddenId }
         val nextCandidate = if (curIdx >= 0 && orderedByCategory.size > 1) {
-            // Walk forward from current position to pick the NEXT visible channel (never restart at index 0)
             var found: IptvChannel? = null
             for (offset in 1 until orderedByCategory.size) {
                 val c = orderedByCategory[(curIdx + offset) % orderedByCategory.size]
@@ -391,17 +772,117 @@ fun IptvPlayerScreen(
         }
         onHideChannel(hiddenId)
         if (nextCandidate != null) {
-            playChannel(nextCandidate, keepStep = 0, showToastIfHidden = true, updateTapeFromJump = true)
+            playDirect(nextCandidate, keepStep = 0, showToastIfHidden = true, updateTapeFromJump = true)
         } else {
             onClose()
         }
     }
 
     LaunchedEffect(initialChannel.id) {
-        playChannel(initialChannel, keepStep = 0, showToastIfHidden = true, updateTapeFromJump = false)
+        playDirect(
+            initialChannel,
+            keepStep = 0,
+            showToastIfHidden = true,
+            updateTapeFromJump = false,
+            sourceMode = "all",
+            sourceCategory = CatalogData.effectiveCategory(initialChannel, displayCategoryMap)
+        )
     }
 
-    // Focus management: Menu (Step 1) focuses Pause/Play button; Fullscreen (0) & Strips (2..4) focus root for instant D-pad control
+    // Safety timeout for background preload so unresponsive streams trigger the 3s error countdown
+    LaunchedEffect(pendingTokenState) {
+        if (pendingTokenState == 0) return@LaunchedEffect
+        val token = pendingTokenState
+        delay(9_000L)
+        if (playerHolder.token == token && pendingChannel != null && pendingError == null) {
+            releasePreloadPlayer()
+            pendingError = "Timed out loading stream"
+            if (errorSkipSeconds > 0) {
+                pendingCountdown = errorSkipSeconds
+                pendingHasCountdown = true
+            } else {
+                pendingCountdown = 0
+                pendingHasCountdown = false
+            }
+        }
+    }
+
+    // 3-second countdown when a preloaded channel fails (stays in the same active list!)
+    LaunchedEffect(pendingChannel?.id, pendingError, pendingHasCountdown, pendingCountdown, pendingSourceMode, pendingSourceCategory) {
+        val failed = pendingChannel ?: return@LaunchedEffect
+        val err = pendingError ?: return@LaunchedEffect
+        if (!pendingHasCountdown || err.isBlank()) return@LaunchedEffect
+        val count = pendingCountdown
+        if (count <= 0) {
+            var nextInfo = getNextInMode(failed, pendingDirection, pendingSourceMode, pendingSourceCategory)
+            if (nextInfo != null && nextInfo.first.id == currentChannel.id) {
+                nextInfo = getNextInMode(nextInfo.first, pendingDirection, pendingSourceMode, nextInfo.second)
+            }
+            if (nextInfo != null && nextInfo.first.id != currentChannel.id && nextInfo.first.id != failed.id) {
+                val (nextTarget, nextCat, fromTape) = nextInfo
+                if (fromTape) {
+                    val idx = recentStripChannels.indexOfFirst { it.id == nextTarget.id }
+                    if (idx >= 0) sessionIdx = idx
+                }
+                if (pendingSourceMode == "category") {
+                    stripCategory = nextCat
+                }
+                switchToChannel(
+                    nextTarget,
+                    keepStep = pendingKeepStep,
+                    showToastIfHidden = pendingShowToast,
+                    updateTapeFromJump = !fromTape,
+                    direction = pendingDirection,
+                    sourceMode = pendingSourceMode,
+                    sourceCategory = nextCat
+                )
+            } else {
+                clearPendingSwitch()
+            }
+            return@LaunchedEffect
+        }
+        delay(1_000L)
+        if (pendingChannel?.id == failed.id && pendingError != null && pendingHasCountdown && pendingCountdown == count) {
+            pendingCountdown = count - 1
+        }
+    }
+
+    // Configurable countdown when the active stream fails to play (stays in the same active list & keeps menu open!)
+    LaunchedEffect(playerError, autoSkipCancelled, errorSkipSeconds, currentChannel.id, activeMode, stripCategory, lastSourceMode, lastSourceCategory, lastSourceStep) {
+        if (playerError == null || autoSkipCancelled || errorSkipSeconds <= 0) {
+            errorSkipCountdown = null
+            return@LaunchedEffect
+        }
+        val ctx = resolveErrorContext()
+        if (getNextInMode(currentChannel, lastSwitchDir, ctx.first, ctx.second) == null) {
+            errorSkipCountdown = null
+            return@LaunchedEffect
+        }
+        for (sec in errorSkipSeconds downTo 1) {
+            errorSkipCountdown = sec
+            delay(1_000L)
+        }
+        errorSkipCountdown = null
+        val freshCtx = resolveErrorContext()
+        val nextInfo = getNextInMode(currentChannel, lastSwitchDir, freshCtx.first, freshCtx.second)
+        if (nextInfo != null) {
+            val (target, nextCat, fromTape) = nextInfo
+            if (fromTape) {
+                val idx = recentStripChannels.indexOfFirst { it.id == target.id }
+                if (idx >= 0) sessionIdx = idx
+            }
+            playDirect(
+                target,
+                keepStep = freshCtx.third,
+                showToastIfHidden = freshCtx.third == 0,
+                updateTapeFromJump = !fromTape,
+                sourceMode = freshCtx.first,
+                sourceCategory = nextCat
+            )
+        }
+    }
+
+    // Focus management
     LaunchedEffect(downStep) {
         delay(50)
         if (downStep == 1) {
@@ -449,21 +930,42 @@ fun IptvPlayerScreen(
         zapToastVisible = false
     }
 
-    DisposableEffect(Unit) {
+    // Attach listener to whichever ExoPlayer is currently active
+    DisposableEffect(activePlayer) {
+        val player = activePlayer
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
+                if (playing) hasRenderedOnce = true
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY) {
+                    hasRenderedOnce = true
+                }
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                playerError = "Stream could not be played (${error.errorCodeName}). Press Right for next channel or Down for menu."
-                downStep = 1
+                playerError = "Stream could not be played (${error.errorCodeName})."
+                autoSkipCancelled = false
+                if (downStep == 0) downStep = 1
             }
         }
-        exoPlayer.addListener(listener)
+        player.addListener(listener)
         onDispose {
-            exoPlayer.removeListener(listener)
-            exoPlayer.release()
+            player.removeListener(listener)
+        }
+    }
+
+    // Release both active and preload players on leaving the screen
+    DisposableEffect(Unit) {
+        onDispose {
+            releasePreloadPlayer()
+            playerHolder.active?.let { p ->
+                runCatching { p.stop() }
+                runCatching { p.release() }
+            }
+            playerHolder.active = null
         }
     }
 
@@ -480,12 +982,19 @@ fun IptvPlayerScreen(
 
                 when (code) {
                     KeyEvent.KEYCODE_BACK -> {
-                        if (downStep > 0) {
-                            downStep = 0
-                            true
-                        } else {
-                            onClose()
-                            true
+                        when {
+                            pendingChannel != null -> {
+                                clearPendingSwitch()
+                                true
+                            }
+                            downStep > 0 -> {
+                                downStep = 0
+                                true
+                            }
+                            else -> {
+                                onClose()
+                                true
+                            }
                         }
                     }
                     KeyEvent.KEYCODE_CHANNEL_UP -> {
@@ -497,14 +1006,14 @@ fun IptvPlayerScreen(
                         true
                     }
                     KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
-                        exoPlayer.playWhenReady = !exoPlayer.playWhenReady
+                        activePlayer.playWhenReady = !activePlayer.playWhenReady
                         if (downStep == 0) downStep = 1
                         interactionTick++
                         true
                     }
                     KeyEvent.KEYCODE_DPAD_UP -> {
                         when (downStep) {
-                            0 -> true // Up does nothing in full screen
+                            0 -> true
                             1 -> {
                                 downStep = 0
                                 true
@@ -525,7 +1034,7 @@ fun IptvPlayerScreen(
                             if (pos >= 0 && pos < enabledSteps.lastIndex) {
                                 val nextStep = enabledSteps[pos + 1]
                                 if (modeForStep(nextStep) == "category") {
-                                    stripCategory = currentChannel.category.ifBlank { "General" }
+                                    stripCategory = CatalogData.effectiveCategory(currentChannel, displayCategoryMap)
                                 }
                                 downStep = nextStep
                             }
@@ -538,7 +1047,7 @@ fun IptvPlayerScreen(
                                 zapAll(-1, keepStep = 0, showToast = true)
                                 true
                             }
-                            1 -> false // Navigate Menu buttons
+                            1 -> false
                             else -> {
                                 stepInActiveStrip(-1)
                                 true
@@ -551,7 +1060,7 @@ fun IptvPlayerScreen(
                                 zapAll(1, keepStep = 0, showToast = true)
                                 true
                             }
-                            1 -> false // Navigate Menu buttons
+                            1 -> false
                             else -> {
                                 stepInActiveStrip(1)
                                 true
@@ -565,7 +1074,7 @@ fun IptvPlayerScreen(
                                 downStep = 1
                                 true
                             }
-                            1 -> false // Click focused Menu button
+                            1 -> false
                             else -> {
                                 downStep = 0
                                 true
@@ -576,14 +1085,19 @@ fun IptvPlayerScreen(
                 }
             }
     ) {
-        // Non-focusable video surface so D-pad events always reach our player controller
+        // Video surface automatically swaps cleanly when activePlayer flips to the preloaded player
         AndroidView(
             factory = { ctx ->
                 PlayerView(ctx).apply {
-                    player = exoPlayer
+                    player = activePlayer
                     useController = false
                     isFocusable = false
                     isFocusableInTouchMode = false
+                }
+            },
+            update = { view ->
+                if (view.player !== activePlayer) {
+                    view.player = activePlayer
                 }
             },
             modifier = Modifier.fillMaxSize()
@@ -632,14 +1146,184 @@ fun IptvPlayerScreen(
             }
         }
 
-        // Error card
+        // Directional loading circle (or failed preload 3s countdown) on LEFT or RIGHT edge
+        val pChannel = pendingChannel
+        if (pChannel != null) {
+            val sideAlignment = if (pendingDirection >= 0) Alignment.CenterEnd else Alignment.CenterStart
+            Box(
+                modifier = Modifier
+                    .align(sideAlignment)
+                    .padding(horizontal = 24.dp)
+            ) {
+                if (pendingError == null) {
+                    Column(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color(0x520A0A12))
+                            .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(16.dp))
+                            .padding(horizontal = 18.dp, vertical = 14.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            LoadingCircleSpinner(size = 42.dp, color = Color.White, trackColor = Color.White.copy(alpha = 0.25f))
+                            Text(
+                                text = if (pendingDirection >= 0) "→" else "←",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Text(
+                            text = pChannel.name,
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "Loading next...",
+                            color = Color.White.copy(alpha = 0.85f),
+                            fontSize = 10.sp
+                        )
+                    }
+                } else {
+                    val count = if (pendingHasCountdown) pendingCountdown else errorSkipSeconds
+                    val pendingListLabel = listLabelFor(pendingSourceMode, pendingSourceCategory)
+                    val safeMax = errorSkipSeconds.coerceAtLeast(1).toFloat()
+                    Column(
+                        modifier = Modifier
+                            .width(248.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color(0x5C0A0A12))
+                            .border(1.dp, accent.copy(alpha = 0.62f), RoundedCornerShape(14.dp))
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = pChannel.name,
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = if (errorSkipSeconds > 0 && pendingHasCountdown) {
+                                "Unavailable · Next in $pendingListLabel in ${count}s..."
+                            } else {
+                                "Unavailable · Auto-skip off"
+                            },
+                            color = Color.White.copy(alpha = 0.9f),
+                            fontSize = 11.sp
+                        )
+                        if (errorSkipSeconds > 0 && pendingHasCountdown) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(3.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(Color.White.copy(alpha = 0.25f))
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxHeight()
+                                        .fillMaxWidth((count / safeMax).coerceIn(0f, 1f))
+                                        .background(accent)
+                                )
+                            }
+                        }
+                        if (showSkipNowButton || showStayHereButton) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (showSkipNowButton) {
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(accent.copy(alpha = 0.82f))
+                                            .clickable {
+                                                var nextInfo = getNextInMode(pChannel, pendingDirection, pendingSourceMode, pendingSourceCategory)
+                                                if (nextInfo != null && nextInfo.first.id == currentChannel.id) {
+                                                    nextInfo = getNextInMode(nextInfo.first, pendingDirection, pendingSourceMode, nextInfo.second)
+                                                }
+                                                if (nextInfo != null && nextInfo.first.id != currentChannel.id) {
+                                                    val (nextTarget, nextCat, fromTape) = nextInfo
+                                                    if (fromTape) {
+                                                        val idx = recentStripChannels.indexOfFirst { it.id == nextTarget.id }
+                                                        if (idx >= 0) sessionIdx = idx
+                                                    }
+                                                    if (pendingSourceMode == "category") stripCategory = nextCat
+                                                    switchToChannel(
+                                                        nextTarget,
+                                                        keepStep = pendingKeepStep,
+                                                        showToastIfHidden = pendingShowToast,
+                                                        updateTapeFromJump = !fromTape,
+                                                        direction = pendingDirection,
+                                                        sourceMode = pendingSourceMode,
+                                                        sourceCategory = nextCat
+                                                    )
+                                                } else {
+                                                    clearPendingSwitch()
+                                                }
+                                            }
+                                            .padding(vertical = 6.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "Skip now",
+                                            color = Color.White,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                                if (showStayHereButton) {
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(Color.White.copy(alpha = 0.18f))
+                                            .clickable { clearPendingSwitch() }
+                                            .padding(vertical = 6.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "Stay here",
+                                            color = Color.White,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            Text(
+                                text = "Press Back to stay here",
+                                color = Color.White.copy(alpha = 0.78f),
+                                fontSize = 10.sp
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Error card with configurable auto-skip countdown + overlay button visibility
         if (playerError != null) {
+            val sec = errorSkipCountdown
+            val safeErrorMax = errorSkipSeconds.coerceAtLeast(1).toFloat()
             Box(
                 modifier = Modifier
                     .align(Alignment.Center)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(Color(0xEE111116))
-                    .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(14.dp))
+                    .background(Color(0x99101016))
+                    .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(14.dp))
                     .padding(24.dp)
             ) {
                 Column(
@@ -647,17 +1331,92 @@ fun IptvPlayerScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Text(text = playerError!!, color = CinemaText, fontSize = 14.sp)
+                    if (sec != null && !autoSkipCancelled && errorSkipSeconds > 0 && errorSkipTarget != null) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.width(300.dp)
+                        ) {
+                            Text(
+                                text = "Next in $errorListLabel: ${errorSkipTarget.name} in ${sec}s...",
+                                color = Color(0xFFFFB4B8),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(3.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(Color.White.copy(alpha = 0.22f))
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxHeight()
+                                        .fillMaxWidth((sec / safeErrorMax).coerceIn(0f, 1f))
+                                        .background(accent)
+                                )
+                            }
+                        }
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (showStayHereButton && sec != null && !autoSkipCancelled && errorSkipTarget != null) {
+                            TvActionButton(
+                                label = "Stay here (${sec}s)",
+                                onClick = {
+                                    autoSkipCancelled = true
+                                    errorSkipCountdown = null
+                                }
+                            )
+                        }
                         TvActionButton(
                             label = "Retry",
                             primary = true,
                             accent = accent,
-                            onClick = { playChannel(currentChannel, keepStep = 0) }
+                            onClick = {
+                                autoSkipCancelled = true
+                                errorSkipCountdown = null
+                                val ctx = resolveErrorContext()
+                                playDirect(
+                                    currentChannel,
+                                    keepStep = ctx.third,
+                                    showToastIfHidden = ctx.third == 0,
+                                    updateTapeFromJump = false,
+                                    sourceMode = ctx.first,
+                                    sourceCategory = ctx.second
+                                )
+                            }
                         )
-                        TvActionButton(
-                            label = "Next Channel",
-                            onClick = { zapAll(1, keepStep = 0) }
-                        )
+                        if (showSkipNowButton) {
+                            TvActionButton(
+                                label = "Next in $errorListLabel",
+                                onClick = {
+                                    autoSkipCancelled = true
+                                    errorSkipCountdown = null
+                                    val ctx = resolveErrorContext()
+                                    val nextInfo = getNextInMode(currentChannel, 1, ctx.first, ctx.second)
+                                    if (nextInfo != null) {
+                                        val (target, nextCat, fromTape) = nextInfo
+                                        if (fromTape) {
+                                            val idx = recentStripChannels.indexOfFirst { it.id == target.id }
+                                            if (idx >= 0) sessionIdx = idx
+                                        }
+                                        playDirect(
+                                            target,
+                                            keepStep = ctx.third,
+                                            showToastIfHidden = ctx.third == 0,
+                                            updateTapeFromJump = !fromTape,
+                                            sourceMode = ctx.first,
+                                            sourceCategory = nextCat
+                                        )
+                                    } else {
+                                        zapAll(1, keepStep = ctx.third, showToast = ctx.third == 0)
+                                    }
+                                }
+                            )
+                        }
                         TvActionButton(label = "Close", onClick = onClose)
                     }
                 }
@@ -684,7 +1443,7 @@ fun IptvPlayerScreen(
                     .padding(horizontal = 24.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Step 1: Fixed Menu Bar with Favorite (star icon) & Not Favorite (eye-off icon)
+                // Step 1: Fixed Menu Bar
                 if (downStep == 1) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -716,7 +1475,7 @@ fun IptvPlayerScreen(
                                 primary = true,
                                 accent = accent,
                                 onClick = {
-                                    exoPlayer.playWhenReady = !exoPlayer.playWhenReady
+                                    activePlayer.playWhenReady = !activePlayer.playWhenReady
                                     interactionTick++
                                 },
                                 modifier = Modifier.focusRequester(firstControlFocus)
@@ -759,7 +1518,7 @@ fun IptvPlayerScreen(
                     }
                 }
 
-                // Steps 2, 3, 4: Dynamic Horizontal Channel Strip based on user's Settings choice
+                // Steps 2, 3, 4: Dynamic Horizontal Channel Strip
                 if (downStep >= 2 && activeMode != "none") {
                     val headerTitle = when (activeMode) {
                         "recent" -> "Recent Channels"
@@ -802,6 +1561,7 @@ fun IptvPlayerScreen(
                                 else -> null
                             }
                             val chEpg = remember(ch.id, epgMap) { CatalogData.findEpgSnapshot(ch, epgMap) }
+                            val clickDir = if (globalIdx < activeStripIdx) -1 else 1
                             StripChannelCard(
                                 channel = ch,
                                 isRunning = isRunning,
@@ -811,9 +1571,25 @@ fun IptvPlayerScreen(
                                 onClick = {
                                     if (activeMode == "recent") {
                                         sessionIdx = globalIdx
-                                        playChannel(ch, keepStep = downStep, showToastIfHidden = false, updateTapeFromJump = false)
+                                        switchToChannel(
+                                            ch,
+                                            keepStep = downStep,
+                                            showToastIfHidden = false,
+                                            updateTapeFromJump = false,
+                                            direction = clickDir,
+                                            sourceMode = "recent",
+                                            sourceCategory = stripCategory
+                                        )
                                     } else {
-                                        playChannel(ch, keepStep = downStep, showToastIfHidden = false, updateTapeFromJump = true)
+                                        switchToChannel(
+                                            ch,
+                                            keepStep = downStep,
+                                            showToastIfHidden = false,
+                                            updateTapeFromJump = true,
+                                            direction = clickDir,
+                                            sourceMode = activeMode,
+                                            sourceCategory = stripCategory
+                                        )
                                     }
                                 }
                             )
@@ -836,7 +1612,7 @@ fun IptvPlayerScreen(
                                 .clip(RoundedCornerShape(6.dp))
                                 .clickable {
                                     if (modeForStep(stepNum) == "category") {
-                                        stripCategory = currentChannel.category.ifBlank { "General" }
+                                        stripCategory = CatalogData.effectiveCategory(currentChannel, displayCategoryMap)
                                     }
                                     downStep = stepNum
                                     interactionTick++
@@ -862,6 +1638,39 @@ fun IptvPlayerScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun LoadingCircleSpinner(
+    size: Dp = 40.dp,
+    strokeWidth: Dp = 3.dp,
+    color: Color = Color.White,
+    trackColor: Color = Color.White.copy(alpha = 0.2f)
+) {
+    val transition = rememberInfiniteTransition(label = "preload_spin")
+    val angle by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 820, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "preload_angle"
+    )
+    Canvas(modifier = Modifier.size(size)) {
+        val strokePx = strokeWidth.toPx()
+        drawCircle(
+            color = trackColor,
+            style = Stroke(width = strokePx)
+        )
+        drawArc(
+            color = color,
+            startAngle = angle,
+            sweepAngle = 95f,
+            useCenter = false,
+            style = Stroke(width = strokePx, cap = StrokeCap.Round)
+        )
     }
 }
 

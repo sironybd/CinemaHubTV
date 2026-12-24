@@ -33,6 +33,13 @@ class PreferencesRepository(private val context: Context) {
         val playerStep2Mode = stringPreferencesKey("player_step2_mode")
         val playerStep3Mode = stringPreferencesKey("player_step3_mode")
         val playerStep4Mode = stringPreferencesKey("player_step4_mode")
+        val showHomeFavorites = booleanPreferencesKey("show_home_favorites")
+        val showHomeFrequent = booleanPreferencesKey("show_home_frequent")
+        val showHomeRecent = booleanPreferencesKey("show_home_recent")
+        val showHomeCategories = booleanPreferencesKey("show_home_categories")
+        val errorSkipSeconds = intPreferencesKey("error_skip_seconds")
+        val showSkipNowButton = booleanPreferencesKey("show_skip_now_button")
+        val showStayHereButton = booleanPreferencesKey("show_stay_here_button")
 
         val incPlaylists = stringPreferencesKey("inc_playlists_json")
         val incFavorites = stringPreferencesKey("inc_favorites_json")
@@ -79,16 +86,43 @@ class PreferencesRepository(private val context: Context) {
         context.iptvDataStore.edit { it[Keys.lastScanAt] = ms.toString() }
     }
 
-    suspend fun saveCachedChannels(scope: PlaylistScope, channels: List<IptvChannel>) {
+    suspend fun saveCachedChannels(
+        scope: PlaylistScope,
+        channels: List<IptvChannel>,
+        favoriteIds: Set<String> = emptySet()
+    ) {
         withContext(Dispatchers.IO) {
             runCatching {
                 val file = File(context.filesDir, "iptv_${scope.name.lowercase()}_channels_cache.json")
-                // Keep all working channels first so cached Home loads identically across launches
-                val ordered = channels.sortedBy { if (it.status == ChannelStatus.WORKING) 0 else 1 }.take(4000)
+                // Keep favorited channels first, then working channels, so cached Home & Favorites survive restarts
+                val ordered = channels.sortedWith(
+                    compareBy<IptvChannel>(
+                        { if (favoriteIds.contains(it.id)) 0 else 1 },
+                        { if (it.status == ChannelStatus.WORKING) 0 else 1 }
+                    )
+                ).take(4000)
                 file.writeText(encodeChannels(ordered, includeStatus = true))
             }
         }
     }
+
+    suspend fun saveFavoriteSnapshots(scope: PlaylistScope, snapshots: Map<String, IptvChannel>) {
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val file = File(context.filesDir, "iptv_${scope.name.lowercase()}_favorite_snapshots.json")
+                file.writeText(encodeChannels(snapshots.values.toList(), includeStatus = true))
+            }
+        }
+    }
+
+    suspend fun loadFavoriteSnapshots(scope: PlaylistScope): Map<String, IptvChannel> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val file = File(context.filesDir, "iptv_${scope.name.lowercase()}_favorite_snapshots.json")
+                if (!file.exists()) return@runCatching emptyMap()
+                decodeChannels(file.readText(), scope).associateBy { it.id }
+            }.getOrDefault(emptyMap())
+        }
 
     suspend fun loadCachedChannels(scope: PlaylistScope): List<IptvChannel> =
         withContext(Dispatchers.IO) {
@@ -141,6 +175,58 @@ class PreferencesRepository(private val context: Context) {
     suspend fun savePlayerStep4Mode(mode: String) {
         val clean = if (mode in setOf("none", "recent", "frequent", "favorite", "category", "all")) mode else "all"
         context.iptvDataStore.edit { it[Keys.playerStep4Mode] = clean }
+    }
+
+    suspend fun loadShowHomeFavorites(): Boolean =
+        context.iptvDataStore.data.map { it[Keys.showHomeFavorites] ?: true }.first()
+
+    suspend fun saveShowHomeFavorites(enabled: Boolean) {
+        context.iptvDataStore.edit { it[Keys.showHomeFavorites] = enabled }
+    }
+
+    suspend fun loadShowHomeFrequent(): Boolean =
+        context.iptvDataStore.data.map { it[Keys.showHomeFrequent] ?: true }.first()
+
+    suspend fun saveShowHomeFrequent(enabled: Boolean) {
+        context.iptvDataStore.edit { it[Keys.showHomeFrequent] = enabled }
+    }
+
+    suspend fun loadShowHomeRecent(): Boolean =
+        context.iptvDataStore.data.map { it[Keys.showHomeRecent] ?: true }.first()
+
+    suspend fun saveShowHomeRecent(enabled: Boolean) {
+        context.iptvDataStore.edit { it[Keys.showHomeRecent] = enabled }
+    }
+
+    suspend fun loadShowHomeCategories(): Boolean =
+        context.iptvDataStore.data.map { it[Keys.showHomeCategories] ?: true }.first()
+
+    suspend fun saveShowHomeCategories(enabled: Boolean) {
+        context.iptvDataStore.edit { it[Keys.showHomeCategories] = enabled }
+    }
+
+    suspend fun loadErrorSkipSeconds(): Int {
+        val raw = context.iptvDataStore.data.map { it[Keys.errorSkipSeconds] ?: 3 }.first()
+        return if (raw in setOf(0, 1, 2, 3, 5, 8, 10)) raw else 3
+    }
+
+    suspend fun saveErrorSkipSeconds(seconds: Int) {
+        val clean = if (seconds in setOf(0, 1, 2, 3, 5, 8, 10)) seconds else 3
+        context.iptvDataStore.edit { it[Keys.errorSkipSeconds] = clean }
+    }
+
+    suspend fun loadShowSkipNowButton(): Boolean =
+        context.iptvDataStore.data.map { it[Keys.showSkipNowButton] ?: true }.first()
+
+    suspend fun saveShowSkipNowButton(enabled: Boolean) {
+        context.iptvDataStore.edit { it[Keys.showSkipNowButton] = enabled }
+    }
+
+    suspend fun loadShowStayHereButton(): Boolean =
+        context.iptvDataStore.data.map { it[Keys.showStayHereButton] ?: true }.first()
+
+    suspend fun saveShowStayHereButton(enabled: Boolean) {
+        context.iptvDataStore.edit { it[Keys.showStayHereButton] = enabled }
     }
 
     suspend fun loadPlaylists(scope: PlaylistScope): List<IptvPlaylist> {
@@ -290,6 +376,9 @@ class PreferencesRepository(private val context: Context) {
             it.remove(Keys.incPinHash)
             it.remove(Keys.incFileChannels)
         }
+        runCatching {
+            File(context.filesDir, "iptv_incognito_favorite_snapshots.json").delete()
+        }
     }
 
     suspend fun deleteProfile2All() {
@@ -308,6 +397,7 @@ class PreferencesRepository(private val context: Context) {
         }
         runCatching {
             File(context.filesDir, "iptv_incognito_channels_cache.json").delete()
+            File(context.filesDir, "iptv_incognito_favorite_snapshots.json").delete()
         }
     }
 

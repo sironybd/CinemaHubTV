@@ -20,10 +20,17 @@ import {
   X,
 } from 'lucide-react';
 import { ChannelCard } from './components/ChannelCard';
+import { ChannelShelf, HOME_ROW_INITIAL } from './components/ChannelShelf';
 import { IncognitoView } from './components/IncognitoView';
 import { PlaylistsView } from './components/PlaylistsView';
 import { WatchView } from './components/WatchView';
-import { APK_DOWNLOAD_URL, REPO_URL } from './data/defaultPlaylists';
+import {
+  APK_DOWNLOAD_URL,
+  MAX_RECENT_DISPLAY,
+  REPO_URL,
+  buildDisplayCategories,
+  getDisplayCategory,
+} from './data/defaultPlaylists';
 import { useIptvStore } from './hooks/useIptvStore';
 import type { AutoDeleteDays, IptvChannel, MaxLatencyOption, NavSection, ScanMode, ThumbnailSize } from './types/iptv';
 
@@ -65,15 +72,12 @@ export default function App() {
     ? 'grid grid-cols-2 gap-x-3 gap-y-4 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6'
     : 'grid grid-cols-1 gap-x-4 gap-y-6 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4';
 
-  // Row caps: Favorites max 2 rows, Recently watched max 1 row
-  const favRowCap = isSmall ? 12 : 8;
-  const recentRowCap = isSmall ? 6 : 4;
   const pageBatchSize = isSmall ? 36 : 24;
   const [visibleLimit, setVisibleLimit] = useState(pageBatchSize);
 
   useEffect(() => {
     setVisibleLimit(pageBatchSize);
-  }, [selectedCategory, store.maxLatencyMs, pageBatchSize]);
+  }, [selectedCategory, store.maxLatencyMs, pageBatchSize, searchQuery]);
 
   const standardFavSet = useMemo(() => new Set(store.favorites), [store.favorites]);
   const incFavSet = useMemo(() => new Set(store.incFavorites), [store.incFavorites]);
@@ -88,24 +92,23 @@ export default function App() {
 
   const filteredOutByLatency = Math.max(0, store.workingChannels.length - latencyFilteredWorking.length);
 
-  // Categories derived strictly from latency-qualified working standard channels
-  const categories = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const ch of latencyFilteredWorking) {
-      const cat = ch.category || 'General';
-      counts.set(cat, (counts.get(cat) ?? 0) + 1);
-    }
-    const sorted = Array.from(counts.entries())
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 18)
-      .map(([cat]) => cat);
-    return ['All', ...sorted];
-  }, [latencyFilteredWorking]);
+  // Categories with > 10 channels stay named; smaller categories (<= 10) group into "Other"
+  const { categories: displayCategories, categoryMap } = useMemo(
+    () => buildDisplayCategories(latencyFilteredWorking),
+    [latencyFilteredWorking]
+  );
+
+  const categories = useMemo(() => ['All', ...displayCategories], [displayCategories]);
+
+  const activeCategory =
+    selectedCategory === 'All' || categories.includes(selectedCategory)
+      ? selectedCategory
+      : 'All';
 
   const filteredHomeWorking = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return latencyFilteredWorking.filter((ch) => {
-      if (selectedCategory !== 'All' && ch.category !== selectedCategory) return false;
+      if (activeCategory !== 'All' && getDisplayCategory(ch, categoryMap) !== activeCategory) return false;
       if (!q) return true;
       return (
         ch.name.toLowerCase().includes(q) ||
@@ -113,7 +116,7 @@ export default function App() {
         ch.playlistName.toLowerCase().includes(q)
       );
     });
-  }, [latencyFilteredWorking, searchQuery, selectedCategory]);
+  }, [latencyFilteredWorking, searchQuery, activeCategory, categoryMap]);
 
   const searchResults = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -127,20 +130,37 @@ export default function App() {
     );
   }, [latencyFilteredWorking, pageBatchSize, searchQuery]);
 
+  const channelsByCategory = useMemo(() => {
+    const map = new Map<string, IptvChannel[]>();
+    for (const cat of displayCategories) map.set(cat, []);
+    for (const ch of latencyFilteredWorking) {
+      const cat = getDisplayCategory(ch, categoryMap);
+      const list = map.get(cat);
+      if (list) list.push(ch);
+      else map.set(cat, [ch]);
+    }
+    return map;
+  }, [displayCategories, latencyFilteredWorking, categoryMap]);
+
+  const visibleCategoryNames = useMemo(() => {
+    if (activeCategory === 'All') {
+      return displayCategories.filter((cat) => (channelsByCategory.get(cat)?.length ?? 0) > 0);
+    }
+    return (channelsByCategory.get(activeCategory)?.length ?? 0) > 0 ? [activeCategory] : [];
+  }, [activeCategory, displayCategories, channelsByCategory]);
+
   const workingById = useMemo(() => new Map(store.workingChannels.map((c) => [c.id, c])), [store.workingChannels]);
 
   const recentWorking = useMemo(() => {
     return store.recentIds
       .map((id) => workingById.get(id))
       .filter((c): c is IptvChannel => c !== undefined)
-      .slice(0, recentRowCap);
-  }, [recentRowCap, store.recentIds, workingById]);
+      .slice(0, MAX_RECENT_DISPLAY);
+  }, [store.recentIds, workingById]);
 
   const frequentWorking = useMemo(() => {
-    return store.frequentChannels
-      .filter((ch) => workingById.has(ch.id))
-      .slice(0, recentRowCap);
-  }, [recentRowCap, store.frequentChannels, workingById]);
+    return store.frequentChannels.filter((ch) => workingById.has(ch.id));
+  }, [store.frequentChannels, workingById]);
 
   const handleHideFromWatch = (scope: 'standard' | 'incognito', channelId: string) => {
     const rawPool = scope === 'incognito' ? store.incWorkingChannels : latencyFilteredWorking;
@@ -555,6 +575,9 @@ export default function App() {
               step2Mode={store.playerStep2Mode}
               step3Mode={store.playerStep3Mode}
               step4Mode={store.playerStep4Mode}
+              errorSkipSeconds={store.errorSkipSeconds}
+              showSkipNowButton={store.showSkipNowButton}
+              showStayHereButton={store.showStayHereButton}
               epgMap={activeWatch.scope === 'incognito' ? store.incEpgMap : store.epgMap}
               nowTick={store.nowTick}
               incognito={activeWatch.scope === 'incognito'}
@@ -599,7 +622,7 @@ export default function App() {
                   {categories.length > 1 && (
                     <div className="tv-row-scroll flex items-center gap-2 overflow-x-auto pb-1">
                       {categories.map((cat) => {
-                        const active = selectedCategory === cat;
+                        const active = activeCategory === cat;
                         return (
                           <button
                             key={cat}
@@ -618,220 +641,277 @@ export default function App() {
                     </div>
                   )}
 
-                  {/* Pinned Favorites (capped to max 2 rows) */}
-                  {store.favoriteChannels.length > 0 && (
+                  {/* Active search query results grid */}
+                  {searchQuery.trim() ? (
                     <section className="space-y-3">
-                      <div className="flex items-center justify-between">
-                        <h2 className="font-display text-lg font-bold text-white">Favorites</h2>
+                      <div className="flex flex-wrap items-baseline justify-between gap-2">
+                        <h2 className="font-display text-lg font-bold text-white">
+                          Search Results ({filteredHomeWorking.length})
+                        </h2>
                         <button
                           type="button"
-                          onClick={() => handleNavigate('favorites')}
+                          onClick={() => setSearchQuery('')}
                           className="text-xs font-medium text-[#a6a6b2] hover:text-white"
                         >
-                          View all ({store.favoriteChannels.length})
+                          Clear search
                         </button>
                       </div>
-                      <div className={gridClass}>
-                        {store.favoriteChannels.slice(0, favRowCap).map((ch) => (
-                          <ChannelCard
-                            key={`fav-${ch.id}`}
-                            channel={ch}
-                            isFavorite
-                            epgMap={store.epgMap}
-                            nowTick={store.nowTick}
-                            size={store.thumbnailSize}
-                            onHide={() => store.hideChannel('standard', ch.id)}
-                            onWatch={(c) => openWatch(c, 'standard')}
-                            onToggleFavorite={(id) => store.toggleFavorite('standard', id)}
-                          />
-                        ))}
-                      </div>
+                      {filteredHomeWorking.length === 0 ? (
+                        <div className="rounded-xl bg-[#141418] px-6 py-12 text-center ring-1 ring-white/5">
+                          <Search className="mx-auto h-8 w-8 text-white/30" />
+                          <p className="mt-3 text-sm font-semibold text-white">
+                            No live channels match &ldquo;{searchQuery}&rdquo;
+                          </p>
+                          <p className="mt-1 text-xs text-[#9b9ba8]">
+                            Search inside Playlists to also find offline or hidden channels.
+                          </p>
+                        </div>
+                      ) : (
+                        <>
+                          <div className={gridClass}>
+                            {filteredHomeWorking.slice(0, visibleLimit).map((ch) => (
+                              <ChannelCard
+                                key={ch.id}
+                                channel={ch}
+                                isFavorite={standardFavSet.has(ch.id)}
+                                epgMap={store.epgMap}
+                                nowTick={store.nowTick}
+                                size={store.thumbnailSize}
+                                onHide={() => store.hideChannel('standard', ch.id)}
+                                onWatch={(c) => openWatch(c, 'standard')}
+                                onToggleFavorite={(id) => store.toggleFavorite('standard', id)}
+                              />
+                            ))}
+                          </div>
+                          {filteredHomeWorking.length > visibleLimit && (
+                            <div className="flex justify-center pt-2">
+                              <button
+                                type="button"
+                                onClick={() => setVisibleLimit((n) => n + pageBatchSize)}
+                                className="rounded-lg bg-white/10 px-5 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-white/16"
+                              >
+                                Show more ({filteredHomeWorking.length - visibleLimit} remaining)
+                              </button>
+                            </div>
+                          )}
+                        </>
+                      )}
                     </section>
-                  )}
+                  ) : (
+                    <>
+                      {/* 1. Favorites horizontal shelf */}
+                      {activeCategory === 'All' && store.showHomeFavorites && store.favoriteChannels.length > 0 && (
+                        <ChannelShelf
+                          title="Favorites"
+                          channels={store.favoriteChannels}
+                          favorites={standardFavSet}
+                          epgMap={store.epgMap}
+                          nowTick={store.nowTick}
+                          size={store.thumbnailSize}
+                          headerActionLabel={
+                            store.favoriteChannels.length > HOME_ROW_INITIAL
+                              ? `View all (${store.favoriteChannels.length})`
+                              : undefined
+                          }
+                          onHeaderAction={
+                            store.favoriteChannels.length > HOME_ROW_INITIAL
+                              ? () => handleNavigate('favorites')
+                              : undefined
+                          }
+                          onHide={(id) => store.hideChannel('standard', id)}
+                          onWatch={(c) => openWatch(c, 'standard')}
+                          onToggleFavorite={(id) => store.toggleFavorite('standard', id)}
+                        />
+                      )}
 
-                  {/* Recently watched (capped to max 1 row) */}
-                  {recentWorking.length > 0 && selectedCategory === 'All' && !searchQuery && (
-                    <section className="space-y-3">
-                      <h2 className="font-display text-lg font-bold text-white">Recently watched</h2>
-                      <div className={gridClass}>
-                        {recentWorking.slice(0, recentRowCap).map((ch) => (
-                          <ChannelCard
-                            key={`rec-${ch.id}`}
-                            channel={ch}
-                            isFavorite={standardFavSet.has(ch.id)}
-                            epgMap={store.epgMap}
-                            nowTick={store.nowTick}
-                            size={store.thumbnailSize}
-                            removeTitle="Remove from Recently watched"
-                            onRemove={() => store.removeFromRecent('standard', ch.id)}
-                            onHide={() => store.hideChannel('standard', ch.id)}
-                            onWatch={(c) => openWatch(c, 'standard')}
-                            onToggleFavorite={(id) => store.toggleFavorite('standard', id)}
-                          />
-                        ))}
-                      </div>
-                    </section>
-                  )}
+                      {/* 2. Frequently watched horizontal shelf */}
+                      {activeCategory === 'All' && store.showHomeFrequent && frequentWorking.length > 0 && (
+                        <ChannelShelf
+                          title="Frequently watched"
+                          channels={frequentWorking}
+                          favorites={standardFavSet}
+                          epgMap={store.epgMap}
+                          nowTick={store.nowTick}
+                          size={store.thumbnailSize}
+                          getSubtitleExtra={(ch) => {
+                            const count = store.watchCounts[ch.id] ?? 0;
+                            return count > 0 ? `${count}× watched` : undefined;
+                          }}
+                          removeTitle="Remove from Frequently watched"
+                          onRemove={(id) => store.removeFromFrequent('standard', id)}
+                          onHide={(id) => store.hideChannel('standard', id)}
+                          onWatch={(c) => openWatch(c, 'standard')}
+                          onToggleFavorite={(id) => store.toggleFavorite('standard', id)}
+                        />
+                      )}
 
-                  {/* Frequently watched (capped to max 1 row) */}
-                  {frequentWorking.length > 0 && selectedCategory === 'All' && !searchQuery && (
-                    <section className="space-y-3">
-                      <h2 className="font-display text-lg font-bold text-white">Frequently watched</h2>
-                      <div className={gridClass}>
-                        {frequentWorking.slice(0, recentRowCap).map((ch) => {
-                          const count = store.watchCounts[ch.id] ?? 0;
+                      {/* 3. Recently watched horizontal shelf (capped at 10) */}
+                      {activeCategory === 'All' && store.showHomeRecent && recentWorking.length > 0 && (
+                        <ChannelShelf
+                          title="Recently watched"
+                          channels={recentWorking}
+                          favorites={standardFavSet}
+                          epgMap={store.epgMap}
+                          nowTick={store.nowTick}
+                          size={store.thumbnailSize}
+                          initialLimit={MAX_RECENT_DISPLAY}
+                          removeTitle="Remove from Recently watched"
+                          onRemove={(id) => store.removeFromRecent('standard', id)}
+                          onHide={(id) => store.hideChannel('standard', id)}
+                          onWatch={(c) => openWatch(c, 'standard')}
+                          onToggleFavorite={(id) => store.toggleFavorite('standard', id)}
+                        />
+                      )}
+
+                      {/* 4. Category horizontal shelves (one scrollable row per category; > 10 channels else Other) */}
+                      {store.showHomeCategories && visibleCategoryNames.length > 0 ? (
+                        visibleCategoryNames.map((cat) => {
+                          const catChannels = channelsByCategory.get(cat) ?? [];
                           return (
-                            <ChannelCard
-                              key={`freq-${ch.id}`}
-                              channel={ch}
-                              isFavorite={standardFavSet.has(ch.id)}
+                            <ChannelShelf
+                              key={`shelf-cat-${cat}`}
+                              title={cat}
+                              channels={catChannels}
+                              favorites={standardFavSet}
                               epgMap={store.epgMap}
                               nowTick={store.nowTick}
                               size={store.thumbnailSize}
-                              subtitleExtra={count > 0 ? `${count}× watched` : undefined}
-                              removeTitle="Remove from Frequently watched"
-                              onRemove={() => store.removeFromFrequent('standard', ch.id)}
-                              onHide={() => store.hideChannel('standard', ch.id)}
+                              onHide={(id) => store.hideChannel('standard', id)}
                               onWatch={(c) => openWatch(c, 'standard')}
                               onToggleFavorite={(id) => store.toggleFavorite('standard', id)}
                             />
                           );
-                        })}
-                      </div>
-                    </section>
-                  )}
-
-                  {/* Working Live Channels (paginated, sorted fastest first) */}
-                  <section className="space-y-3">
-                    <div className="flex flex-wrap items-baseline justify-between gap-2">
-                      <h2 className="font-display text-lg font-bold text-white">
-                        {selectedCategory === 'All' ? 'Working Live Channels' : selectedCategory}
-                      </h2>
-                      <p className="text-xs text-[#9b9ba8] tabular-nums">
-                        Showing {Math.min(visibleLimit, filteredHomeWorking.length)} of {filteredHomeWorking.length}
-                        {store.selectedLanguages.length > 0 && store.filteredOutByLanguage > 0 && (
-                          <>
-                            {' · '}
-                            <button
-                              type="button"
-                              onClick={() => handleNavigate('settings')}
-                              className="underline hover:text-white"
-                            >
-                              {store.filteredOutByLanguage} filtered by language
-                            </button>
-                          </>
-                        )}
-                        {store.maxLatencyMs > 0 && (
-                          <>
-                            {' · '}≤ {store.maxLatencyMs}ms
-                            {filteredOutByLatency > 0 && (
+                        })
+                      ) : !(
+                          activeCategory === 'All' &&
+                          ((store.showHomeFavorites && store.favoriteChannels.length > 0) ||
+                            (store.showHomeFrequent && frequentWorking.length > 0) ||
+                            (store.showHomeRecent && recentWorking.length > 0))
+                        ) ? (
+                        <div className="rounded-xl bg-[#141418] px-6 py-14 text-center ring-1 ring-white/5">
+                          <Tv className="mx-auto h-9 w-9 text-white/35" />
+                          <p className="mt-3 text-sm font-semibold text-white">
+                            {!store.showHomeFavorites &&
+                            !store.showHomeFrequent &&
+                            !store.showHomeRecent &&
+                            !store.showHomeCategories
+                              ? 'All Home rows are turned off'
+                              : store.scanProgress.active
+                              ? 'Scanning your playlists for live channels...'
+                              : filteredOutByLatency > 0
+                              ? 'No channels meet your current latency limit'
+                              : 'No working channels ready yet'}
+                          </p>
+                          <p className="mx-auto mt-1 max-w-md text-xs leading-relaxed text-[#9b9ba8]">
+                            {!store.showHomeFavorites &&
+                            !store.showHomeFrequent &&
+                            !store.showHomeRecent &&
+                            !store.showHomeCategories
+                              ? 'Turn on Favorites, Frequently watched, Recently watched, or Category rows in Settings.'
+                              : store.scanProgress.active
+                              ? 'Fastest working channels appear here first. Live show info shows directly on each thumbnail when guide data is available.'
+                              : filteredOutByLatency > 0
+                              ? 'Increase your maximum latency limit in Settings to show more working streams.'
+                              : 'Run a scan or check Playlists to inspect offline and BDIX/LAN-only streams.'}
+                          </p>
+                          <div className="mt-4 flex flex-wrap justify-center gap-2">
+                            {!store.showHomeFavorites &&
+                            !store.showHomeFrequent &&
+                            !store.showHomeRecent &&
+                            !store.showHomeCategories ? (
+                              <button
+                                type="button"
+                                onClick={() => handleNavigate('settings')}
+                                className="rounded-lg bg-[#e50914] px-4 py-2 text-xs font-semibold text-white hover:bg-[#cc0812]"
+                              >
+                                Open Settings
+                              </button>
+                            ) : !store.scanProgress.active ? (
                               <>
-                                {' '}
-                                (
+                                {filteredOutByLatency > 0 ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => store.setMaxLatencyMs(0)}
+                                    className="rounded-lg bg-[#e50914] px-4 py-2 text-xs font-semibold text-white hover:bg-[#cc0812]"
+                                  >
+                                    Show all working speeds
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => void store.scanScopePlaylists('standard')}
+                                    className="rounded-lg bg-[#e50914] px-4 py-2 text-xs font-semibold text-white hover:bg-[#cc0812]"
+                                  >
+                                    Scan playlists now
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => handleNavigate('playlists')}
+                                  className="rounded-lg bg-white/10 px-4 py-2 text-xs font-semibold text-white hover:bg-white/15"
+                                >
+                                  Open Playlists
+                                </button>
+                              </>
+                            ) : null}
+                          </div>
+                        </div>
+                      ) : null}
+
+                      {/* Subtle status summary for language, latency & offline channels */}
+                      {latencyFilteredWorking.length > 0 &&
+                        (store.filteredOutByLanguage > 0 ||
+                          filteredOutByLatency > 0 ||
+                          store.nonWorkingChannels.length > 0) && (
+                          <p className="pt-1 text-xs text-[#9b9ba8] tabular-nums">
+                            {latencyFilteredWorking.length} live across {displayCategories.length} categories
+                            {store.selectedLanguages.length > 0 && store.filteredOutByLanguage > 0 && (
+                              <>
+                                {' · '}
                                 <button
                                   type="button"
                                   onClick={() => handleNavigate('settings')}
                                   className="underline hover:text-white"
                                 >
-                                  {filteredOutByLatency} slower hidden
+                                  {store.filteredOutByLanguage} filtered by language
                                 </button>
-                                )
                               </>
                             )}
-                          </>
-                        )}
-                        {store.nonWorkingChannels.length > 0 && (
-                          <>
-                            {' · '}
-                            <button
-                              type="button"
-                              onClick={() => handleNavigate('playlists')}
-                              className="underline hover:text-white"
-                            >
-                              {store.nonWorkingChannels.length} offline in Playlists
-                            </button>
-                          </>
-                        )}
-                      </p>
-                    </div>
-
-                    {filteredHomeWorking.length === 0 ? (
-                      <div className="rounded-xl bg-[#141418] px-6 py-14 text-center ring-1 ring-white/5">
-                        <Tv className="mx-auto h-9 w-9 text-white/35" />
-                        <p className="mt-3 text-sm font-semibold text-white">
-                          {store.scanProgress.active
-                            ? 'Scanning your playlists for live channels...'
-                            : filteredOutByLatency > 0
-                            ? 'No channels meet your current latency limit'
-                            : 'No working channels ready yet'}
-                        </p>
-                        <p className="mx-auto mt-1 max-w-md text-xs leading-relaxed text-[#9b9ba8]">
-                          {store.scanProgress.active
-                            ? 'Fastest working channels appear here first. Live show info shows directly on each thumbnail when guide data is available.'
-                            : filteredOutByLatency > 0
-                            ? 'Increase your maximum latency limit in Settings to show more working streams.'
-                            : 'Run a scan or check Playlists to inspect offline and BDIX/LAN-only streams.'}
-                        </p>
-                        {!store.scanProgress.active && (
-                          <div className="mt-4 flex flex-wrap justify-center gap-2">
-                            {filteredOutByLatency > 0 ? (
-                              <button
-                                type="button"
-                                onClick={() => store.setMaxLatencyMs(0)}
-                                className="rounded-lg bg-[#e50914] px-4 py-2 text-xs font-semibold text-white hover:bg-[#cc0812]"
-                              >
-                                Show all working speeds
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => void store.scanScopePlaylists('standard')}
-                                className="rounded-lg bg-[#e50914] px-4 py-2 text-xs font-semibold text-white hover:bg-[#cc0812]"
-                              >
-                                Scan playlists now
-                              </button>
+                            {store.maxLatencyMs > 0 && (
+                              <>
+                                {' · '}≤ {store.maxLatencyMs}ms
+                                {filteredOutByLatency > 0 && (
+                                  <>
+                                    {' '}
+                                    (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleNavigate('settings')}
+                                      className="underline hover:text-white"
+                                    >
+                                      {filteredOutByLatency} slower hidden
+                                    </button>
+                                    )
+                                  </>
+                                )}
+                              </>
                             )}
-                            <button
-                              type="button"
-                              onClick={() => handleNavigate('playlists')}
-                              className="rounded-lg bg-white/10 px-4 py-2 text-xs font-semibold text-white hover:bg-white/15"
-                            >
-                              Open Playlists
-                            </button>
-                          </div>
+                            {store.nonWorkingChannels.length > 0 && (
+                              <>
+                                {' · '}
+                                <button
+                                  type="button"
+                                  onClick={() => handleNavigate('playlists')}
+                                  className="underline hover:text-white"
+                                >
+                                  {store.nonWorkingChannels.length} offline in Playlists
+                                </button>
+                              </>
+                            )}
+                          </p>
                         )}
-                      </div>
-                    ) : (
-                      <>
-                        <div className={gridClass}>
-                          {filteredHomeWorking.slice(0, visibleLimit).map((ch) => (
-                            <ChannelCard
-                              key={ch.id}
-                              channel={ch}
-                              isFavorite={standardFavSet.has(ch.id)}
-                              epgMap={store.epgMap}
-                              nowTick={store.nowTick}
-                              size={store.thumbnailSize}
-                              onWatch={(c) => openWatch(c, 'standard')}
-                              onToggleFavorite={(id) => store.toggleFavorite('standard', id)}
-                            />
-                          ))}
-                        </div>
-
-                        {filteredHomeWorking.length > visibleLimit && (
-                          <div className="flex justify-center pt-2">
-                            <button
-                              type="button"
-                              onClick={() => setVisibleLimit((n) => n + pageBatchSize)}
-                              className="rounded-lg bg-white/10 px-5 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-white/16"
-                            >
-                              Show more channels ({filteredHomeWorking.length - visibleLimit} remaining)
-                            </button>
-                          </div>
-                        )}
-                      </>
-                    )}
-                  </section>
+                    </>
+                  )}
                 </div>
               )}
 
@@ -1056,6 +1136,55 @@ export default function App() {
                       </div>
                     </div>
 
+                    {/* Home screen horizontal rows ON/OFF */}
+                    <div className="flex flex-col gap-3 p-4">
+                      <div>
+                        <p className="text-sm font-semibold text-white">Home screen rows</p>
+                        <p className="text-xs text-[#9b9ba8]">
+                          Turn each horizontal shelf on or off. Rows show up to 20 channels initially and load 10 more as you scroll right.
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        {(
+                          [
+                            {
+                              label: 'Favorites',
+                              active: store.showHomeFavorites,
+                              toggle: () => store.setShowHomeFavorites(!store.showHomeFavorites),
+                            },
+                            {
+                              label: 'Frequently watched',
+                              active: store.showHomeFrequent,
+                              toggle: () => store.setShowHomeFrequent(!store.showHomeFrequent),
+                            },
+                            {
+                              label: 'Recently watched',
+                              active: store.showHomeRecent,
+                              toggle: () => store.setShowHomeRecent(!store.showHomeRecent),
+                            },
+                            {
+                              label: 'Category rows',
+                              active: store.showHomeCategories,
+                              toggle: () => store.setShowHomeCategories(!store.showHomeCategories),
+                            },
+                          ] as const
+                        ).map((item) => (
+                          <button
+                            key={item.label}
+                            type="button"
+                            onClick={item.toggle}
+                            className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ring-1 ${
+                              item.active
+                                ? 'bg-[#e50914] text-white ring-[#e50914]'
+                                : 'bg-[#0a0a0c] text-[#d4d4dc] ring-white/10 hover:bg-white/8'
+                            }`}
+                          >
+                            {item.label}: {item.active ? 'ON' : 'OFF'}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
                     {/* Player Down 4-Step Control Settings */}
                     <div className="flex flex-col gap-3 p-4">
                       <div>
@@ -1156,6 +1285,65 @@ export default function App() {
                               </button>
                             );
                           })}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Stream Error Auto-Skip Delay & Overlay Buttons */}
+                    <div className="flex flex-col gap-3 p-4">
+                      <div>
+                        <p className="text-sm font-semibold text-white">Stream error auto-skip</p>
+                        <p className="text-xs text-[#9b9ba8]">
+                          Choose how long to wait before skipping an unavailable channel, and which buttons appear on the transparent error card.
+                        </p>
+                      </div>
+                      <div className="space-y-1.5">
+                        <p className="text-[11px] font-semibold uppercase tracking-wide text-[#9b9ba8]">Skip delay</p>
+                        <div className="flex flex-wrap gap-2">
+                          {([0, 1, 2, 3, 5, 8, 10] as const).map((sec) => {
+                            const active = store.errorSkipSeconds === sec;
+                            return (
+                              <button
+                                key={sec}
+                                type="button"
+                                onClick={() => store.setErrorSkipSeconds(sec)}
+                                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ring-1 ${
+                                  active
+                                    ? 'bg-[#e50914] text-white ring-[#e50914]'
+                                    : 'bg-[#0a0a0c] text-[#d4d4dc] ring-white/10 hover:bg-white/8'
+                                }`}
+                              >
+                                {sec === 0 ? 'Off' : `${sec}s`}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                      <div className="space-y-1.5">
+                        <p className="text-[11px] font-semibold uppercase tracking-wide text-[#9b9ba8]">Overlay buttons</p>
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={() => store.setShowSkipNowButton((v) => !v)}
+                            className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ring-1 ${
+                              store.showSkipNowButton
+                                ? 'bg-[#e50914] text-white ring-[#e50914]'
+                                : 'bg-[#0a0a0c] text-[#d4d4dc] ring-white/10 hover:bg-white/8'
+                            }`}
+                          >
+                            &ldquo;Skip now&rdquo;: {store.showSkipNowButton ? 'On' : 'Off'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => store.setShowStayHereButton((v) => !v)}
+                            className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ring-1 ${
+                              store.showStayHereButton
+                                ? 'bg-[#e50914] text-white ring-[#e50914]'
+                                : 'bg-[#0a0a0c] text-[#d4d4dc] ring-white/10 hover:bg-white/8'
+                            }`}
+                          >
+                            &ldquo;Stay here&rdquo;: {store.showStayHereButton ? 'On' : 'Off'}
+                          </button>
                         </div>
                       </div>
                     </div>

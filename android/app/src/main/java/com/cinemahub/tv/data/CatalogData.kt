@@ -6,6 +6,39 @@ import java.util.Date
 import java.util.Locale
 
 object CatalogData {
+    const val MIN_CATEGORY_CHANNELS = 11 // Strictly more than 10 channels to be its own category; else "Other"
+    const val MAX_RECENT_DISPLAY = 10    // Show at most 10 recently watched channels
+
+    fun buildDisplayCategories(channels: List<IptvChannel>): Pair<List<String>, Map<String, String>> {
+        val rawCounts = HashMap<String, Int>()
+        for (ch in channels) {
+            val cat = ch.category.trim().ifBlank { "Other" }
+            rawCounts[cat] = (rawCounts[cat] ?: 0) + 1
+        }
+        val effectiveMap = HashMap<String, String>(rawCounts.size)
+        val displayCounts = HashMap<String, Int>()
+        for ((cat, count) in rawCounts) {
+            val display = if (count >= MIN_CATEGORY_CHANNELS && !cat.equals("Other", ignoreCase = true)) cat else "Other"
+            effectiveMap[cat] = display
+            displayCounts[display] = (displayCounts[display] ?: 0) + count
+        }
+        val ordered = displayCounts.entries
+            .sortedWith { a, b ->
+                when {
+                    a.key == "Other" -> 1
+                    b.key == "Other" -> -1
+                    else -> b.value.compareTo(a.value)
+                }
+            }
+            .map { it.key }
+        return ordered to effectiveMap
+    }
+
+    fun effectiveCategory(channel: IptvChannel, categoryMap: Map<String, String>): String {
+        val raw = channel.category.trim().ifBlank { "Other" }
+        return categoryMap[raw] ?: "Other"
+    }
+
     val defaultPlaylists: List<IptvPlaylist> = listOf(
         IptvPlaylist(
             id = "pl-bdix-iptv",
@@ -176,17 +209,40 @@ object CatalogData {
         return score
     }
 
+    private fun mergeFavoriteMetadata(fav: IptvChannel, other: IptvChannel): IptvChannel {
+        val otherIsBetter = qualityScore(other, emptySet()) > qualityScore(fav, emptySet())
+        if (!otherIsBetter) return fav
+        return fav.copy(
+            status = other.status,
+            latencyMs = other.latencyMs,
+            statusReason = other.statusReason,
+            lastCheckedAt = if (other.lastCheckedAt > 0L) other.lastCheckedAt else fav.lastCheckedAt,
+            logoUrl = fav.logoUrl ?: other.logoUrl,
+            tvgId = fav.tvgId ?: other.tvgId,
+            tvgName = fav.tvgName ?: other.tvgName
+        )
+    }
+
     /**
      * Removes duplicate channels across playlists (by normalized stream URL and normalized name).
      * Keeps the fastest working copy, preferring logos, EPG IDs, and favorites.
+     * Favorited channels are always preserved even when offline or unreachable.
      */
     fun dedupeChannels(list: List<IptvChannel>, favIds: Set<String>): Pair<List<IptvChannel>, Int> {
         val byUrl = LinkedHashMap<String, IptvChannel>()
         for (ch in list) {
             val key = normalizeStreamUrl(ch.streamUrl)
             val prev = byUrl[key]
-            if (prev == null || qualityScore(ch, favIds) > qualityScore(prev, favIds)) {
+            if (prev == null) {
                 byUrl[key] = ch
+                continue
+            }
+            val chFav = favIds.contains(ch.id)
+            val prevFav = favIds.contains(prev.id)
+            when {
+                chFav && !prevFav -> byUrl[key] = mergeFavoriteMetadata(ch, prev)
+                prevFav && !chFav -> byUrl[key] = mergeFavoriteMetadata(prev, ch)
+                qualityScore(ch, favIds) > qualityScore(prev, favIds) -> byUrl[key] = ch
             }
         }
 
@@ -205,10 +261,29 @@ object CatalogData {
                 bestByStem[stem] = ch
                 idxByStem[stem] = out.size
                 out.add(ch)
-            } else if (qualityScore(ch, favIds) > qualityScore(existing, favIds)) {
-                bestByStem[stem] = ch
-                val idx = idxByStem[stem]
-                if (idx != null) out[idx] = ch
+                continue
+            }
+            val chFav = favIds.contains(ch.id)
+            val exFav = favIds.contains(existing.id)
+            when {
+                chFav && exFav -> {
+                    // Keep both distinct favorited entries so neither disappears
+                    out.add(ch)
+                }
+                chFav && !exFav -> {
+                    // Always keep the favorited channel (preserving its ID and URL)
+                    bestByStem[stem] = ch
+                    val idx = idxByStem[stem]
+                    if (idx != null) out[idx] = ch
+                }
+                exFav && !chFav -> {
+                    // Never drop an existing favorited channel even when offline
+                }
+                qualityScore(ch, favIds) > qualityScore(existing, favIds) -> {
+                    bestByStem[stem] = ch
+                    val idx = idxByStem[stem]
+                    if (idx != null) out[idx] = ch
+                }
             }
         }
 

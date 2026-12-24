@@ -219,6 +219,7 @@ function channelQualityScore(ch: IptvChannel, favSet: Set<string>): number {
 /**
  * Removes duplicate channels across playlists (same stream URL or same normalized name).
  * Keeps the fastest working copy, preferring copies with logos, EPG IDs, and favorites.
+ * Favorited channels are always preserved even when offline or unreachable.
  */
 export function dedupeChannels(
   list: IptvChannel[],
@@ -228,6 +229,21 @@ export function dedupeChannels(
   const byUrl = new Map<string, IptvChannel>();
   const urlOrder: string[] = [];
 
+  const mergeFavoriteMetadata = (fav: IptvChannel, other: IptvChannel): IptvChannel => {
+    const otherIsBetter = channelQualityScore(other, new Set()) > channelQualityScore(fav, new Set());
+    if (!otherIsBetter) return fav;
+    return {
+      ...fav,
+      status: other.status,
+      latencyMs: other.latencyMs,
+      statusReason: other.statusReason,
+      lastCheckedAt: other.lastCheckedAt ?? fav.lastCheckedAt,
+      logoUrl: fav.logoUrl || other.logoUrl,
+      tvgId: fav.tvgId || other.tvgId,
+      tvgName: fav.tvgName || other.tvgName,
+    };
+  };
+
   // Pass 1: exact normalized stream URL dedupe
   for (const ch of list) {
     const key = normalizeStreamUrl(ch.streamUrl);
@@ -235,12 +251,21 @@ export function dedupeChannels(
     if (!existing) {
       byUrl.set(key, ch);
       urlOrder.push(key);
+      continue;
+    }
+    const chFav = favSet.has(ch.id);
+    const exFav = favSet.has(existing.id);
+    if (chFav && !exFav) {
+      byUrl.set(key, mergeFavoriteMetadata(ch, existing));
+    } else if (exFav && !chFav) {
+      byUrl.set(key, mergeFavoriteMetadata(existing, ch));
     } else if (channelQualityScore(ch, favSet) > channelQualityScore(existing, favSet)) {
       byUrl.set(key, ch);
     }
   }
 
   // Pass 2: same normalized channel name (only collapsing if the stem is descriptive)
+  // Never replace or drop a favorited channel with a non-favorited copy.
   const byStem = new Map<string, IptvChannel>();
   const out: IptvChannel[] = [];
   const outIdxByStem = new Map<string, number>();
@@ -257,6 +282,21 @@ export function dedupeChannels(
       byStem.set(stem, ch);
       outIdxByStem.set(stem, out.length);
       out.push(ch);
+      continue;
+    }
+    const chFav = favSet.has(ch.id);
+    const exFav = favSet.has(existing.id);
+    if (chFav && exFav) {
+      // Keep both distinct favorited entries so neither favorite disappears
+      out.push(ch);
+    } else if (chFav && !exFav) {
+      // Keep the favorited channel (preserving its ID & URL)
+      byStem.set(stem, ch);
+      const idx = outIdxByStem.get(stem);
+      if (idx !== undefined) out[idx] = ch;
+    } else if (exFav && !chFav) {
+      // Keep the existing favorited channel untouched even if it is offline
+      continue;
     } else if (channelQualityScore(ch, favSet) > channelQualityScore(existing, favSet)) {
       byStem.set(stem, ch);
       const idx = outIdxByStem.get(stem);
@@ -321,6 +361,41 @@ export function rankRelatedChannels(
     ...sameCategory.map((channel) => ({ channel, reason: 'Same category' as const })),
     ...others.map((channel) => ({ channel, reason: 'More channels' as const })),
   ];
+}
+
+export const MIN_CATEGORY_CHANNELS = 11; // Strictly more than 10 channels to be its own category; else "Other"
+export const MAX_RECENT_DISPLAY = 10;    // Show at most 10 recently watched channels
+
+export function buildDisplayCategories(channels: IptvChannel[]): {
+  categories: string[];
+  categoryMap: Map<string, string>;
+} {
+  const rawCounts = new Map<string, number>();
+  for (const ch of channels) {
+    const raw = (ch.category || '').trim() || 'Other';
+    rawCounts.set(raw, (rawCounts.get(raw) ?? 0) + 1);
+  }
+  const categoryMap = new Map<string, string>();
+  const displayCounts = new Map<string, number>();
+  for (const [cat, count] of rawCounts.entries()) {
+    const display =
+      count >= MIN_CATEGORY_CHANNELS && cat.toLowerCase() !== 'other' ? cat : 'Other';
+    categoryMap.set(cat, display);
+    displayCounts.set(display, (displayCounts.get(display) ?? 0) + count);
+  }
+  const categories = Array.from(displayCounts.entries())
+    .sort((a, b) => {
+      if (a[0] === 'Other') return 1;
+      if (b[0] === 'Other') return -1;
+      return b[1] - a[1];
+    })
+    .map(([name]) => name);
+  return { categories, categoryMap };
+}
+
+export function getDisplayCategory(channel: IptvChannel, categoryMap: Map<string, string>): string {
+  const raw = (channel.category || '').trim() || 'Other';
+  return categoryMap.get(raw) ?? 'Other';
 }
 
 const LANGUAGE_ALIASES: Array<[RegExp, string]> = [

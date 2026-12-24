@@ -18,13 +18,17 @@ import {
   Tv,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import {
+  MAX_RECENT_DISPLAY,
+  buildDisplayCategories,
   formatTimeRange,
   getChannelColor,
   getChannelEpgSnapshot,
   getChannelInitials,
   getChannelUpcomingEpg,
+  getDisplayCategory,
   rankRelatedChannels,
 } from '../data/defaultPlaylists';
 import type { EpgMap, IptvChannel, PlayerStep2Mode, PlayerStepMode } from '../types/iptv';
@@ -57,6 +61,9 @@ interface WatchViewProps {
   step2Mode?: PlayerStep2Mode;
   step3Mode?: PlayerStepMode;
   step4Mode?: PlayerStepMode;
+  errorSkipSeconds?: number;
+  showSkipNowButton?: boolean;
+  showStayHereButton?: boolean;
   epgMap: EpgMap;
   nowTick: number;
   incognito?: boolean;
@@ -75,6 +82,9 @@ export function WatchView({
   step2Mode = 'recent',
   step3Mode = 'category',
   step4Mode = 'all',
+  errorSkipSeconds = 3,
+  showSkipNowButton = true,
+  showStayHereButton = true,
   epgMap,
   nowTick,
   incognito = false,
@@ -83,16 +93,53 @@ export function WatchView({
   onToggleFavorite,
   onHideChannel,
 }: WatchViewProps) {
-  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const slotVideo0Ref = useRef<HTMLVideoElement | null>(null);
+  const slotVideo1Ref = useRef<HTMLVideoElement | null>(null);
+  const slotHls0Ref = useRef<Hls | null>(null);
+  const slotHls1Ref = useRef<Hls | null>(null);
   const playerBoxRef = useRef<HTMLDivElement | null>(null);
-  const hlsRef = useRef<Hls | null>(null);
   const activeCardRef = useRef<HTMLButtonElement | null>(null);
+  const activeSlotRef = useRef<0 | 1>(0);
+  const [activeSlot, setActiveSlot] = useState<0 | 1>(0);
+  const loadedChannelIdsRef = useRef<[string, string]>(['', '']);
+  const skipEffectForChannelIdRef = useRef<string | null>(null);
+  const preloadTokenRef = useRef(0);
+  const preloadTimeoutRef = useRef<number | null>(null);
+  const hasPlayedOnceRef = useRef(false);
+  const mutedRef = useRef(false);
+  const volumeRef = useRef(0.9);
+  const lastDirRef = useRef<-1 | 1>(1);
+  const lastSourceRef = useRef<{
+    mode: 'recent' | 'frequent' | 'favorite' | 'category' | 'all';
+    category: string;
+    step: 0 | 1 | 2 | 3 | 4;
+  }>({ mode: 'all', category: channel.category || 'Other', step: 0 });
+
+  const getSlotVideo = (slot: 0 | 1) => (slot === 0 ? slotVideo0Ref.current : slotVideo1Ref.current);
+  const getSlotHls = (slot: 0 | 1) => (slot === 0 ? slotHls0Ref.current : slotHls1Ref.current);
+  const setSlotHls = (slot: 0 | 1, instance: Hls | null) => {
+    if (slot === 0) slotHls0Ref.current = instance;
+    else slotHls1Ref.current = instance;
+  };
+  const getActiveVideo = () => getSlotVideo(activeSlotRef.current);
 
   const [playing, setPlaying] = useState(false);
   const [muted, setMuted] = useState(false);
   const [volume, setVolume] = useState(0.9);
   const [buffering, setBuffering] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [errorSkipCountdown, setErrorSkipCountdown] = useState<number | null>(null);
+  const [autoSkipCancelled, setAutoSkipCancelled] = useState(false);
+  const [pendingSwitch, setPendingSwitch] = useState<{
+    channel: IptvChannel;
+    dir: -1 | 1;
+    step: 0 | 1 | 2 | 3 | 4;
+    fromTape: boolean;
+    mode: 'recent' | 'frequent' | 'favorite' | 'category' | 'all';
+    category: string;
+    error: string | null;
+    countdown: number | null;
+  } | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [copied, setCopied] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
@@ -106,6 +153,13 @@ export function WatchView({
   const hideTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
+  useEffect(() => {
+    mutedRef.current = muted;
+  }, [muted]);
+  useEffect(() => {
+    volumeRef.current = volume;
+  }, [volume]);
+
   const epg = getChannelEpgSnapshot(channel, epgMap, nowTick);
   const upcoming = useMemo(
     () => getChannelUpcomingEpg(channel, epgMap, nowTick),
@@ -117,16 +171,18 @@ export function WatchView({
     [channel, queue]
   );
 
-  // Group channels contiguously by category so zapping flows smoothly through each category
-  const { groupedByCategory, categoryNames, orderedByCategory, channelById } = useMemo(() => {
+  // Group channels contiguously by effective category (>10 channels, else "Other")
+  const { groupedByCategory, categoryNames, orderedByCategory, channelById, categoryMap } = useMemo(() => {
+    const { categories: orderedCats, categoryMap: catMap } = buildDisplayCategories(queue);
     const map = new Map<string, IptvChannel[]>();
+    for (const cat of orderedCats) map.set(cat, []);
     for (const c of queue) {
-      const cat = c.category?.trim() || 'General';
+      const cat = getDisplayCategory(c, catMap);
       const arr = map.get(cat);
       if (arr) arr.push(c);
       else map.set(cat, [c]);
     }
-    const names = Array.from(map.keys());
+    const names = Array.from(map.keys()).filter((k) => (map.get(k)?.length ?? 0) > 0);
     const ordered = names.flatMap((name) => map.get(name) ?? []);
     const byId = new Map<string, IptvChannel>(ordered.map((c) => [c.id, c]));
     return {
@@ -134,15 +190,18 @@ export function WatchView({
       categoryNames: names,
       orderedByCategory: ordered,
       channelById: byId,
+      categoryMap: catMap,
     };
   }, [queue]);
 
-  // Session tape for Step 2: [older / left] -> [RUNNING] -> [next recent / upcoming]
+  // Session tape for Recent mode: strictly capped to 10 recently watched channels (no full-catalog padding)
   const [sessionTape, setSessionTape] = useState<string[]>(() => {
     const set = new Set<string>();
     set.add(channel.id);
-    for (const id of recentIds) set.add(id);
-    for (const c of queue) set.add(c.id);
+    for (const id of recentIds) {
+      if (set.size >= MAX_RECENT_DISPLAY) break;
+      set.add(id);
+    }
     return Array.from(set);
   });
   const prevChannelIdRef = useRef<string>(channel.id);
@@ -166,7 +225,11 @@ export function WatchView({
   const activeMode = modeForStep(downStep);
 
   const recentStripChannels = useMemo(
-    () => sessionTape.map((id) => channelById.get(id)).filter((c): c is IptvChannel => Boolean(c)),
+    () =>
+      sessionTape
+        .map((id) => channelById.get(id))
+        .filter((c): c is IptvChannel => Boolean(c))
+        .slice(0, MAX_RECENT_DISPLAY),
     [sessionTape, channelById]
   );
   const activeRecentIdx = useMemo(() => {
@@ -265,35 +328,46 @@ export function WatchView({
         const prevPos = next.indexOf(prevId);
         const insertAt = prevPos >= 0 ? prevPos + 1 : 0;
         const existing = next.indexOf(channel.id);
+        let targetIdx: number;
         if (existing >= 0) {
           next.splice(existing, 1);
           const adjusted = existing < insertAt ? insertAt - 1 : insertAt;
-          next.splice(Math.max(0, Math.min(adjusted, next.length)), 0, channel.id);
+          targetIdx = Math.max(0, Math.min(adjusted, next.length));
+          next.splice(targetIdx, 0, channel.id);
         } else {
-          next.splice(Math.max(0, Math.min(insertAt, next.length)), 0, channel.id);
+          targetIdx = Math.max(0, Math.min(insertAt, next.length));
+          next.splice(targetIdx, 0, channel.id);
+        }
+        // Keep Recent strictly capped to 10 channels while preserving the active channel
+        while (next.length > MAX_RECENT_DISPLAY) {
+          const removeIdx = targetIdx >= next.length - 1 ? 0 : next.length - 1;
+          next.splice(removeIdx, 1);
+          if (removeIdx < targetIdx) targetIdx--;
         }
         return next;
       });
     } else if (prevId === channel.id) {
       setSessionTape((prev) => {
         const merged = new Set<string>(prev.length ? prev : [channel.id]);
-        for (const id of recentIds) merged.add(id);
-        for (const c of queue) merged.add(c.id);
-        return Array.from(merged);
+        for (const id of recentIds) {
+          if (merged.size >= MAX_RECENT_DISPLAY) break;
+          merged.add(id);
+        }
+        return Array.from(merged).slice(0, MAX_RECENT_DISPLAY);
       });
     }
 
     if (switchInfo) {
       setDownStep(switchInfo.step);
-      if (switchInfo.step !== 3) {
-        setStripCategory(channel.category?.trim() || 'General');
+      if (modeForStep(switchInfo.step) !== 'category') {
+        setStripCategory(getDisplayCategory(channel, categoryMap));
       }
       if (switchInfo.step === 0) showZapToast();
     } else {
-      setStripCategory(channel.category?.trim() || 'General');
+      setStripCategory(getDisplayCategory(channel, categoryMap));
       setDownStep(0);
     }
-  }, [channel.id, channel.category]);
+  }, [channel.id, channel.category, categoryMap]);
 
   const prevScrollMetaRef = useRef<{ mode: string; idx: number }>({ mode: '', idx: -1 });
   useEffect(() => {
@@ -321,96 +395,72 @@ export function WatchView({
     }, ms);
   };
 
-  useEffect(() => {
-    return () => {
-      if (hideTimerRef.current !== null) window.clearTimeout(hideTimerRef.current);
-      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
-    };
-  }, []);
-
-  const prevChannel =
-    orderedByCategory.length > 0
-      ? orderedByCategory[(activeAllIdx - 1 + orderedByCategory.length) % orderedByCategory.length]
-      : undefined;
-  const nextChannel =
-    orderedByCategory.length > 0
-      ? orderedByCategory[(activeAllIdx + 1) % orderedByCategory.length]
-      : undefined;
-
-  const switchChannelKeepStep = (target: IptvChannel, step: 0 | 1 | 2 | 3 | 4, fromTape = false) => {
-    if (target.id === channel.id) return;
-    keepStepOnSwitchRef.current = { step, fromTape };
-    if (step > 0) bumpControlsTimer(false, 8500);
-    onSelectChannel(target);
-  };
-
-  const zapAll = (delta: number, step: 0 | 1 | 2 | 3 | 4) => {
-    if (orderedByCategory.length === 0) return;
-    const nextIdx = (activeAllIdx + delta + orderedByCategory.length) % orderedByCategory.length;
-    const target = orderedByCategory[nextIdx];
-    if (target) switchChannelKeepStep(target, step, false);
-  };
-
-  const stepInActiveStrip = (delta: number) => {
-    if (activeMode === 'recent') {
-      const targetIdx = activeRecentIdx + delta;
-      if (targetIdx < 0 || targetIdx >= recentStripChannels.length) return;
-      const target = recentStripChannels[targetIdx];
-      if (target) switchChannelKeepStep(target, downStep, true);
-    } else if (activeMode === 'category') {
-      if (categoryChannels.length === 0) return;
-      if (delta < 0) {
-        if (activeStripIdx <= 0) return;
-        const target = categoryChannels[activeStripIdx - 1];
-        if (target) switchChannelKeepStep(target, downStep, false);
-      } else {
-        const targetIdx = activeStripIdx + 1;
-        if (targetIdx < categoryChannels.length) {
-          const target = categoryChannels[targetIdx];
-          if (target) switchChannelKeepStep(target, downStep, false);
-        } else if (categoryNames.length > 1) {
-          const catPos = Math.max(0, categoryNames.indexOf(stripCategory));
-          const nextCat = categoryNames[(catPos + 1) % categoryNames.length];
-          const nextTarget = groupedByCategory.get(nextCat)?.[0];
-          if (nextTarget) {
-            setStripCategory(nextCat);
-            switchChannelKeepStep(nextTarget, downStep, false);
-          }
-        }
+  const teardownSlot = (slot: 0 | 1) => {
+    const hls = getSlotHls(slot);
+    if (hls) {
+      try {
+        hls.destroy();
+      } catch {
+        // Ignore cleanup errors
       }
-    } else if (activeMode === 'frequent' || activeMode === 'favorite' || activeMode === 'all') {
-      if (activeStripChannels.length <= 1) return;
-      const nextIdx = (activeStripIdx + delta + activeStripChannels.length) % activeStripChannels.length;
-      const target = activeStripChannels[nextIdx];
-      if (target) switchChannelKeepStep(target, downStep, false);
+      setSlotHls(slot, null);
+    }
+    const video = getSlotVideo(slot);
+    if (video) {
+      try {
+        video.pause();
+        video.removeAttribute('src');
+        video.load();
+      } catch {
+        // Ignore cleanup errors
+      }
+    }
+    loadedChannelIdsRef.current[slot] = '';
+  };
+
+  const clearPreloadTimer = () => {
+    if (preloadTimeoutRef.current !== null) {
+      window.clearTimeout(preloadTimeoutRef.current);
+      preloadTimeoutRef.current = null;
     }
   };
 
-  useEffect(() => {
-    const video = videoRef.current;
+  const cancelPendingSwitch = () => {
+    preloadTokenRef.current++;
+    clearPreloadTimer();
+    const standby: 0 | 1 = activeSlotRef.current === 0 ? 1 : 0;
+    teardownSlot(standby);
+    setPendingSwitch(null);
+  };
+
+  const attachSourceToSlot = (
+    slot: 0 | 1,
+    target: IptvChannel,
+    options: {
+      mutedMode: boolean;
+      onReady?: () => void;
+      onError?: (message: string) => void;
+    }
+  ) => {
+    teardownSlot(slot);
+    const video = getSlotVideo(slot);
     if (!video) return;
 
-    setErrorMsg(null);
-    setBuffering(true);
-    setPlaying(false);
+    loadedChannelIdsRef.current[slot] = target.id;
+    video.muted = options.mutedMode;
+    video.volume = volumeRef.current;
 
-    if (hlsRef.current) {
-      hlsRef.current.destroy();
-      hlsRef.current = null;
-    }
-
-    const src = channel.streamUrl;
+    const src = target.streamUrl;
     const isMixedContent =
       typeof window !== 'undefined' &&
       window.location.protocol === 'https:' &&
       src.toLowerCase().startsWith('http://');
-
     const looksLikeHls = /\.m3u8(\?|$)/i.test(src) || src.includes('/hls/') || src.includes('index.m3u8');
 
     const startNative = () => {
       video.src = src;
       video.play().catch(() => {
-        setBuffering(false);
+        if (!options.mutedMode) setBuffering(false);
       });
     };
 
@@ -421,49 +471,461 @@ export function WatchView({
         backBufferLength: 30,
         maxBufferLength: 30,
       });
-      hlsRef.current = hls;
+      setSlotHls(slot, hls);
       hls.loadSource(src);
       hls.attachMedia(video);
 
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
-        setBuffering(false);
+        if (!options.mutedMode) setBuffering(false);
         video.play().catch(() => {});
+        // For native active playback we clear spinner right away; preload waits for canplay/playing
       });
 
       hls.on(Hls.Events.ERROR, (_event, data) => {
         if (!data.fatal) return;
         if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-          hls.destroy();
-          hlsRef.current = null;
-          setBuffering(false);
-          setErrorMsg(
-            isMixedContent
-              ? 'This stream uses plain HTTP while the preview is HTTPS. Open it directly in the Android TV app or VLC.'
-              : 'Your browser blocked this stream (CORS, geo-restriction, or BDIX network). It plays directly on the Android TV APK.'
-          );
+          teardownSlot(slot);
+          const msg = isMixedContent
+            ? 'This stream uses plain HTTP while the preview is HTTPS. Open it directly in the Android TV app or VLC.'
+            : 'Your browser blocked this stream (CORS, geo-restriction, or BDIX network). It plays directly on the Android TV APK.';
+          options.onError?.(msg);
         } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
           hls.recoverMediaError();
         } else {
-          hls.destroy();
-          hlsRef.current = null;
-          setBuffering(false);
-          setErrorMsg('Stream format could not be decoded in this browser. Try opening it in the Android TV app.');
+          teardownSlot(slot);
+          options.onError?.('Stream format could not be decoded in this browser. Try opening it in the Android TV app.');
         }
       });
     } else if (video.canPlayType('application/vnd.apple.mpegurl') || !looksLikeHls) {
       startNative();
     } else {
-      setBuffering(false);
-      setErrorMsg('This browser cannot play this stream type directly. Open it on Android TV or an external player.');
+      options.onError?.('This browser cannot play this stream type directly. Open it on Android TV or an external player.');
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (hideTimerRef.current !== null) window.clearTimeout(hideTimerRef.current);
+      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+      clearPreloadTimer();
+      teardownSlot(0);
+      teardownSlot(1);
+    };
+  }, []);
+
+  const listLabelFor = (
+    mode: 'recent' | 'frequent' | 'favorite' | 'category' | 'all',
+    catName: string
+  ): string => {
+    switch (mode) {
+      case 'recent':
+        return 'Recent';
+      case 'frequent':
+        return 'Frequent';
+      case 'favorite':
+        return 'Favorites';
+      case 'category':
+        return catName || 'Category';
+      default:
+        return 'All Channels';
+    }
+  };
+
+  const resolveErrorContext = () => {
+    if (
+      downStep >= 2 &&
+      (activeMode === 'recent' ||
+        activeMode === 'frequent' ||
+        activeMode === 'favorite' ||
+        activeMode === 'category' ||
+        activeMode === 'all')
+    ) {
+      return { mode: activeMode, category: stripCategory, step: downStep };
+    }
+    return lastSourceRef.current;
+  };
+
+  const getNextInMode = (
+    from: IptvChannel,
+    dir: -1 | 1,
+    mode: 'recent' | 'frequent' | 'favorite' | 'category' | 'all',
+    catName: string
+  ): { channel: IptvChannel; nextCategory: string; fromTape: boolean } | undefined => {
+    if (mode === 'recent') {
+      if (recentStripChannels.length <= 1) return undefined;
+      const idx = recentStripChannels.findIndex((c) => c.id === from.id);
+      const base = idx >= 0 ? idx : activeRecentIdx;
+      const next = recentStripChannels[(base + dir + recentStripChannels.length) % recentStripChannels.length];
+      return next ? { channel: next, nextCategory: catName, fromTape: true } : undefined;
+    }
+    if (mode === 'frequent') {
+      if (frequentStripChannels.length <= 1) return undefined;
+      const idx = frequentStripChannels.findIndex((c) => c.id === from.id);
+      const base = idx >= 0 ? idx : 0;
+      const next = frequentStripChannels[(base + dir + frequentStripChannels.length) % frequentStripChannels.length];
+      return next ? { channel: next, nextCategory: catName, fromTape: false } : undefined;
+    }
+    if (mode === 'favorite') {
+      if (favoriteStripChannels.length <= 1) return undefined;
+      const idx = favoriteStripChannels.findIndex((c) => c.id === from.id);
+      const base = idx >= 0 ? idx : 0;
+      const next = favoriteStripChannels[(base + dir + favoriteStripChannels.length) % favoriteStripChannels.length];
+      return next ? { channel: next, nextCategory: catName, fromTape: false } : undefined;
+    }
+    if (mode === 'category') {
+      const catList = groupedByCategory.get(catName) ?? [];
+      if (catList.length > 0) {
+        const idx = catList.findIndex((c) => c.id === from.id);
+        const base = idx >= 0 ? idx : 0;
+        const targetIdx = base + dir;
+        if (targetIdx >= 0 && targetIdx < catList.length) {
+          return { channel: catList[targetIdx], nextCategory: catName, fromTape: false };
+        }
+        if (categoryNames.length > 1) {
+          const catPos = Math.max(0, categoryNames.indexOf(catName));
+          const nextCatPos = (catPos + (dir < 0 ? -1 : 1) + categoryNames.length) % categoryNames.length;
+          const nextCat = categoryNames[nextCatPos];
+          const nextList = groupedByCategory.get(nextCat) ?? [];
+          const nextCh = dir < 0 ? nextList[nextList.length - 1] : nextList[0];
+          if (nextCh) return { channel: nextCh, nextCategory: nextCat, fromTape: false };
+        }
+      }
+      return undefined;
+    }
+    if (orderedByCategory.length <= 1) return undefined;
+    const idx = orderedByCategory.findIndex((c) => c.id === from.id);
+    const base = idx >= 0 ? idx : activeAllIdx;
+    const next = orderedByCategory[(base + dir + orderedByCategory.length) % orderedByCategory.length];
+    return next ? { channel: next, nextCategory: catName, fromTape: false } : undefined;
+  };
+
+  const errorContext = resolveErrorContext();
+  const errorSkipInfo = getNextInMode(channel, lastDirRef.current, errorContext.mode, errorContext.category);
+  const autoSkipTarget = errorSkipInfo?.channel;
+  const autoSkipModeLabel = listLabelFor(errorContext.mode, errorContext.category);
+
+  const prevChannel =
+    orderedByCategory.length > 0
+      ? orderedByCategory[(activeAllIdx - 1 + orderedByCategory.length) % orderedByCategory.length]
+      : undefined;
+  const nextChannel =
+    orderedByCategory.length > 0
+      ? orderedByCategory[(activeAllIdx + 1) % orderedByCategory.length]
+      : undefined;
+
+  const inferDirection = (target: IptvChannel): -1 | 1 => {
+    if (downStep >= 2 && activeStripChannels.length > 1) {
+      const targetIdx = activeStripChannels.findIndex((c) => c.id === target.id);
+      if (targetIdx >= 0 && targetIdx !== activeStripIdx) return targetIdx < activeStripIdx ? -1 : 1;
+    }
+    const targetAllIdx = orderedByCategory.findIndex((c) => c.id === target.id);
+    if (targetAllIdx >= 0 && targetAllIdx !== activeAllIdx) return targetAllIdx < activeAllIdx ? -1 : 1;
+    return 1;
+  };
+
+  const startSeamlessSwitch = (
+    target: IptvChannel,
+    step: 0 | 1 | 2 | 3 | 4,
+    fromTape: boolean,
+    dir: -1 | 1,
+    sourceMode?: 'recent' | 'frequent' | 'favorite' | 'category' | 'all',
+    sourceCategory?: string
+  ) => {
+    if (target.id === channel.id && !pendingSwitch) return;
+    const resolvedMode: 'recent' | 'frequent' | 'favorite' | 'category' | 'all' =
+      sourceMode ??
+      (step >= 2 &&
+      (activeMode === 'recent' ||
+        activeMode === 'frequent' ||
+        activeMode === 'favorite' ||
+        activeMode === 'category' ||
+        activeMode === 'all')
+        ? activeMode
+        : 'all');
+    const resolvedCategory = sourceCategory ?? stripCategory;
+
+    lastDirRef.current = dir;
+    lastSourceRef.current = { mode: resolvedMode, category: resolvedCategory, step };
+    setErrorSkipCountdown(null);
+    setAutoSkipCancelled(false);
+
+    // If current channel is healthy and actively playing, keep Channel A on screen
+    // and preload Channel X in the muted standby video slot first.
+    const canPreload =
+      !errorMsg &&
+      (playing || hasPlayedOnceRef.current) &&
+      target.id !== channel.id &&
+      loadedChannelIdsRef.current[activeSlotRef.current] === channel.id;
+
+    if (!canPreload) {
+      cancelPendingSwitch();
+      if (resolvedMode === 'category') setStripCategory(resolvedCategory);
+      keepStepOnSwitchRef.current = { step, fromTape };
+      if (step > 0) bumpControlsTimer(false, 8500);
+      onSelectChannel(target);
+      return;
     }
 
-    return () => {
-      if (hlsRef.current) {
-        hlsRef.current.destroy();
-        hlsRef.current = null;
+    const token = ++preloadTokenRef.current;
+    clearPreloadTimer();
+    const standby: 0 | 1 = activeSlotRef.current === 0 ? 1 : 0;
+
+    if (step > 0) bumpControlsTimer(false, 9500);
+    setPendingSwitch({
+      channel: target,
+      dir,
+      step,
+      fromTape,
+      mode: resolvedMode,
+      category: resolvedCategory,
+      error: null,
+      countdown: null,
+    });
+
+    // Safety timeout so an unresponsive stream falls through to the error overlay
+    preloadTimeoutRef.current = window.setTimeout(() => {
+      if (preloadTokenRef.current !== token) return;
+      teardownSlot(standby);
+      setPendingSwitch({
+        channel: target,
+        dir,
+        step,
+        fromTape,
+        mode: resolvedMode,
+        category: resolvedCategory,
+        error: 'Timed out loading stream',
+        countdown: errorSkipSeconds > 0 ? errorSkipSeconds : null,
+      });
+    }, 9000);
+
+    attachSourceToSlot(standby, target, {
+      mutedMode: true,
+      onError: (msg) => {
+        if (preloadTokenRef.current !== token) return;
+        clearPreloadTimer();
+        teardownSlot(standby);
+        setPendingSwitch({
+          channel: target,
+          dir,
+          step,
+          fromTape,
+          mode: resolvedMode,
+          category: resolvedCategory,
+          error: msg,
+          countdown: errorSkipSeconds > 0 ? errorSkipSeconds : null,
+        });
+      },
+    });
+  };
+
+  const commitStandbySlot = (slot: 0 | 1) => {
+    if (slot === activeSlotRef.current) return;
+    if (!pendingSwitch || pendingSwitch.channel.id !== loadedChannelIdsRef.current[slot]) return;
+    if (pendingSwitch.error) return;
+
+    clearPreloadTimer();
+    const oldSlot = activeSlotRef.current;
+    const target = pendingSwitch.channel;
+    const keepStep = pendingSwitch.step;
+    const fromTape = pendingSwitch.fromTape;
+    const nextMode = pendingSwitch.mode;
+    const nextCat = pendingSwitch.category;
+    const newVideo = getSlotVideo(slot);
+
+    activeSlotRef.current = slot;
+    setActiveSlot(slot);
+
+    if (newVideo) {
+      newVideo.muted = mutedRef.current;
+      newVideo.volume = volumeRef.current;
+      newVideo.play().catch(() => {});
+    }
+
+    teardownSlot(oldSlot);
+    hasPlayedOnceRef.current = true;
+    setPlaying(true);
+    setBuffering(false);
+    setErrorMsg(null);
+    setErrorSkipCountdown(null);
+    setAutoSkipCancelled(false);
+    setPendingSwitch(null);
+
+    if (nextMode === 'category') setStripCategory(nextCat);
+    lastSourceRef.current = { mode: nextMode, category: nextCat, step: keepStep };
+    skipEffectForChannelIdRef.current = target.id;
+    keepStepOnSwitchRef.current = { step: keepStep, fromTape };
+    if (keepStep > 0) bumpControlsTimer(false, 8500);
+    onSelectChannel(target);
+  };
+
+  const switchChannelKeepStep = (
+    target: IptvChannel,
+    step: 0 | 1 | 2 | 3 | 4,
+    fromTape = false,
+    dir?: -1 | 1,
+    sourceMode?: 'recent' | 'frequent' | 'favorite' | 'category' | 'all',
+    sourceCategory?: string
+  ) => {
+    startSeamlessSwitch(target, step, fromTape, dir ?? inferDirection(target), sourceMode, sourceCategory);
+  };
+
+  const zapAll = (delta: number, step: 0 | 1 | 2 | 3 | 4) => {
+    if (orderedByCategory.length === 0) return;
+    const dir: -1 | 1 = delta < 0 ? -1 : 1;
+    const anchor = pendingSwitch?.channel ?? channel;
+    const baseIdx = orderedByCategory.findIndex((c) => c.id === anchor.id);
+    const cur = baseIdx >= 0 ? baseIdx : activeAllIdx;
+    const nextIdx = (cur + delta + orderedByCategory.length) % orderedByCategory.length;
+    const target = orderedByCategory[nextIdx];
+    if (target) switchChannelKeepStep(target, step, false, dir, 'all', stripCategory);
+  };
+
+  const stepInActiveStrip = (delta: number) => {
+    const dir: -1 | 1 = delta < 0 ? -1 : 1;
+    const anchor = pendingSwitch?.channel ?? channel;
+    if (activeMode === 'recent') {
+      const anchorIdx = recentStripChannels.findIndex((c) => c.id === anchor.id);
+      const base = anchorIdx >= 0 ? anchorIdx : activeRecentIdx;
+      const targetIdx = base + delta;
+      if (targetIdx < 0 || targetIdx >= recentStripChannels.length) return;
+      const target = recentStripChannels[targetIdx];
+      if (target) switchChannelKeepStep(target, downStep, true, dir, 'recent', stripCategory);
+    } else if (activeMode === 'category') {
+      if (categoryChannels.length === 0) return;
+      const anchorIdx = categoryChannels.findIndex((c) => c.id === anchor.id);
+      const base = anchorIdx >= 0 ? anchorIdx : activeStripIdx;
+      if (delta < 0) {
+        if (base <= 0) return;
+        const target = categoryChannels[base - 1];
+        if (target) switchChannelKeepStep(target, downStep, false, -1, 'category', stripCategory);
+      } else {
+        const targetIdx = base + 1;
+        if (targetIdx < categoryChannels.length) {
+          const target = categoryChannels[targetIdx];
+          if (target) switchChannelKeepStep(target, downStep, false, 1, 'category', stripCategory);
+        } else if (categoryNames.length > 1) {
+          const catPos = Math.max(0, categoryNames.indexOf(stripCategory));
+          const nextCat = categoryNames[(catPos + 1) % categoryNames.length];
+          const nextTarget = groupedByCategory.get(nextCat)?.[0];
+          if (nextTarget) {
+            setStripCategory(nextCat);
+            switchChannelKeepStep(nextTarget, downStep, false, 1, 'category', nextCat);
+          }
+        }
       }
-    };
-  }, [channel.streamUrl, reloadNonce]);
+    } else if (activeMode === 'frequent' || activeMode === 'favorite' || activeMode === 'all') {
+      if (activeStripChannels.length <= 1) return;
+      const anchorIdx = activeStripChannels.findIndex((c) => c.id === anchor.id);
+      const base = anchorIdx >= 0 ? anchorIdx : activeStripIdx;
+      const nextIdx = (base + delta + activeStripChannels.length) % activeStripChannels.length;
+      const target = activeStripChannels[nextIdx];
+      if (target) switchChannelKeepStep(target, downStep, false, dir, activeMode, stripCategory);
+    }
+  };
+
+  // Load directly onto active slot on initial mount, retry, or non-preloaded channel change
+  useEffect(() => {
+    if (skipEffectForChannelIdRef.current === channel.id && reloadNonce === 0) {
+      skipEffectForChannelIdRef.current = null;
+      return;
+    }
+    skipEffectForChannelIdRef.current = null;
+
+    cancelPendingSwitch();
+    setErrorMsg(null);
+    setErrorSkipCountdown(null);
+    setAutoSkipCancelled(false);
+    setBuffering(true);
+    setPlaying(false);
+    hasPlayedOnceRef.current = false;
+
+    const slot = activeSlotRef.current;
+    attachSourceToSlot(slot, channel, {
+      mutedMode: mutedRef.current,
+      onError: (msg) => {
+        if (activeSlotRef.current !== slot || loadedChannelIdsRef.current[slot] !== channel.id) return;
+        setBuffering(false);
+        setErrorMsg(msg);
+      },
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [channel.id, channel.streamUrl, reloadNonce]);
+
+  // Configurable auto-skip countdown when the active stream shows an error card (follows same active list!)
+  useEffect(() => {
+    if (!errorMsg || autoSkipCancelled || errorSkipSeconds <= 0 || !autoSkipTarget || autoSkipTarget.id === channel.id) {
+      setErrorSkipCountdown(null);
+      return;
+    }
+    setErrorSkipCountdown(errorSkipSeconds);
+    const id = window.setInterval(() => {
+      setErrorSkipCountdown((prev) => {
+        if (prev === null) return null;
+        if (prev <= 1) {
+          window.clearInterval(id);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [errorMsg, autoSkipCancelled, errorSkipSeconds, channel.id, autoSkipTarget?.id]);
+
+  useEffect(() => {
+    if (errorSkipCountdown === 0 && errorMsg && !autoSkipCancelled) {
+      setErrorSkipCountdown(null);
+      const ctx = resolveErrorContext();
+      const nextInfo = getNextInMode(channel, lastDirRef.current, ctx.mode, ctx.category);
+      if (nextInfo && nextInfo.channel.id !== channel.id) {
+        if (ctx.mode === 'category') setStripCategory(nextInfo.nextCategory);
+        lastSourceRef.current = {
+          mode: ctx.mode,
+          category: nextInfo.nextCategory,
+          step: ctx.step,
+        };
+        keepStepOnSwitchRef.current = { step: ctx.step, fromTape: nextInfo.fromTape };
+        if (ctx.step > 0) bumpControlsTimer(false, 8500);
+        onSelectChannel(nextInfo.channel);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [errorSkipCountdown, errorMsg, autoSkipCancelled]);
+
+  // 3-second auto-skip countdown when a preloaded channel fails (keeps Channel A running & stays in same list!)
+  useEffect(() => {
+    if (!pendingSwitch?.error || pendingSwitch.countdown === null) return;
+    if (pendingSwitch.countdown <= 0) {
+      const nextInfo = getNextInMode(
+        pendingSwitch.channel,
+        pendingSwitch.dir,
+        pendingSwitch.mode,
+        pendingSwitch.category
+      );
+      if (nextInfo && nextInfo.channel.id !== channel.id) {
+        if (pendingSwitch.mode === 'category') setStripCategory(nextInfo.nextCategory);
+        startSeamlessSwitch(
+          nextInfo.channel,
+          pendingSwitch.step,
+          nextInfo.fromTape,
+          pendingSwitch.dir,
+          pendingSwitch.mode,
+          nextInfo.nextCategory
+        );
+      } else {
+        setPendingSwitch(null);
+      }
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setPendingSwitch((prev) =>
+        prev && prev.error && prev.countdown !== null
+          ? { ...prev, countdown: prev.countdown - 1 }
+          : prev
+      );
+    }, 1000);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingSwitch?.channel.id, pendingSwitch?.error, pendingSwitch?.countdown]);
 
   useEffect(() => {
     const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement));
@@ -477,14 +939,16 @@ export function WatchView({
       if (e.key === 'Escape' && !document.fullscreenElement) {
         if (downStep > 0) setDownStep(0);
         else onBack();
-      } else if (e.key === ' ' && videoRef.current) {
+      } else if (e.key === ' ' && getActiveVideo()) {
         e.preventDefault();
-        if (videoRef.current.paused) void videoRef.current.play();
-        else videoRef.current.pause();
+        const video = getActiveVideo()!;
+        if (video.paused) void video.play();
+        else video.pause();
         bumpControlsTimer(true);
-      } else if (e.key.toLowerCase() === 'm' && videoRef.current) {
-        videoRef.current.muted = !videoRef.current.muted;
-        setMuted(videoRef.current.muted);
+      } else if (e.key.toLowerCase() === 'm' && getActiveVideo()) {
+        const video = getActiveVideo()!;
+        video.muted = !video.muted;
+        setMuted(video.muted);
         bumpControlsTimer(true);
       } else if (e.key.toLowerCase() === 'f') {
         toggleFullscreen();
@@ -509,7 +973,7 @@ export function WatchView({
           if (pos >= 0 && pos < enabledSteps.length - 1) {
             const next = enabledSteps[pos + 1];
             if (modeForStep(next) === 'category') {
-              setStripCategory(channel.category?.trim() || 'General');
+              setStripCategory(getDisplayCategory(channel, categoryMap));
             }
             bumpControlsTimer(false, 8500);
             return next;
@@ -540,9 +1004,12 @@ export function WatchView({
     channel.id,
     downStep,
     enabledSteps,
+    errorMsg,
     groupedByCategory,
     onBack,
     orderedByCategory,
+    pendingSwitch,
+    playing,
     recentStripChannels,
     step2Mode,
     step3Mode,
@@ -551,21 +1018,21 @@ export function WatchView({
   ]);
 
   const togglePlay = () => {
-    const video = videoRef.current;
+    const video = getActiveVideo();
     if (!video) return;
     if (video.paused) void video.play().catch(() => {});
     else video.pause();
   };
 
   const toggleMute = () => {
-    const video = videoRef.current;
+    const video = getActiveVideo();
     if (!video) return;
     video.muted = !video.muted;
     setMuted(video.muted);
   };
 
   const handleVolumeChange = (next: number) => {
-    const video = videoRef.current;
+    const video = getActiveVideo();
     setVolume(next);
     if (video) {
       video.volume = next;
@@ -622,55 +1089,252 @@ export function WatchView({
             }}
             className="group relative aspect-video w-full overflow-hidden rounded-xl bg-black ring-1 ring-white/10"
           >
-            <video
-              ref={videoRef}
-              playsInline
-              muted={muted}
-              className="h-full w-full object-contain"
-              onPlaying={() => {
-                setPlaying(true);
-                setBuffering(false);
-                setErrorMsg(null);
-              }}
-              onPause={() => setPlaying(false)}
-              onWaiting={() => setBuffering(true)}
-              onError={() => {
-                if (!errorMsg) {
-                  setBuffering(false);
-                  setErrorMsg(
-                    'Unable to play this stream in the browser. Copy the URL or open directly on the Android TV APK.'
-                  );
-                }
-              }}
-              onClick={togglePlay}
-            />
+            {([0, 1] as const).map((slot) => {
+              const isActive = activeSlot === slot;
+              return (
+                <video
+                  key={slot}
+                  ref={slot === 0 ? slotVideo0Ref : slotVideo1Ref}
+                  playsInline
+                  muted={isActive ? muted : true}
+                  className={`absolute inset-0 h-full w-full object-contain transition-opacity duration-150 ${
+                    isActive ? 'z-10 opacity-100' : 'pointer-events-none z-0 opacity-0'
+                  }`}
+                  onCanPlay={() => {
+                    if (activeSlotRef.current !== slot && loadedChannelIdsRef.current[slot]) {
+                      commitStandbySlot(slot);
+                    }
+                  }}
+                  onPlaying={() => {
+                    if (activeSlotRef.current === slot) {
+                      hasPlayedOnceRef.current = true;
+                      setPlaying(true);
+                      setBuffering(false);
+                      setErrorMsg(null);
+                      setErrorSkipCountdown(null);
+                    } else if (loadedChannelIdsRef.current[slot]) {
+                      commitStandbySlot(slot);
+                    }
+                  }}
+                  onPause={() => {
+                    if (activeSlotRef.current === slot) setPlaying(false);
+                  }}
+                  onWaiting={() => {
+                    if (activeSlotRef.current === slot) setBuffering(true);
+                  }}
+                  onError={() => {
+                    if (!loadedChannelIdsRef.current[slot]) return;
+                    const msg =
+                      'Unable to play this stream in the browser. Copy the URL or open directly on the Android TV APK.';
+                    if (activeSlotRef.current === slot) {
+                      if (!errorMsg) {
+                        setBuffering(false);
+                        setErrorMsg(msg);
+                      }
+                    } else if (pendingSwitch && pendingSwitch.channel.id === loadedChannelIdsRef.current[slot]) {
+                      clearPreloadTimer();
+                      teardownSlot(slot);
+                      setPendingSwitch((prev) =>
+                        prev ? { ...prev, error: msg, countdown: 3 } : prev
+                      );
+                    }
+                  }}
+                  onClick={isActive ? togglePlay : undefined}
+                />
+              );
+            })}
 
-            {buffering && !errorMsg && (
-              <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/55">
+            {/* Center loading spinner only on initial load / no active channel */}
+            {buffering && !errorMsg && !pendingSwitch && (
+              <div className="pointer-events-none absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-black/55">
                 <div className="h-9 w-9 animate-spin rounded-full border-2 border-white/25 border-t-white" />
                 <span className="text-xs font-medium text-white/80">Connecting to {channel.name}...</span>
               </div>
             )}
 
+            {/* Directional side loading circle (or failed preload 3s countdown) while Channel A keeps running */}
+            {pendingSwitch && (
+              <div
+                className={`absolute top-1/2 z-30 -translate-y-1/2 ${
+                  pendingSwitch.dir >= 0 ? 'right-5' : 'left-5'
+                }`}
+              >
+                {!pendingSwitch.error ? (
+                  <div className="flex flex-col items-center gap-2 rounded-2xl bg-black/35 px-4 py-3.5 text-center shadow-xl ring-1 ring-white/25 backdrop-blur-sm">
+                    <div className="relative flex h-11 w-11 items-center justify-center">
+                      <div className="h-11 w-11 animate-spin rounded-full border-[3px] border-white/25 border-t-white" />
+                      <span className="absolute text-xs font-bold text-white drop-shadow">
+                        {pendingSwitch.dir >= 0 ? '→' : '←'}
+                      </span>
+                    </div>
+                    <div className="max-w-[140px]">
+                      <p className="truncate text-xs font-semibold text-white drop-shadow">{pendingSwitch.channel.name}</p>
+                      <p className="text-[10px] text-white/80 drop-shadow">Loading next...</p>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex w-[228px] flex-col gap-2 rounded-2xl bg-black/35 p-3.5 shadow-xl ring-1 ring-red-400/50 backdrop-blur-sm">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="truncate text-xs font-bold text-white drop-shadow">{pendingSwitch.channel.name}</p>
+                        <p className="mt-0.5 text-[11px] text-white/90 drop-shadow">
+                          {errorSkipSeconds > 0 && pendingSwitch.countdown !== null ? (
+                            <>
+                              Unavailable · Next in {listLabelFor(pendingSwitch.mode, pendingSwitch.category)} in{' '}
+                              <span className="font-bold text-white tabular-nums">{pendingSwitch.countdown}s</span>
+                            </>
+                          ) : (
+                            <>Unavailable · Auto-skip off</>
+                          )}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={cancelPendingSwitch}
+                        aria-label="Cancel skip"
+                        className="rounded-md p-1 text-white/80 hover:bg-white/15 hover:text-white"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                    {errorSkipSeconds > 0 && pendingSwitch.countdown !== null && (
+                      <div className="h-1 w-full overflow-hidden rounded-full bg-white/25">
+                        <div
+                          className={`h-full transition-all duration-1000 ease-linear ${accentClass}`}
+                          style={{
+                            width: `${Math.max(0, Math.min(100, (pendingSwitch.countdown / Math.max(1, errorSkipSeconds)) * 100))}%`,
+                          }}
+                        />
+                      </div>
+                    )}
+                    {(showSkipNowButton || showStayHereButton) && (
+                      <div className="flex items-center gap-1.5">
+                        {showSkipNowButton && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const nextInfo = getNextInMode(
+                                pendingSwitch.channel,
+                                pendingSwitch.dir,
+                                pendingSwitch.mode,
+                                pendingSwitch.category
+                              );
+                              if (nextInfo) {
+                                if (pendingSwitch.mode === 'category') setStripCategory(nextInfo.nextCategory);
+                                startSeamlessSwitch(
+                                  nextInfo.channel,
+                                  pendingSwitch.step,
+                                  nextInfo.fromTape,
+                                  pendingSwitch.dir,
+                                  pendingSwitch.mode,
+                                  nextInfo.nextCategory
+                                );
+                              }
+                            }}
+                            className={`flex-1 rounded-lg px-2 py-1 text-[11px] font-semibold text-white backdrop-blur-sm ${
+                              incognito ? 'bg-indigo-500/80 hover:bg-indigo-500/95' : 'bg-[#e50914]/80 hover:bg-[#e50914]/95'
+                            }`}
+                          >
+                            Skip now
+                          </button>
+                        )}
+                        {showStayHereButton && (
+                          <button
+                            type="button"
+                            onClick={cancelPendingSwitch}
+                            className="flex-1 rounded-lg bg-white/15 px-2 py-1 text-[11px] font-medium text-white backdrop-blur-sm hover:bg-white/25"
+                          >
+                            Stay here
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
             {errorMsg && (
-              <div className="absolute inset-0 flex flex-col items-center justify-center gap-4 bg-[#0d0d11]/95 px-6 text-center">
-                <Tv className="h-10 w-10 text-white/55" />
+              <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-4 bg-black/65 px-6 text-center backdrop-blur-sm">
+                <Tv className="h-10 w-10 text-white/65" />
                 <div className="max-w-md space-y-1.5">
                   <p className="text-sm font-semibold text-white">Browser playback restricted</p>
-                  <p className="text-xs leading-relaxed text-[#a6a6b2]">{errorMsg}</p>
+                  <p className="text-xs leading-relaxed text-white/75">{errorMsg}</p>
+                  {errorSkipCountdown !== null && !autoSkipCancelled && errorSkipSeconds > 0 && autoSkipTarget && (
+                    <div className="mx-auto mt-3 max-w-xs space-y-1.5">
+                      <p className="text-xs font-medium text-white/95 tabular-nums">
+                        Next in <span className="font-semibold text-white">{autoSkipModeLabel}</span>: {autoSkipTarget.name} in{' '}
+                        <span className="font-bold text-[#ff525b]">{errorSkipCountdown}s</span>...
+                      </p>
+                      <div className="h-1 w-full overflow-hidden rounded-full bg-white/20">
+                        <div
+                          className={`h-full transition-all duration-1000 ease-linear ${accentClass}`}
+                          style={{
+                            width: `${Math.max(0, Math.min(100, (errorSkipCountdown / Math.max(1, errorSkipSeconds)) * 100))}%`,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )}
                 </div>
                 <div className="flex flex-wrap items-center justify-center gap-2">
+                  {showStayHereButton && errorSkipCountdown !== null && !autoSkipCancelled && autoSkipTarget && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAutoSkipCancelled(true);
+                        setErrorSkipCountdown(null);
+                      }}
+                      className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-white/15 px-3.5 py-2 text-xs font-semibold text-white ring-1 ring-white/25 hover:bg-white/25"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                      Stay here ({errorSkipCountdown}s)
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() => setReloadNonce((n) => n + 1)}
+                    onClick={() => {
+                      setAutoSkipCancelled(true);
+                      setErrorSkipCountdown(null);
+                      setReloadNonce((n) => n + 1);
+                    }}
                     className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3.5 py-2 text-xs font-semibold text-white ${accentClass} hover:opacity-90`}
                   >
                     <RotateCw className="h-3.5 w-3.5" />
                     Retry stream
                   </button>
+                  {showSkipNowButton && autoSkipTarget && autoSkipTarget.id !== channel.id && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAutoSkipCancelled(true);
+                        setErrorSkipCountdown(null);
+                        const ctx = resolveErrorContext();
+                        const nextInfo = getNextInMode(channel, lastDirRef.current, ctx.mode, ctx.category);
+                        if (nextInfo) {
+                          if (ctx.mode === 'category') setStripCategory(nextInfo.nextCategory);
+                          lastSourceRef.current = {
+                            mode: ctx.mode,
+                            category: nextInfo.nextCategory,
+                            step: ctx.step,
+                          };
+                          keepStepOnSwitchRef.current = { step: ctx.step, fromTape: nextInfo.fromTape };
+                          onSelectChannel(nextInfo.channel);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-white/10 px-3.5 py-2 text-xs font-medium text-white hover:bg-white/15"
+                    >
+                      <SkipForward className="h-3.5 w-3.5" />
+                      Next in {autoSkipModeLabel}
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={copyStreamUrl}
+                    onClick={() => {
+                      setAutoSkipCancelled(true);
+                      setErrorSkipCountdown(null);
+                      void copyStreamUrl();
+                    }}
                     className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-white/10 px-3.5 py-2 text-xs font-medium text-white hover:bg-white/15"
                   >
                     {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
@@ -680,6 +1344,10 @@ export function WatchView({
                     href={channel.streamUrl}
                     target="_blank"
                     rel="noreferrer"
+                    onClick={() => {
+                      setAutoSkipCancelled(true);
+                      setErrorSkipCountdown(null);
+                    }}
                     className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-white/10 px-3.5 py-2 text-xs font-medium text-white hover:bg-white/15"
                   >
                     <ExternalLink className="h-3.5 w-3.5" />
@@ -732,7 +1400,7 @@ export function WatchView({
                       {prevChannel && prevChannel.id !== channel.id && (
                         <button
                           type="button"
-                          onClick={() => switchChannelKeepStep(prevChannel, 1, false)}
+                          onClick={() => switchChannelKeepStep(prevChannel, 1, false, -1)}
                           aria-label="Previous channel"
                           className="rounded-lg p-1.5 text-white/85 hover:bg-white/15 hover:text-white"
                         >
@@ -742,7 +1410,7 @@ export function WatchView({
                       {nextChannel && nextChannel.id !== channel.id && (
                         <button
                           type="button"
-                          onClick={() => switchChannelKeepStep(nextChannel, 1, false)}
+                          onClick={() => switchChannelKeepStep(nextChannel, 1, false, 1)}
                           aria-label="Next channel"
                           className="rounded-lg p-1.5 text-white/85 hover:bg-white/15 hover:text-white"
                         >
@@ -883,7 +1551,14 @@ export function WatchView({
                           key={`${activeMode}-${item.id}`}
                           ref={isRunning ? activeCardRef : undefined}
                           type="button"
-                          onClick={() => switchChannelKeepStep(item, downStep, activeMode === 'recent')}
+                          onClick={() =>
+                            switchChannelKeepStep(
+                              item,
+                              downStep,
+                              activeMode === 'recent',
+                              idx < activeStripIdx ? -1 : 1
+                            )
+                          }
                           className={`flex w-36 shrink-0 flex-col gap-1 text-left transition-all duration-200 ease-out ${
                             isRunning ? 'scale-[1.03]' : 'opacity-85 hover:opacity-100'
                           }`}
@@ -941,7 +1616,7 @@ export function WatchView({
                       type="button"
                       onClick={() => {
                         if (modeForStep(stepNum) === 'category') {
-                          setStripCategory(channel.category?.trim() || 'General');
+                          setStripCategory(getDisplayCategory(channel, categoryMap));
                         }
                         setDownStep(stepNum);
                         bumpControlsTimer(false, stepNum === 1 ? 6000 : 8500);
@@ -1084,7 +1759,7 @@ export function WatchView({
                         <button
                           key={item.id}
                           type="button"
-                          onClick={() => onSelectChannel(item)}
+                          onClick={() => switchChannelKeepStep(item, 0, false, 1)}
                           className="group flex flex-col gap-1.5 text-left"
                         >
                           <div
@@ -1164,7 +1839,7 @@ export function WatchView({
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => onSelectChannel(item)}
+                  onClick={() => switchChannelKeepStep(item, 0, false, inferDirection(item))}
                   className={`flex items-start gap-3 rounded-lg p-1.5 text-left transition-colors ${
                     active ? 'bg-white/12 ring-1 ring-white/15' : 'hover:bg-white/6'
                   }`}

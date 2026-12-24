@@ -1,21 +1,33 @@
 package com.cinemahub.tv.ui.screens
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -23,7 +35,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
@@ -32,7 +53,12 @@ import com.cinemahub.tv.data.EpgProgram
 import com.cinemahub.tv.data.IptvChannel
 import com.cinemahub.tv.data.ScanProgress
 import com.cinemahub.tv.ui.theme.CinemaMuted
+import com.cinemahub.tv.ui.theme.CinemaRed
+import com.cinemahub.tv.ui.theme.CinemaSurface
 import com.cinemahub.tv.ui.theme.CinemaText
+
+private const val HOME_ROW_INITIAL = 20
+private const val HOME_ROW_STEP = 10
 
 @Composable
 fun HomeIptvScreen(
@@ -51,6 +77,10 @@ fun HomeIptvScreen(
     selectedCategory: String,
     scanProgress: ScanProgress,
     nowTick: Long,
+    showFavoritesRow: Boolean = true,
+    showFrequentRow: Boolean = true,
+    showRecentRow: Boolean = true,
+    showCategoryRows: Boolean = true,
     searchQuery: String = "",
     onSearchQueryChange: (String) -> Unit = {},
     onVoiceSearch: () -> Unit = {},
@@ -68,291 +98,551 @@ fun HomeIptvScreen(
 ) {
     val isSmall = thumbnailSize == "small"
     val colCount = if (isSmall) 4 else 3
-    val favCap = colCount * 2 // Maximum 2 rows on Home
-    val recentCap = colCount   // Maximum 1 row on Home
-    val pageSize = if (isSmall) 24 else 18
+    val spacing = if (isSmall) 12.dp else 16.dp
+    val cardWidth = if (isSmall) 208.dp else 258.dp
+    val searchPageSize = if (isSmall) 24 else 18
 
-    var visibleLimit by remember(selectedCategory, maxLatencyMs, isSmall, searchQuery) {
-        mutableIntStateOf(pageSize)
+    val searchFocusRequester = remember { FocusRequester() }
+    var searchVisibleLimit by remember(selectedCategory, maxLatencyMs, isSmall, searchQuery) {
+        mutableIntStateOf(searchPageSize)
     }
     var menuTarget by remember { mutableStateOf<Pair<IptvChannel, String>?>(null) }
 
-    LaunchedEffect(pageSize) {
-        if (visibleLimit < pageSize) visibleLimit = pageSize
+    val (displayCategories, categoryMap) = remember(workingChannels) {
+        CatalogData.buildDisplayCategories(workingChannels)
+    }
+    val channelsByCategory = remember(workingChannels, categoryMap) {
+        val grouped = LinkedHashMap<String, MutableList<IptvChannel>>()
+        for (cat in displayCategories) grouped[cat] = ArrayList()
+        for (ch in workingChannels) {
+            val cat = CatalogData.effectiveCategory(ch, categoryMap)
+            grouped.getOrPut(cat) { ArrayList() }.add(ch)
+        }
+        grouped
     }
 
-    val categories = remember(workingChannels) {
-        val counts = LinkedHashMap<String, Int>()
-        for (ch in workingChannels) {
-            counts[ch.category] = (counts[ch.category] ?: 0) + 1
-        }
-        val top = counts.entries.sortedByDescending { it.value }.take(16).map { it.key }
-        listOf("All") + top
+    val categories = remember(displayCategories) {
+        listOf("All") + displayCategories
+    }
+    val activeCategory = if (selectedCategory == "All" || categories.contains(selectedCategory)) {
+        selectedCategory
+    } else {
+        "All"
     }
 
     val trimmedQuery = searchQuery.trim().lowercase()
-    val filtered = remember(workingChannels, selectedCategory, trimmedQuery) {
-        val byCat = if (selectedCategory == "All") workingChannels
-        else workingChannels.filter { it.category == selectedCategory }
-        if (trimmedQuery.isEmpty()) byCat
-        else byCat.filter {
-            it.name.lowercase().contains(trimmedQuery) ||
-                it.category.lowercase().contains(trimmedQuery) ||
-                it.playlistName.lowercase().contains(trimmedQuery)
+    val searchFiltered = remember(workingChannels, activeCategory, categoryMap, trimmedQuery) {
+        if (trimmedQuery.isEmpty()) emptyList()
+        else {
+            val byCat = if (activeCategory == "All") workingChannels
+            else workingChannels.filter { CatalogData.effectiveCategory(it, categoryMap) == activeCategory }
+            byCat.filter {
+                it.name.lowercase().contains(trimmedQuery) ||
+                    it.category.lowercase().contains(trimmedQuery) ||
+                    it.playlistName.lowercase().contains(trimmedQuery)
+            }
         }
     }
 
-    val spacing = if (isSmall) 12.dp else 16.dp
+    val visibleCategoryNames = remember(displayCategories, activeCategory, channelsByCategory) {
+        if (activeCategory == "All") {
+            displayCategories.filter { !channelsByCategory[it].isNullOrEmpty() }
+        } else {
+            if (!channelsByCategory[activeCategory].isNullOrEmpty()) listOf(activeCategory) else emptyList()
+        }
+    }
+
+    val cappedRecent = remember(recentChannels) {
+        recentChannels.take(CatalogData.MAX_RECENT_DISPLAY)
+    }
+
+    val anyPersonalRowVisible = activeCategory == "All" && (
+        (showFavoritesRow && favoriteChannels.isNotEmpty()) ||
+            (showFrequentRow && frequentChannels.isNotEmpty()) ||
+            (showRecentRow && cappedRecent.isNotEmpty())
+        )
+    val anyCategoryRowVisible = showCategoryRows && visibleCategoryNames.isNotEmpty()
+    val allRowsDisabled = !showFavoritesRow && !showFrequentRow && !showRecentRow && !showCategoryRows
 
     Box(modifier = Modifier.fillMaxSize()) {
-    LazyVerticalGrid(
-        columns = GridCells.Fixed(colCount),
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 18.dp),
-        horizontalArrangement = Arrangement.spacedBy(spacing),
-        verticalArrangement = Arrangement.spacedBy(spacing)
-    ) {
-        item(span = { GridItemSpan(colCount) }) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                // YouTube-style top bar with Search + Voice directly on the Main page
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text(
-                            text = "IPTV",
-                            color = CinemaText,
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        val subtitle = buildString {
-                            append("${workingChannels.size} live")
-                            if (maxLatencyMs > 0) append(" · ≤${maxLatencyMs}ms")
-                        }
-                        Text(
-                            text = subtitle,
-                            color = CinemaMuted,
-                            fontSize = 11.sp
-                        )
-                    }
-
-                    TvTextField(
-                        value = searchQuery,
-                        onValueChange = onSearchQueryChange,
-                        placeholder = "Search live channels...",
-                        imeAction = androidx.compose.ui.text.input.ImeAction.Search,
-                        modifier = Modifier.weight(1f)
-                    )
-
-                    if (searchQuery.isNotEmpty()) {
-                        TvActionButton(label = "Clear", onClick = { onSearchQueryChange("") })
-                    }
-                    TvActionButton(label = "Voice", primary = true, onClick = onVoiceSearch)
-                    TvActionButton(label = "Scan", onClick = onRescanAll)
-                    TvActionButton(label = "Playlists", onClick = onOpenPlaylists)
-                }
-
-                if (scanProgress.active) {
-                    ScanProgressBanner(
-                        label = scanProgress.label,
-                        checked = scanProgress.checked,
-                        total = scanProgress.total,
-                        onCancel = onCancelScan
-                    )
-                }
-
-                if (categories.size > 1) {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(categories) { cat ->
-                            TvFilterChip(
-                                label = cat,
-                                selected = cat == selectedCategory,
-                                onClick = { onSelectCategory(cat) }
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp)
+        ) {
+            item(key = "header") {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    // YouTube-style top bar with Search + Voice directly on the Main page
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusGroup(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text(
+                                text = "IPTV",
+                                color = CinemaText,
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.Bold
                             )
+                            val subtitle = buildString {
+                                append("${workingChannels.size} live")
+                                if (maxLatencyMs > 0) append(" · ≤${maxLatencyMs}ms")
+                            }
+                            Text(
+                                text = subtitle,
+                                color = CinemaMuted,
+                                fontSize = 11.sp
+                            )
+                        }
+
+                        TvTextField(
+                            value = searchQuery,
+                            onValueChange = onSearchQueryChange,
+                            placeholder = "Search live channels...",
+                            imeAction = ImeAction.Search,
+                            focusRequester = searchFocusRequester,
+                            modifier = Modifier.weight(1f)
+                        )
+
+                        if (searchQuery.isNotEmpty()) {
+                            TvActionButton(label = "Clear", onClick = { onSearchQueryChange("") })
+                        }
+                        TvActionButton(label = "Voice", primary = true, onClick = onVoiceSearch)
+                        TvActionButton(label = "Scan", onClick = onRescanAll)
+                        TvActionButton(label = "Playlists", onClick = onOpenPlaylists)
+                    }
+
+                    if (scanProgress.active) {
+                        ScanProgressBanner(
+                            label = scanProgress.label,
+                            checked = scanProgress.checked,
+                            total = scanProgress.total,
+                            onCancel = onCancelScan
+                        )
+                    }
+
+                    if (categories.size > 1) {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusGroup()
+                                .focusProperties {
+                                    up = searchFocusRequester
+                                }
+                        ) {
+                            items(categories, key = { "chip_$it" }) { cat ->
+                                TvFilterChip(
+                                    label = cat,
+                                    selected = cat == activeCategory,
+                                    onClick = { onSelectCategory(cat) }
+                                )
+                            }
                         }
                     }
                 }
             }
-        }
 
-        // Cross-playlist Favorites capped strictly to maximum 2 rows (hidden during active search)
-        if (trimmedQuery.isEmpty() && favoriteChannels.isNotEmpty() && selectedCategory == "All") {
-            item(span = { GridItemSpan(colCount) }) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+            if (trimmedQuery.isNotEmpty()) {
+                item(key = "search_header") {
                     Text(
-                        text = "Favorites",
+                        text = "Search Results (${searchFiltered.size})",
                         color = CinemaText,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold
                     )
-                    if (favoriteChannels.size > favCap) {
-                        TvActionButton(label = "View All (${favoriteChannels.size})", onClick = onOpenFavorites)
+                }
+
+                if (searchFiltered.isEmpty()) {
+                    item(key = "search_empty") {
+                        EmptyNoticeCard(
+                            title = "No live channels match \"$searchQuery\"",
+                            message = "Try searching inside Playlists to also find offline or hidden channels.",
+                            actionLabel = "Open Playlists",
+                            onAction = onOpenPlaylists
+                        )
+                    }
+                } else {
+                    val rows = searchFiltered.take(searchVisibleLimit).chunked(colCount)
+                    items(rows.size, key = { idx -> "srow_$idx" }) { rowIdx ->
+                        val rowItems = rows[rowIdx]
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusGroup(),
+                            horizontalArrangement = Arrangement.spacedBy(spacing)
+                        ) {
+                            rowItems.forEach { ch ->
+                                val epg = remember(ch.id, epgMap, nowTick) { CatalogData.findEpgSnapshot(ch, epgMap, nowTick) }
+                                YouTubeChannelCard(
+                                    channel = ch,
+                                    isFavorite = favoriteIds.contains(ch.id),
+                                    epg = epg,
+                                    small = isSmall,
+                                    onWatch = { onWatchChannel(ch) },
+                                    onToggleFavorite = { onToggleFavorite(ch.id) },
+                                    onLongPress = { menuTarget = ch to "working" },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            repeat((colCount - rowItems.size).coerceAtLeast(0)) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+                    if (searchFiltered.size > searchVisibleLimit) {
+                        item(key = "search_more") {
+                            Box(
+                                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                TvActionButton(
+                                    label = "Show More (${searchFiltered.size - searchVisibleLimit} left)",
+                                    onClick = { searchVisibleLimit += searchPageSize }
+                                )
+                            }
+                        }
                     }
                 }
-            }
-            items(favoriteChannels.take(favCap), key = { "fav_${it.id}" }) { ch ->
-                val epg = remember(ch.id, epgMap, nowTick) { CatalogData.findEpgSnapshot(ch, epgMap, nowTick) }
-                YouTubeChannelCard(
-                    channel = ch,
-                    isFavorite = true,
-                    epg = epg,
-                    small = isSmall,
-                    onWatch = { onWatchChannel(ch) },
-                    onToggleFavorite = { onToggleFavorite(ch.id) },
-                    onLongPress = { menuTarget = ch to "fav" }
-                )
-            }
-        }
-
-        // Recently watched capped strictly to maximum 1 row
-        if (trimmedQuery.isEmpty() && recentChannels.isNotEmpty() && selectedCategory == "All") {
-            item(span = { GridItemSpan(colCount) }) {
-                Text(
-                    text = "Recently Watched · Hold OK for options",
-                    color = CinemaText,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(top = 4.dp)
-                )
-            }
-            items(recentChannels.take(recentCap), key = { "rec_${it.id}" }) { ch ->
-                val epg = remember(ch.id, epgMap, nowTick) { CatalogData.findEpgSnapshot(ch, epgMap, nowTick) }
-                YouTubeChannelCard(
-                    channel = ch,
-                    isFavorite = favoriteIds.contains(ch.id),
-                    epg = epg,
-                    small = isSmall,
-                    onWatch = { onWatchChannel(ch) },
-                    onToggleFavorite = { onToggleFavorite(ch.id) },
-                    onLongPress = { menuTarget = ch to "recent" }
-                )
-            }
-        }
-
-        // Frequently watched capped strictly to maximum 1 row
-        if (trimmedQuery.isEmpty() && frequentChannels.isNotEmpty() && selectedCategory == "All") {
-            item(span = { GridItemSpan(colCount) }) {
-                Text(
-                    text = "Frequently Watched · Hold OK for options",
-                    color = CinemaText,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(top = 4.dp)
-                )
-            }
-            items(frequentChannels.take(recentCap), key = { "freq_${it.id}" }) { ch ->
-                val count = watchCounts[ch.id] ?: 0
-                val epg = remember(ch.id, epgMap, nowTick) { CatalogData.findEpgSnapshot(ch, epgMap, nowTick) }
-                YouTubeChannelCard(
-                    channel = ch,
-                    isFavorite = favoriteIds.contains(ch.id),
-                    epg = epg,
-                    small = isSmall,
-                    subtitleExtra = if (count > 0) "${count}× watched" else null,
-                    onWatch = { onWatchChannel(ch) },
-                    onToggleFavorite = { onToggleFavorite(ch.id) },
-                    onLongPress = { menuTarget = ch to "frequent" }
-                )
-            }
-        }
-
-        item(span = { GridItemSpan(colCount) }) {
-            val sectionTitle = when {
-                trimmedQuery.isNotEmpty() -> "Search Results (${filtered.size})"
-                selectedCategory == "All" -> "Working Live Channels"
-                else -> selectedCategory
-            }
-            val metaSuffix = buildString {
-                if (trimmedQuery.isEmpty() && filteredByLanguageCount > 0) append(" · $filteredByLanguageCount filtered by language")
-                if (trimmedQuery.isEmpty() && filteredByLatencyCount > 0) append(" · $filteredByLatencyCount slower hidden")
-                if (trimmedQuery.isEmpty() && hiddenCount > 0) append(" · $hiddenCount offline")
-            }
-            Text(
-                text = sectionTitle + metaSuffix,
-                color = CinemaText,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(top = 4.dp)
-            )
-        }
-
-        if (filtered.isEmpty()) {
-            item(span = { GridItemSpan(colCount) }) {
-                EmptyNoticeCard(
-                    title = when {
-                        trimmedQuery.isNotEmpty() -> "No live channels match \"$searchQuery\""
-                        scanProgress.active -> "Scanning playlists for live channels..."
-                        filteredByLatencyCount > 0 -> "No channels meet your latency limit"
-                        else -> "No working channels ready yet"
-                    },
-                    message = when {
-                        trimmedQuery.isNotEmpty() -> "Try searching inside Playlists to also find offline or hidden channels."
-                        scanProgress.active -> "Fastest working channels appear here first. Live show schedules appear directly on each thumbnail."
-                        filteredByLatencyCount > 0 -> "Adjust your channel latency limit in Settings to display more working channels."
-                        else -> "Scan your playlists or open Playlists to inspect offline streams."
-                    },
-                    actionLabel = when {
-                        trimmedQuery.isNotEmpty() -> "Open Playlists"
-                        scanProgress.active -> null
-                        filteredByLatencyCount > 0 -> "Open Settings"
-                        else -> "Scan playlists"
-                    },
-                    onAction = when {
-                        trimmedQuery.isNotEmpty() -> onOpenPlaylists
-                        scanProgress.active -> null
-                        filteredByLatencyCount > 0 -> onOpenSettings
-                        else -> onRescanAll
+            } else {
+                // 1. Favorites horizontal shelf (ON/OFF in Settings)
+                if (activeCategory == "All" && showFavoritesRow && favoriteChannels.isNotEmpty()) {
+                    item(key = "shelf_favorites") {
+                        HorizontalChannelShelf(
+                            shelfKey = "fav",
+                            title = "Favorites",
+                            channels = favoriteChannels,
+                            favoriteIds = favoriteIds,
+                            epgMap = epgMap,
+                            nowTick = nowTick,
+                            small = isSmall,
+                            cardWidth = cardWidth,
+                            spacing = spacing,
+                            actionLabel = if (favoriteChannels.size > HOME_ROW_INITIAL) "View All (${favoriteChannels.size})" else null,
+                            onAction = if (favoriteChannels.size > HOME_ROW_INITIAL) onOpenFavorites else null,
+                            onWatchChannel = onWatchChannel,
+                            onToggleFavorite = onToggleFavorite,
+                            onLongPress = { ch -> menuTarget = ch to "fav" }
+                        )
                     }
-                )
-            }
-        } else {
-            items(filtered.take(visibleLimit), key = { it.id }) { ch ->
-                val epg = remember(ch.id, epgMap, nowTick) { CatalogData.findEpgSnapshot(ch, epgMap, nowTick) }
-                YouTubeChannelCard(
-                    channel = ch,
-                    isFavorite = favoriteIds.contains(ch.id),
-                    epg = epg,
-                    small = isSmall,
-                    onWatch = { onWatchChannel(ch) },
-                    onToggleFavorite = { onToggleFavorite(ch.id) },
-                    onLongPress = { menuTarget = ch to "working" }
-                )
-            }
+                }
 
-            if (filtered.size > visibleLimit) {
-                item(span = { GridItemSpan(colCount) }) {
-                    Box(
-                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        TvActionButton(
-                            label = "Show More (${filtered.size - visibleLimit} left)",
-                            onClick = { visibleLimit += pageSize }
+                // 2. Frequently Watched horizontal shelf (ON/OFF in Settings)
+                if (activeCategory == "All" && showFrequentRow && frequentChannels.isNotEmpty()) {
+                    item(key = "shelf_frequent") {
+                        HorizontalChannelShelf(
+                            shelfKey = "freq",
+                            title = "Frequently Watched",
+                            subtitle = "Hold OK for options",
+                            channels = frequentChannels,
+                            favoriteIds = favoriteIds,
+                            epgMap = epgMap,
+                            nowTick = nowTick,
+                            small = isSmall,
+                            cardWidth = cardWidth,
+                            spacing = spacing,
+                            subtitleExtraFor = { ch ->
+                                val count = watchCounts[ch.id] ?: 0
+                                if (count > 0) "${count}× watched" else null
+                            },
+                            onWatchChannel = onWatchChannel,
+                            onToggleFavorite = onToggleFavorite,
+                            onLongPress = { ch -> menuTarget = ch to "frequent" }
+                        )
+                    }
+                }
+
+                // 3. Recently Watched horizontal shelf (ON/OFF in Settings, max 10)
+                if (activeCategory == "All" && showRecentRow && cappedRecent.isNotEmpty()) {
+                    item(key = "shelf_recent") {
+                        HorizontalChannelShelf(
+                            shelfKey = "recent",
+                            title = "Recently Watched",
+                            subtitle = "Hold OK for options",
+                            channels = cappedRecent,
+                            favoriteIds = favoriteIds,
+                            epgMap = epgMap,
+                            nowTick = nowTick,
+                            small = isSmall,
+                            cardWidth = cardWidth,
+                            spacing = spacing,
+                            initialLimit = CatalogData.MAX_RECENT_DISPLAY,
+                            onWatchChannel = onWatchChannel,
+                            onToggleFavorite = onToggleFavorite,
+                            onLongPress = { ch -> menuTarget = ch to "recent" }
+                        )
+                    }
+                }
+
+                // 4. Category horizontal shelves (one scrollable row per category; > 10 channels else "Other")
+                if (showCategoryRows) {
+                    if (visibleCategoryNames.isNotEmpty()) {
+                        items(visibleCategoryNames, key = { cat -> "shelf_cat_$cat" }) { cat ->
+                            val catChannels = channelsByCategory[cat].orEmpty()
+                            HorizontalChannelShelf(
+                                shelfKey = "cat_$cat",
+                                title = cat,
+                                channels = catChannels,
+                                favoriteIds = favoriteIds,
+                                epgMap = epgMap,
+                                nowTick = nowTick,
+                                small = isSmall,
+                                cardWidth = cardWidth,
+                                spacing = spacing,
+                                onWatchChannel = onWatchChannel,
+                                onToggleFavorite = onToggleFavorite,
+                                onLongPress = { ch -> menuTarget = ch to "working" }
+                            )
+                        }
+                    } else if (!anyPersonalRowVisible) {
+                        item(key = "empty_home") {
+                            EmptyNoticeCard(
+                                title = when {
+                                    scanProgress.active -> "Scanning playlists for live channels..."
+                                    filteredByLatencyCount > 0 -> "No channels meet your latency limit"
+                                    else -> "No working channels ready yet"
+                                },
+                                message = when {
+                                    scanProgress.active -> "Fastest working channels appear here first. Live show schedules appear directly on each thumbnail."
+                                    filteredByLatencyCount > 0 -> "Adjust your channel latency limit in Settings to display more working channels."
+                                    else -> "Scan your playlists or open Playlists to inspect offline streams."
+                                },
+                                actionLabel = when {
+                                    scanProgress.active -> null
+                                    filteredByLatencyCount > 0 -> "Open Settings"
+                                    else -> "Scan playlists"
+                                },
+                                onAction = when {
+                                    scanProgress.active -> null
+                                    filteredByLatencyCount > 0 -> onOpenSettings
+                                    else -> onRescanAll
+                                }
+                            )
+                        }
+                    }
+                } else if (allRowsDisabled || (!anyPersonalRowVisible && !anyCategoryRowVisible)) {
+                    item(key = "rows_hidden") {
+                        EmptyNoticeCard(
+                            title = if (allRowsDisabled) "All Home rows are turned off" else "No channels to show in enabled rows",
+                            message = "Turn on Favorites, Frequently Watched, Recently Watched, or Category Rows in Settings.",
+                            actionLabel = "Open Settings",
+                            onAction = onOpenSettings
+                        )
+                    }
+                }
+
+                // Compact footer summary when channels are filtered/offline
+                if (workingChannels.isNotEmpty() && (filteredByLanguageCount > 0 || filteredByLatencyCount > 0 || hiddenCount > 0)) {
+                    item(key = "footer_meta") {
+                        val meta = buildString {
+                            if (filteredByLanguageCount > 0) append("$filteredByLanguageCount filtered by language")
+                            if (filteredByLatencyCount > 0) {
+                                if (isNotEmpty()) append(" · ")
+                                append("$filteredByLatencyCount slower hidden")
+                            }
+                            if (hiddenCount > 0) {
+                                if (isNotEmpty()) append(" · ")
+                                append("$hiddenCount offline in Playlists")
+                            }
+                        }
+                        Text(
+                            text = meta,
+                            color = CinemaMuted,
+                            fontSize = 11.sp,
+                            modifier = Modifier.padding(top = 4.dp, bottom = 6.dp)
                         )
                     }
                 }
             }
         }
+
+        menuTarget?.let { (ch, source) ->
+            ChannelActionDialog(
+                channel = ch,
+                isFavorite = favoriteIds.contains(ch.id),
+                onPlay = { onWatchChannel(ch) },
+                onToggleFavorite = { onToggleFavorite(ch.id) },
+                onRemoveRecent = if (source == "recent") ({ onRemoveRecent(ch.id) }) else null,
+                onRemoveFrequent = if (source == "frequent") ({ onRemoveFrequent(ch.id) }) else null,
+                onHide = { onHideChannel(ch.id) },
+                onDismiss = { menuTarget = null }
+            )
+        }
+    }
+}
+
+@Composable
+private fun HorizontalChannelShelf(
+    shelfKey: String,
+    title: String,
+    subtitle: String? = null,
+    channels: List<IptvChannel>,
+    favoriteIds: Set<String>,
+    epgMap: Map<String, List<EpgProgram>>,
+    nowTick: Long,
+    small: Boolean,
+    cardWidth: Dp,
+    spacing: Dp,
+    initialLimit: Int = HOME_ROW_INITIAL,
+    stepSize: Int = HOME_ROW_STEP,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+    subtitleExtraFor: ((IptvChannel) -> String?)? = null,
+    onWatchChannel: (IptvChannel) -> Unit,
+    onToggleFavorite: (String) -> Unit,
+    onLongPress: (IptvChannel) -> Unit
+) {
+    val rowState = rememberLazyListState()
+    var limit by remember(shelfKey) { mutableIntStateOf(initialLimit) }
+
+    val effectiveLimit = limit.coerceAtMost(channels.size)
+    val hasMore = effectiveLimit < channels.size
+    val remaining = (channels.size - effectiveLimit).coerceAtLeast(0)
+    val nextBatch = stepSize.coerceAtMost(remaining)
+    val visibleChannels = remember(channels, effectiveLimit) {
+        channels.take(effectiveLimit)
     }
 
-    menuTarget?.let { (ch, source) ->
-        ChannelActionDialog(
-            channel = ch,
-            isFavorite = favoriteIds.contains(ch.id),
-            onPlay = { onWatchChannel(ch) },
-            onToggleFavorite = { onToggleFavorite(ch.id) },
-            onRemoveRecent = if (source == "recent") ({ onRemoveRecent(ch.id) }) else null,
-            onRemoveFrequent = if (source == "frequent") ({ onRemoveFrequent(ch.id) }) else null,
-            onHide = { onHideChannel(ch.id) },
-            onDismiss = { menuTarget = null }
-        )
+    // Automatically append +10 more channels when scrolling near the right edge
+    val shouldLoadMore by remember(hasMore, effectiveLimit) {
+        derivedStateOf {
+            if (!hasMore) return@derivedStateOf false
+            val lastVisible = rowState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+            lastVisible >= (effectiveLimit - 3).coerceAtLeast(0)
+        }
     }
+
+    LaunchedEffect(shouldLoadMore, effectiveLimit, channels.size) {
+        if (shouldLoadMore && limit < channels.size) {
+            limit = (limit + stepSize).coerceAtMost(channels.size)
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = title,
+                    color = CinemaText,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = if (hasMore) "$effectiveLimit of ${channels.size}" else "${channels.size}",
+                    color = CinemaMuted,
+                    fontSize = 11.sp
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = "· $subtitle",
+                        color = CinemaMuted,
+                        fontSize = 11.sp
+                    )
+                }
+            }
+            if (actionLabel != null && onAction != null) {
+                TvActionButton(label = actionLabel, onClick = onAction)
+            }
+        }
+
+        LazyRow(
+            state = rowState,
+            modifier = Modifier
+                .fillMaxWidth()
+                .focusGroup(),
+            horizontalArrangement = Arrangement.spacedBy(spacing)
+        ) {
+            items(visibleChannels, key = { "${shelfKey}_${it.id}" }) { ch ->
+                val epg = remember(ch.id, epgMap, nowTick) { CatalogData.findEpgSnapshot(ch, epgMap, nowTick) }
+                YouTubeChannelCard(
+                    channel = ch,
+                    isFavorite = favoriteIds.contains(ch.id),
+                    epg = epg,
+                    small = small,
+                    subtitleExtra = subtitleExtraFor?.invoke(ch),
+                    onWatch = { onWatchChannel(ch) },
+                    onToggleFavorite = { onToggleFavorite(ch.id) },
+                    onLongPress = { onLongPress(ch) },
+                    modifier = Modifier.width(cardWidth)
+                )
+            }
+
+            if (hasMore) {
+                item(key = "${shelfKey}_more") {
+                    LoadMoreShelfCard(
+                        width = cardWidth,
+                        small = small,
+                        nextBatch = nextBatch,
+                        remaining = remaining,
+                        onClick = { limit = (limit + stepSize).coerceAtMost(channels.size) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LoadMoreShelfCard(
+    width: Dp,
+    small: Boolean,
+    nextBatch: Int,
+    remaining: Int,
+    onClick: () -> Unit
+) {
+    var focused by remember { mutableStateOf(false) }
+    val cornerRadius = if (small) 10.dp else 12.dp
+
+    Box(
+        modifier = Modifier
+            .width(width)
+            .aspectRatio(16f / 9f)
+            .graphicsLayer {
+                val s = if (focused) 1.03f else 1f
+                scaleX = s
+                scaleY = s
+            }
+            .clip(RoundedCornerShape(cornerRadius))
+            .background(if (focused) Color(0xFF232330) else CinemaSurface)
+            .border(
+                width = if (focused) 2.dp else 1.dp,
+                color = if (focused) Color.White else Color.White.copy(alpha = 0.14f),
+                shape = RoundedCornerShape(cornerRadius)
+            )
+            .onFocusChanged { focused = it.isFocused }
+            .focusable()
+            .clickable(onClick = onClick)
+            .padding(14.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = "+$nextBatch More",
+                color = if (focused) Color.White else CinemaRed,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center
+            )
+            Text(
+                text = "$remaining left in row",
+                color = CinemaMuted,
+                fontSize = 11.sp,
+                textAlign = TextAlign.Center
+            )
+        }
     }
 }
 
@@ -372,59 +662,59 @@ fun FavoritesIptvScreen(
     var menuTarget by remember { mutableStateOf<IptvChannel?>(null) }
 
     Box(modifier = Modifier.fillMaxSize()) {
-    LazyVerticalGrid(
-        columns = GridCells.Fixed(colCount),
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 18.dp),
-        horizontalArrangement = Arrangement.spacedBy(spacing),
-        verticalArrangement = Arrangement.spacedBy(spacing)
-    ) {
-        item(span = { GridItemSpan(colCount) }) {
-            Column {
-                Text(
-                    text = "Favorites",
-                    color = CinemaText,
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = "Starred channels from any standard playlist. Hold OK on any channel to manage it.",
-                    color = CinemaMuted,
-                    fontSize = 12.sp
-                )
-            }
-        }
-        if (favoriteChannels.isEmpty()) {
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(colCount),
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 18.dp),
+            horizontalArrangement = Arrangement.spacedBy(spacing),
+            verticalArrangement = Arrangement.spacedBy(spacing)
+        ) {
             item(span = { GridItemSpan(colCount) }) {
-                EmptyNoticeCard(
-                    title = "No favorites yet",
-                    message = "Hold OK on any channel on Home to add it to Favorites."
-                )
+                Column {
+                    Text(
+                        text = "Favorites",
+                        color = CinemaText,
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Starred channels from any standard playlist. Hold OK on any channel to manage it.",
+                        color = CinemaMuted,
+                        fontSize = 12.sp
+                    )
+                }
             }
-        } else {
-            items(favoriteChannels, key = { it.id }) { ch ->
-                YouTubeChannelCard(
-                    channel = ch,
-                    isFavorite = true,
-                    epg = CatalogData.findEpgSnapshot(ch, epgMap, nowTick),
-                    small = isSmall,
-                    onWatch = { onWatchChannel(ch) },
-                    onToggleFavorite = { onToggleFavorite(ch.id) },
-                    onLongPress = { menuTarget = ch }
-                )
+            if (favoriteChannels.isEmpty()) {
+                item(span = { GridItemSpan(colCount) }) {
+                    EmptyNoticeCard(
+                        title = "No favorites yet",
+                        message = "Hold OK on any channel on Home to add it to Favorites."
+                    )
+                }
+            } else {
+                items(favoriteChannels, key = { it.id }) { ch ->
+                    YouTubeChannelCard(
+                        channel = ch,
+                        isFavorite = true,
+                        epg = CatalogData.findEpgSnapshot(ch, epgMap, nowTick),
+                        small = isSmall,
+                        onWatch = { onWatchChannel(ch) },
+                        onToggleFavorite = { onToggleFavorite(ch.id) },
+                        onLongPress = { menuTarget = ch }
+                    )
+                }
             }
         }
-    }
 
-    menuTarget?.let { ch ->
-        ChannelActionDialog(
-            channel = ch,
-            isFavorite = true,
-            onPlay = { onWatchChannel(ch) },
-            onToggleFavorite = { onToggleFavorite(ch.id) },
-            onHide = { onHideChannel(ch.id) },
-            onDismiss = { menuTarget = null }
-        )
-    }
+        menuTarget?.let { ch ->
+            ChannelActionDialog(
+                channel = ch,
+                isFavorite = true,
+                onPlay = { onWatchChannel(ch) },
+                onToggleFavorite = { onToggleFavorite(ch.id) },
+                onHide = { onHideChannel(ch.id) },
+                onDismiss = { menuTarget = null }
+            )
+        }
     }
 }
