@@ -33,6 +33,7 @@ const STORAGE = {
   watchCounts: 'iptv_watch_counts_v1',
   hidden: 'iptv_hidden_ids_v1',
   languages: 'iptv_selected_languages_v1',
+  languagesConfigured: 'iptv_selected_languages_configured_v1',
   epg: 'cinemahub_iptv_epg_v1',
   scanMode: 'iptv_scan_mode_v1',
   scanIntervalDays: 'iptv_scan_interval_days_v1',
@@ -158,9 +159,11 @@ export function useIptvStore() {
   const [hiddenIds, setHiddenIds] = useState<string[]>(() =>
     readJson<string[]>(STORAGE.hidden, [])
   );
-  const [selectedLanguages, setSelectedLanguages] = useState<string[]>(() =>
-    readJson<string[]>(STORAGE.languages, [])
-  );
+  const [selectedLanguages, setSelectedLanguages] = useState<string[]>(() => {
+    const configured = readJson<boolean>(STORAGE.languagesConfigured, false);
+    if (!configured) return ['Bangla', 'Hindi'];
+    return readJson<string[]>(STORAGE.languages, ['Bangla', 'Hindi']);
+  });
   const [epgMap, setEpgMap] = useState<EpgMap>(() =>
     readJson<EpgMap>(STORAGE.epg, {})
   );
@@ -1088,12 +1091,14 @@ export function useIptvStore() {
   }, []);
 
   const toggleLanguage = useCallback((lang: string) => {
+    writeJson(STORAGE.languagesConfigured, true);
     setSelectedLanguages((prev) =>
       prev.includes(lang) ? prev.filter((l) => l !== lang) : [...prev, lang]
     );
   }, []);
 
   const clearLanguages = useCallback(() => {
+    writeJson(STORAGE.languagesConfigured, true);
     setSelectedLanguages([]);
   }, []);
 

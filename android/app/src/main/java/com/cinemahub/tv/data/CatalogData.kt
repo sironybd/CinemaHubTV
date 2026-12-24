@@ -8,6 +8,7 @@ import java.util.Locale
 object CatalogData {
     const val MIN_CATEGORY_CHANNELS = 11 // Strictly more than 10 channels to be its own category; else "Other"
     const val MAX_RECENT_DISPLAY = 10    // Show at most 10 recently watched channels
+    val DEFAULT_SELECTED_LANGUAGES: Set<String> = setOf("Bangla", "Hindi")
 
     fun buildDisplayCategories(channels: List<IptvChannel>): Pair<List<String>, Map<String, String>> {
         val rawCounts = HashMap<String, Int>()

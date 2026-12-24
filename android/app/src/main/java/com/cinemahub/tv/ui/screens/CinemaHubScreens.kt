@@ -115,7 +115,7 @@ fun CinemaHubApp(
     var recentIds by remember { mutableStateOf<List<String>>(emptyList()) }
     var watchCounts by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var hiddenIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var selectedLanguages by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var selectedLanguages by remember { mutableStateOf(CatalogData.DEFAULT_SELECTED_LANGUAGES) }
     var epgMap by remember { mutableStateOf<Map<String, List<EpgProgram>>>(emptyMap()) }
     var scanProgress by remember { mutableStateOf(ScanProgress()) }
     var stdScanJob by remember { mutableStateOf<Job?>(null) }

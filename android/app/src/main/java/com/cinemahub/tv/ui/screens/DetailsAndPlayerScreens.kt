@@ -44,6 +44,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -234,12 +235,16 @@ fun IptvPlayerScreen(
             if (step4Mode != "none") add(4)
         }
     }
+    val currentEnabledSteps by rememberUpdatedState(enabledSteps)
+    val currentStep2Mode by rememberUpdatedState(step2Mode)
+    val currentStep3Mode by rememberUpdatedState(step3Mode)
+    val currentStep4Mode by rememberUpdatedState(step4Mode)
 
     fun modeForStep(step: Int): String = when (step) {
         1 -> "menu"
-        2 -> step2Mode
-        3 -> step3Mode
-        4 -> step4Mode
+        2 -> currentStep2Mode
+        3 -> currentStep3Mode
+        4 -> currentStep4Mode
         else -> "none"
     }
 
@@ -314,34 +319,35 @@ fun IptvPlayerScreen(
     }
 
     val activeStripChannels = when (activeMode) {
-        "recent" -> recentStripChannels
-        "frequent" -> frequentStripChannels
-        "favorite" -> favoriteStripChannels
-        "category" -> categoryChannels
-        "all" -> orderedByCategory
+        "recent" -> if (recentStripChannels.isNotEmpty()) recentStripChannels else listOf(currentChannel)
+        "frequent" -> if (frequentStripChannels.isNotEmpty()) frequentStripChannels else listOf(currentChannel)
+        "favorite" -> if (favoriteStripChannels.isNotEmpty()) favoriteStripChannels else listOf(currentChannel)
+        "category" -> if (categoryChannels.isNotEmpty()) categoryChannels else listOf(currentChannel)
+        "all" -> if (orderedByCategory.isNotEmpty()) orderedByCategory else listOf(currentChannel)
         else -> emptyList()
     }
 
     val activeStripIdx = remember(activeStripChannels, currentChannel.id, activeMode, activeRecentIdx) {
-        if (activeMode == "recent") activeRecentIdx
+        if (activeMode == "recent") activeRecentIdx.coerceIn(0, (activeStripChannels.size - 1).coerceAtLeast(0))
         else activeStripChannels.indexOfFirst { it.id == currentChannel.id }.coerceAtLeast(0)
     }
 
-    // Centered sliding window (max 33 rendered cards) so Favorites & All Channels open instantly
+    // Centered sliding window (max 33 rendered cards) computed atomically so mode changes can never throw
     val windowSize = STRIP_WINDOW_RADIUS * 2 + 1
-    val windowStart = remember(activeStripChannels.size, activeStripIdx, activeMode) {
+    val (windowStart, windowedStripChannels) = remember(activeStripChannels, activeStripIdx, activeMode) {
         val total = activeStripChannels.size
-        if (total <= windowSize) 0
-        else (activeStripIdx - STRIP_WINDOW_RADIUS).coerceIn(0, total - windowSize)
+        if (total == 0) {
+            0 to emptyList()
+        } else if (total <= windowSize) {
+            0 to activeStripChannels
+        } else {
+            val safeIdx = activeStripIdx.coerceIn(0, total - 1)
+            val start = (safeIdx - STRIP_WINDOW_RADIUS).coerceIn(0, total - windowSize)
+            val end = (start + windowSize).coerceAtMost(total)
+            start to activeStripChannels.subList(start, end)
+        }
     }
-    val windowEnd = remember(activeStripChannels.size, windowStart) {
-        (windowStart + windowSize).coerceAtMost(activeStripChannels.size)
-    }
-    val windowedStripChannels = remember(activeStripChannels, windowStart, windowEnd) {
-        if (activeStripChannels.isEmpty()) emptyList()
-        else activeStripChannels.subList(windowStart, windowEnd)
-    }
-    val localActiveIdx = (activeStripIdx - windowStart).coerceAtLeast(0)
+    val localActiveIdx = (activeStripIdx - windowStart).coerceIn(0, (windowedStripChannels.size - 1).coerceAtLeast(0))
 
     val activeAllIdx = remember(orderedByCategory, currentChannel.id) {
         orderedByCategory.indexOfFirst { it.id == currentChannel.id }.coerceAtLeast(0)
@@ -882,13 +888,29 @@ fun IptvPlayerScreen(
         }
     }
 
-    // Focus management
+    // Keep root focus active on launch so the first Down/Left/Right key press always works immediately
+    LaunchedEffect(Unit) {
+        runCatching { rootFocus.requestFocus() }
+        delay(80)
+        if (downStep != 1) runCatching { rootFocus.requestFocus() }
+    }
+
+    // Ensure downStep stays within currently enabled steps if Settings changed
+    LaunchedEffect(enabledSteps) {
+        if (downStep > 0 && !enabledSteps.contains(downStep)) {
+            downStep = enabledSteps.lastOrNull() ?: 0
+        }
+    }
+
+    // Focus management across steps (immediate + post-composition fallback so focus never drops)
     LaunchedEffect(downStep) {
-        delay(50)
         if (downStep == 1) {
+            delay(50)
             runCatching { firstControlFocus.requestFocus() }
         } else {
             runCatching { rootFocus.requestFocus() }
+            delay(60)
+            if (downStep != 1) runCatching { rootFocus.requestFocus() }
         }
     }
 
@@ -1015,28 +1037,39 @@ fun IptvPlayerScreen(
                         when (downStep) {
                             0 -> true
                             1 -> {
+                                runCatching { rootFocus.requestFocus() }
                                 downStep = 0
+                                if (pendingChannel != null) pendingKeepStep = 0
                                 true
                             }
                             else -> {
-                                val pos = enabledSteps.indexOf(downStep)
-                                downStep = if (pos > 0) enabledSteps[pos - 1] else 0
+                                val steps = currentEnabledSteps
+                                val pos = steps.indexOf(downStep)
+                                val nextStep = if (pos > 0) steps[pos - 1] else 0
+                                if (nextStep != 1) runCatching { rootFocus.requestFocus() }
+                                downStep = nextStep
+                                if (pendingChannel != null) pendingKeepStep = nextStep
                                 true
                             }
                         }
                     }
                     KeyEvent.KEYCODE_DPAD_DOWN -> {
                         zapToastVisible = false
+                        val steps = currentEnabledSteps
                         if (downStep == 0) {
                             downStep = 1
+                            if (pendingChannel != null) pendingKeepStep = 1
                         } else {
-                            val pos = enabledSteps.indexOf(downStep)
-                            if (pos >= 0 && pos < enabledSteps.lastIndex) {
-                                val nextStep = enabledSteps[pos + 1]
+                            val pos = steps.indexOf(downStep)
+                            val nextStep = if (pos >= 0 && pos < steps.lastIndex) steps[pos + 1] else downStep
+                            if (nextStep != downStep) {
+                                // Grab rootFocus BEFORE Step 1 exits composition so D-pad events never drop
+                                runCatching { rootFocus.requestFocus() }
                                 if (modeForStep(nextStep) == "category") {
                                     stripCategory = CatalogData.effectiveCategory(currentChannel, displayCategoryMap)
                                 }
                                 downStep = nextStep
+                                if (pendingChannel != null) pendingKeepStep = nextStep
                             }
                         }
                         true
@@ -1541,7 +1574,7 @@ fun IptvPlayerScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        itemsIndexed(windowedStripChannels, key = { _, ch -> "${activeMode}_${ch.id}" }) { localIdx, ch ->
+                        itemsIndexed(windowedStripChannels, key = { _, ch -> "s${downStep}_${activeMode}_${ch.id}" }) { localIdx, ch ->
                             val globalIdx = windowStart + localIdx
                             val isRunning = ch.id == currentChannel.id
                             val badge = when (activeMode) {
@@ -1597,7 +1630,7 @@ fun IptvPlayerScreen(
                     }
                 }
 
-                // Dynamic step indicator bar showing only enabled steps
+                // Dynamic step indicator bar showing step number & active mode
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
                     horizontalArrangement = Arrangement.Center,
@@ -1605,7 +1638,7 @@ fun IptvPlayerScreen(
                 ) {
                     enabledSteps.forEach { stepNum ->
                         val active = downStep == stepNum
-                        val label = modeTitle(modeForStep(stepNum))
+                        val label = "$stepNum · ${modeTitle(modeForStep(stepNum))}"
                         Row(
                             modifier = Modifier
                                 .padding(horizontal = 8.dp)
@@ -1614,7 +1647,9 @@ fun IptvPlayerScreen(
                                     if (modeForStep(stepNum) == "category") {
                                         stripCategory = CatalogData.effectiveCategory(currentChannel, displayCategoryMap)
                                     }
+                                    if (stepNum != 1) runCatching { rootFocus.requestFocus() }
                                     downStep = stepNum
+                                    if (pendingChannel != null) pendingKeepStep = stepNum
                                     interactionTick++
                                 }
                                 .padding(horizontal = 6.dp, vertical = 2.dp),

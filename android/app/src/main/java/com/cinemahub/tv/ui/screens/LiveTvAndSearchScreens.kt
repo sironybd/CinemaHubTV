@@ -26,6 +26,9 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -72,103 +75,203 @@ internal fun TvTextField(
     imeAction: ImeAction = ImeAction.Done,
     focusRequester: FocusRequester = remember { FocusRequester() },
     accent: Color = CinemaRed,
+    requireClickToActivate: Boolean = true,
     onImeAction: (() -> Unit)? = null
 ) {
     val keyboardController = LocalSoftwareKeyboardController.current
+    val editFocusRequester = remember { FocusRequester() }
     var focused by remember { mutableStateOf(false) }
+    var isEditing by remember { mutableStateOf(!requireClickToActivate) }
+    var sawEditFocus by remember { mutableStateOf(false) }
+    var restoreFocusOnExit by remember { mutableStateOf(false) }
 
+    LaunchedEffect(isEditing) {
+        if (!requireClickToActivate) return@LaunchedEffect
+        if (isEditing) {
+            sawEditFocus = false
+            kotlinx.coroutines.delay(30)
+            runCatching { editFocusRequester.requestFocus() }
+            keyboardController?.show()
+        } else {
+            keyboardController?.hide()
+            if (restoreFocusOnExit) {
+                restoreFocusOnExit = false
+                kotlinx.coroutines.delay(30)
+                runCatching { focusRequester.requestFocus() }
+            }
+        }
+    }
+
+    val activeHighlight = focused || isEditing
     val scale by animateFloatAsState(
-        targetValue = if (focused) 1.018f else 1f,
-        animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
+        targetValue = if (activeHighlight) 1.015f else 1f,
+        animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
         label = "field_scale"
     )
     val bgColor by animateColorAsState(
-        targetValue = if (focused) Color(0xFF262634) else Color(0xFF101016),
-        animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
+        targetValue = if (isEditing) Color(0xFF282834) else if (focused) Color(0xFF22222D) else Color(0xFF101016),
+        animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
         label = "field_bg"
     )
     val borderColor by animateColorAsState(
-        targetValue = if (focused) Color.White else Color.White.copy(alpha = 0.20f),
-        animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
+        targetValue = when {
+            isEditing -> Color.White
+            focused -> Color(0xFFF1F1F1)
+            else -> Color.White.copy(alpha = 0.20f)
+        },
+        animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
         label = "field_border"
     )
     val haloColor by animateColorAsState(
-        targetValue = if (focused) accent.copy(alpha = 0.42f) else Color.Transparent,
-        animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
+        targetValue = if (isEditing) accent.copy(alpha = 0.42f) else if (focused) Color.White.copy(alpha = 0.14f) else Color.Transparent,
+        animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
         label = "field_halo"
     )
 
-    // Single focus node (BasicTextField directly with decorationBox) prevents D-pad double-focus & Up/Down traps
-    BasicTextField(
-        value = value,
-        onValueChange = onValueChange,
-        singleLine = true,
-        textStyle = TextStyle(
-            color = if (focused) Color.White else CinemaText,
-            fontSize = 14.sp,
-            fontWeight = if (focused) FontWeight.Medium else FontWeight.Normal
-        ),
-        cursorBrush = SolidColor(Color.White),
-        visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
-        keyboardOptions = KeyboardOptions(imeAction = imeAction),
-        keyboardActions = KeyboardActions(
-            onSearch = {
-                keyboardController?.hide()
-                onImeAction?.invoke()
-            },
-            onDone = {
-                keyboardController?.hide()
-                onImeAction?.invoke()
-            }
-        ),
-        modifier = modifier
-            .zIndex(if (focused) 3f else 0f)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-            .focusRequester(focusRequester)
-            .onFocusChanged { focused = it.isFocused }
-            .onPreviewKeyEvent { keyEvent ->
-                val native = keyEvent.nativeKeyEvent
-                if (native.action == KeyEvent.ACTION_UP &&
-                    (native.keyCode == KeyEvent.KEYCODE_DPAD_CENTER || native.keyCode == KeyEvent.KEYCODE_ENTER)
-                ) {
-                    keyboardController?.show()
-                }
-                false
-            },
-        decorationBox = { innerTextField ->
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(haloColor)
-                    .padding(if (focused) 3.dp else 0.dp)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(bgColor)
-                    .border(
-                        width = if (focused) 2.5.dp else 1.2.dp,
-                        color = borderColor,
-                        shape = RoundedCornerShape(9.dp)
-                    )
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                contentAlignment = Alignment.CenterStart
-            ) {
-                if (value.isEmpty()) {
-                    Text(
-                        text = placeholder,
-                        color = if (focused) Color(0xFFD6D6E2) else Color(0xFF8C8C9A),
-                        fontSize = 13.sp,
-                        fontWeight = if (focused) FontWeight.Medium else FontWeight.Normal,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                innerTextField()
-            }
+    if (requireClickToActivate && !isEditing) {
+        // Inactive focusable display box: moving D-pad focus here highlights it without opening the keyboard
+        val displayText = when {
+            value.isEmpty() -> placeholder
+            password -> "•".repeat(value.length)
+            else -> value
         }
-    )
+        Box(
+            modifier = modifier
+                .zIndex(if (focused) 3f else 0f)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                }
+                .focusRequester(focusRequester)
+                .onFocusChanged { focused = it.isFocused }
+                .focusable()
+                .clickable { isEditing = true }
+                .clip(RoundedCornerShape(10.dp))
+                .background(haloColor)
+                .padding(2.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(bgColor)
+                .border(
+                    width = if (focused) 2.dp else 1.2.dp,
+                    color = borderColor,
+                    shape = RoundedCornerShape(8.dp)
+                )
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            Text(
+                text = displayText,
+                color = if (value.isEmpty()) {
+                    if (focused) Color(0xFFE4E4EE) else Color(0xFF8C8C9A)
+                } else {
+                    if (focused) Color.White else CinemaText
+                },
+                fontSize = 13.5.sp,
+                fontWeight = if (focused) FontWeight.Medium else FontWeight.Normal,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    } else {
+        // Active input field: mounted only after the user explicitly clicks / presses OK
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            singleLine = true,
+            textStyle = TextStyle(
+                color = Color.White,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium
+            ),
+            cursorBrush = SolidColor(Color.White),
+            visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
+            keyboardOptions = KeyboardOptions(imeAction = imeAction),
+            keyboardActions = KeyboardActions(
+                onSearch = {
+                    keyboardController?.hide()
+                    if (requireClickToActivate) {
+                        restoreFocusOnExit = true
+                        isEditing = false
+                    }
+                    onImeAction?.invoke()
+                },
+                onDone = {
+                    keyboardController?.hide()
+                    if (requireClickToActivate) {
+                        restoreFocusOnExit = true
+                        isEditing = false
+                    }
+                    onImeAction?.invoke()
+                }
+            ),
+            modifier = modifier
+                .zIndex(3f)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                }
+                .focusRequester(if (requireClickToActivate) editFocusRequester else focusRequester)
+                .onFocusChanged { state ->
+                    focused = state.isFocused
+                    if (requireClickToActivate) {
+                        if (state.isFocused) {
+                            sawEditFocus = true
+                        } else if (sawEditFocus) {
+                            keyboardController?.hide()
+                            isEditing = false
+                        }
+                    }
+                }
+                .onPreviewKeyEvent { keyEvent ->
+                    val native = keyEvent.nativeKeyEvent
+                    if (requireClickToActivate && native.action == KeyEvent.ACTION_DOWN) {
+                        if (native.keyCode == KeyEvent.KEYCODE_BACK) {
+                            keyboardController?.hide()
+                            restoreFocusOnExit = true
+                            isEditing = false
+                            return@onPreviewKeyEvent true
+                        }
+                        if (native.keyCode == KeyEvent.KEYCODE_DPAD_UP || native.keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
+                            keyboardController?.hide()
+                            restoreFocusOnExit = false
+                            isEditing = false
+                            return@onPreviewKeyEvent false
+                        }
+                    }
+                    false
+                },
+            decorationBox = { innerTextField ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(haloColor)
+                        .padding(2.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(bgColor)
+                        .border(
+                            width = 2.dp,
+                            color = borderColor,
+                            shape = RoundedCornerShape(8.dp)
+                        )
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    if (value.isEmpty()) {
+                        Text(
+                            text = placeholder,
+                            color = Color(0xFFD6D6E2),
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    innerTextField()
+                }
+            }
+        )
+    }
 }
 
 @Composable

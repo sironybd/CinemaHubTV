@@ -210,7 +210,7 @@ fun HomeIptvScreen(
                         TvTextField(
                             value = searchQuery,
                             onValueChange = onSearchQueryChange,
-                            placeholder = "Search live channels...",
+                            placeholder = "Press OK to search live channels...",
                             imeAction = ImeAction.Search,
                             focusRequester = searchFocusRequester,
                             modifier = Modifier.weight(1f)
@@ -412,22 +412,24 @@ fun HomeIptvScreen(
                             EmptyNoticeCard(
                                 title = when {
                                     scanProgress.active -> "Scanning playlists for live channels..."
+                                    filteredByLanguageCount > 0 -> "No channels match your selected languages"
                                     filteredByLatencyCount > 0 -> "No channels meet your latency limit"
                                     else -> "No working channels ready yet"
                                 },
                                 message = when {
                                     scanProgress.active -> "Fastest working channels appear here first. Live show schedules appear directly on each thumbnail."
+                                    filteredByLanguageCount > 0 -> "Open Settings → Languages to include more languages or show All Languages."
                                     filteredByLatencyCount > 0 -> "Adjust your channel latency limit in Settings to display more working channels."
                                     else -> "Scan your playlists or open Playlists to inspect offline streams."
                                 },
                                 actionLabel = when {
                                     scanProgress.active -> null
-                                    filteredByLatencyCount > 0 -> "Open Settings"
+                                    filteredByLanguageCount > 0 || filteredByLatencyCount > 0 -> "Open Settings"
                                     else -> "Scan playlists"
                                 },
                                 onAction = when {
                                     scanProgress.active -> null
-                                    filteredByLatencyCount > 0 -> onOpenSettings
+                                    filteredByLanguageCount > 0 || filteredByLatencyCount > 0 -> onOpenSettings
                                     else -> onRescanAll
                                 }
                             )

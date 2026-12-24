@@ -24,6 +24,7 @@ class PreferencesRepository(private val context: Context) {
         val watchCounts = stringPreferencesKey("std_watch_counts_json")
         val hiddenIds = stringPreferencesKey("std_hidden_ids_json")
         val selectedLanguages = stringPreferencesKey("std_selected_languages_json")
+        val languagesConfigured = booleanPreferencesKey("std_selected_languages_configured_v1")
         val autoScan = booleanPreferencesKey("auto_scan_launch")
         val scanMode = stringPreferencesKey("scan_mode")
         val scanIntervalDays = intPreferencesKey("scan_interval_days")
@@ -322,12 +323,19 @@ class PreferencesRepository(private val context: Context) {
     }
 
     suspend fun loadSelectedLanguages(): Set<String> {
-        val raw = context.iptvDataStore.data.map { it[Keys.selectedLanguages] }.first() ?: return emptySet()
+        val prefs = context.iptvDataStore.data.first()
+        val configured = prefs[Keys.languagesConfigured] ?: false
+        val raw = prefs[Keys.selectedLanguages]
+        if (!configured && raw == null) return CatalogData.DEFAULT_SELECTED_LANGUAGES
+        if (raw == null) return CatalogData.DEFAULT_SELECTED_LANGUAGES
         return decodeStringList(raw).toSet()
     }
 
     suspend fun saveSelectedLanguages(langs: Set<String>) {
-        context.iptvDataStore.edit { it[Keys.selectedLanguages] = encodeStringList(langs.toList()) }
+        context.iptvDataStore.edit {
+            it[Keys.selectedLanguages] = encodeStringList(langs.toList())
+            it[Keys.languagesConfigured] = true
+        }
     }
 
     suspend fun loadFileChannels(scope: PlaylistScope): List<IptvChannel> {

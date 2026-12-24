@@ -270,19 +270,19 @@ export function WatchView({
   const activeStripChannels = useMemo(() => {
     switch (activeMode) {
       case 'recent':
-        return recentStripChannels;
+        return recentStripChannels.length > 0 ? recentStripChannels : [channel];
       case 'frequent':
-        return frequentStripChannels;
+        return frequentStripChannels.length > 0 ? frequentStripChannels : [channel];
       case 'favorite':
-        return favoriteStripChannels;
+        return favoriteStripChannels.length > 0 ? favoriteStripChannels : [channel];
       case 'category':
-        return categoryChannels;
+        return categoryChannels.length > 0 ? categoryChannels : [channel];
       case 'all':
-        return orderedByCategory;
+        return orderedByCategory.length > 0 ? orderedByCategory : [channel];
       default:
         return [];
     }
-  }, [activeMode, recentStripChannels, frequentStripChannels, favoriteStripChannels, categoryChannels, orderedByCategory]);
+  }, [activeMode, recentStripChannels, frequentStripChannels, favoriteStripChannels, categoryChannels, orderedByCategory, channel]);
 
   const activeStripIdx = useMemo(() => {
     if (activeMode === 'recent') return activeRecentIdx;
@@ -954,32 +954,35 @@ export function WatchView({
         toggleFullscreen();
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
-        setDownStep((prev) => {
-          if (prev === 0 || prev === 1) return 0;
-          const pos = enabledSteps.indexOf(prev);
+        if (downStep === 0 || downStep === 1) {
+          setDownStep(0);
+          setPendingSwitch((prev) => (prev ? { ...prev, step: 0 } : prev));
+        } else {
+          const pos = enabledSteps.indexOf(downStep);
           const next = pos > 0 ? enabledSteps[pos - 1] : 0;
+          setDownStep(next);
+          setPendingSwitch((prev) => (prev ? { ...prev, step: next } : prev));
           if (next > 0) bumpControlsTimer(false, 8500);
-          return next;
-        });
+        }
       } else if (e.key === 'ArrowDown') {
         e.preventDefault();
         setZapToastVisible(false);
-        setDownStep((prev) => {
-          if (prev === 0) {
-            bumpControlsTimer(false, 6000);
-            return 1;
-          }
-          const pos = enabledSteps.indexOf(prev);
+        if (downStep === 0) {
+          setDownStep(1);
+          setPendingSwitch((prev) => (prev ? { ...prev, step: 1 } : prev));
+          bumpControlsTimer(false, 6000);
+        } else {
+          const pos = enabledSteps.indexOf(downStep);
           if (pos >= 0 && pos < enabledSteps.length - 1) {
             const next = enabledSteps[pos + 1];
             if (modeForStep(next) === 'category') {
               setStripCategory(getDisplayCategory(channel, categoryMap));
             }
+            setDownStep(next);
+            setPendingSwitch((prev) => (prev ? { ...prev, step: next } : prev));
             bumpControlsTimer(false, 8500);
-            return next;
           }
-          return prev;
-        });
+        }
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
         if (downStep === 0) zapAll(-1, 0);
@@ -1605,11 +1608,11 @@ export function WatchView({
                 </div>
               )}
 
-              {/* Dynamic indicator showing only enabled steps */}
+              {/* Dynamic indicator showing enabled steps with step number & active mode */}
               <div className="mt-2 flex items-center justify-center gap-3">
                 {enabledSteps.map((stepNum) => {
                   const active = downStep === stepNum;
-                  const label = stepModeTitle(modeForStep(stepNum));
+                  const label = `${stepNum} · ${stepModeTitle(modeForStep(stepNum))}`;
                   return (
                     <button
                       key={`${stepNum}-${label}`}
@@ -1619,6 +1622,7 @@ export function WatchView({
                           setStripCategory(getDisplayCategory(channel, categoryMap));
                         }
                         setDownStep(stepNum);
+                        setPendingSwitch((prev) => (prev ? { ...prev, step: stepNum } : prev));
                         bumpControlsTimer(false, stepNum === 1 ? 6000 : 8500);
                       }}
                       className={`inline-flex items-center gap-1.5 rounded px-1.5 py-0.5 text-[10px] transition-colors ${

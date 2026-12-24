@@ -110,13 +110,15 @@ fun SettingsScreen(
         "favorite" to "Favorites"
     )
     val optionalStepOptions = listOf(
-        "none" to "Off (Skip)",
         "recent" to "Recent",
         "frequent" to "Most Frequent",
         "favorite" to "Favorites",
         "category" to "Category",
-        "all" to "All Channels"
+        "all" to "All Channels",
+        "none" to "Off (Skip)"
     )
+    fun stepLabel(value: String): String =
+        (step2Options + optionalStepOptions).firstOrNull { it.first == value }?.second ?: "Off (Skip)"
     val skipDelayOptions = listOf(0, 1, 2, 3, 5, 8, 10)
 
     // No nested focusGroup() wrappers inside FlowRows so D-pad Up/Down moves naturally top-to-bottom.
@@ -318,9 +320,22 @@ fun SettingsScreen(
                 fontSize = 12.sp,
                 modifier = Modifier.fillMaxWidth()
             )
+            val activeFlowText = buildList {
+                add("Menu")
+                add(stepLabel(playerStep2Mode))
+                if (playerStep3Mode != "none") add(stepLabel(playerStep3Mode))
+                if (playerStep4Mode != "none") add(stepLabel(playerStep4Mode))
+            }.joinToString(" → ")
+            Text(
+                text = "Active order: $activeFlowText",
+                color = Color(0xFFFFB4B8),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.fillMaxWidth()
+            )
             Text(text = "Step 1: Menu (Fixed)", color = CinemaText, fontSize = 12.sp, fontWeight = FontWeight.Medium)
 
-            Text(text = "Step 2:", color = CinemaMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            Text(text = "Step 2: ${stepLabel(playerStep2Mode)}", color = CinemaMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -336,7 +351,7 @@ fun SettingsScreen(
                 }
             }
 
-            Text(text = "Step 3 (optional):", color = CinemaMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            Text(text = "Step 3 (optional): ${stepLabel(playerStep3Mode)}", color = CinemaMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -352,7 +367,7 @@ fun SettingsScreen(
                 }
             }
 
-            Text(text = "Step 4 (optional):", color = CinemaMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            Text(text = "Step 4 (optional): ${stepLabel(playerStep4Mode)}", color = CinemaMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -421,40 +436,46 @@ fun SettingsScreen(
 
         // Dynamic Language Filter
         SettingCard {
+            val activeLangSummary = if (selectedLanguages.isEmpty()) "All Languages" else selectedLanguages.sorted().joinToString(", ")
             Text(text = "Languages", color = CinemaText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             Text(
-                text = "Choose languages detected from your playlists. Unselected languages are hidden on Home, Search, and watch lists.",
+                text = "Active: $activeLangSummary · Default: Bangla, Hindi. Unselected languages are hidden on Home, Search, and watch lists.",
                 color = CinemaMuted,
                 fontSize = 12.sp,
                 modifier = Modifier.fillMaxWidth()
             )
+            val languageOptions = if (availableLanguages.isEmpty()) {
+                CatalogData.DEFAULT_SELECTED_LANGUAGES.sorted().map { it to 0 }
+            } else {
+                availableLanguages
+            }
             if (availableLanguages.isEmpty()) {
                 Text(
-                    text = "Scan playlists first to detect available channel languages.",
+                    text = "Scan playlists to detect all channel languages. Your defaults are already selected below:",
                     color = CinemaMuted,
                     fontSize = 11.sp,
                     modifier = Modifier.fillMaxWidth()
                 )
-            } else {
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
+            }
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                TvActionButton(
+                    label = "All Languages",
+                    primary = selectedLanguages.isEmpty(),
+                    compact = true,
+                    onClick = onClearLanguages
+                )
+                languageOptions.forEach { (lang, count) ->
+                    val label = if (count > 0) "$lang · $count" else lang
                     TvActionButton(
-                        label = "All Languages",
-                        primary = selectedLanguages.isEmpty(),
+                        label = label,
+                        primary = selectedLanguages.contains(lang),
                         compact = true,
-                        onClick = onClearLanguages
+                        onClick = { onToggleLanguage(lang) }
                     )
-                    availableLanguages.forEach { (lang, count) ->
-                        TvActionButton(
-                            label = "$lang · $count",
-                            primary = selectedLanguages.contains(lang),
-                            compact = true,
-                            onClick = { onToggleLanguage(lang) }
-                        )
-                    }
                 }
             }
         }

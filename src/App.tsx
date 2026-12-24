@@ -353,6 +353,9 @@ export default function App() {
           <form
             onSubmit={(e) => {
               e.preventDefault();
+              if (document.activeElement instanceof HTMLElement) {
+                document.activeElement.blur();
+              }
               setActiveWatch(null);
               setNav('search');
             }}
@@ -805,6 +808,8 @@ export default function App() {
                               ? 'All Home rows are turned off'
                               : store.scanProgress.active
                               ? 'Scanning your playlists for live channels...'
+                              : store.filteredOutByLanguage > 0
+                              ? 'No channels match your selected languages'
                               : filteredOutByLatency > 0
                               ? 'No channels meet your current latency limit'
                               : 'No working channels ready yet'}
@@ -818,6 +823,8 @@ export default function App() {
                               ? 'Turn on Favorites, Frequently watched, Recently watched, Brand rows, or Category rows in Settings.'
                               : store.scanProgress.active
                               ? 'Fastest working channels appear here first. Live show info shows directly on each thumbnail when guide data is available.'
+                              : store.filteredOutByLanguage > 0
+                              ? 'Open Settings → Languages to include more languages or show all languages.'
                               : filteredOutByLatency > 0
                               ? 'Increase your maximum latency limit in Settings to show more working streams.'
                               : 'Run a scan or check Playlists to inspect offline and BDIX/LAN-only streams.'}
@@ -837,7 +844,15 @@ export default function App() {
                               </button>
                             ) : !store.scanProgress.active ? (
                               <>
-                                {filteredOutByLatency > 0 ? (
+                                {store.filteredOutByLanguage > 0 ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleNavigate('settings')}
+                                    className="rounded-lg bg-[#e50914] px-4 py-2 text-xs font-semibold text-white hover:bg-[#cc0812]"
+                                  >
+                                    Open Settings
+                                  </button>
+                                ) : filteredOutByLatency > 0 ? (
                                   <button
                                     type="button"
                                     onClick={() => store.setMaxLatencyMs(0)}
@@ -1294,17 +1309,64 @@ export default function App() {
                         </div>
                       </div>
 
+                      <p className="text-xs font-semibold text-[#ffb4b8]">
+                        Active order:{' '}
+                        {[
+                          'Menu',
+                          store.playerStep2Mode === 'frequent'
+                            ? 'Most Frequent'
+                            : store.playerStep2Mode === 'favorite'
+                            ? 'Favorites'
+                            : 'Recently Watched',
+                          ...(store.playerStep3Mode !== 'none'
+                            ? [
+                                {
+                                  recent: 'Recent',
+                                  frequent: 'Most Frequent',
+                                  favorite: 'Favorites',
+                                  category: 'Category',
+                                  all: 'All Channels',
+                                }[store.playerStep3Mode],
+                              ]
+                            : []),
+                          ...(store.playerStep4Mode !== 'none'
+                            ? [
+                                {
+                                  recent: 'Recent',
+                                  frequent: 'Most Frequent',
+                                  favorite: 'Favorites',
+                                  category: 'Category',
+                                  all: 'All Channels',
+                                }[store.playerStep4Mode],
+                              ]
+                            : []),
+                        ].join(' → ')}
+                      </p>
+
                       <div className="space-y-1.5">
-                        <p className="text-[11px] font-semibold uppercase tracking-wide text-[#9b9ba8]">Step 3 (Optional)</p>
+                        <p className="text-[11px] font-semibold uppercase tracking-wide text-[#9b9ba8]">
+                          Step 3 (Optional):{' '}
+                          <span className="text-white">
+                            {store.playerStep3Mode === 'none'
+                              ? 'Off (Skip)'
+                              : {
+                                  recent: 'Recent',
+                                  frequent: 'Most Frequent',
+                                  favorite: 'Favorites',
+                                  category: 'Category',
+                                  all: 'All Channels',
+                                }[store.playerStep3Mode]}
+                          </span>
+                        </p>
                         <div className="flex flex-wrap gap-2">
                           {(
                             [
-                              { value: 'none', label: 'Off (Skip)' },
                               { value: 'recent', label: 'Recent' },
                               { value: 'frequent', label: 'Most Frequent' },
                               { value: 'favorite', label: 'Favorites' },
                               { value: 'category', label: 'Category' },
                               { value: 'all', label: 'All Channels' },
+                              { value: 'none', label: 'Off (Skip)' },
                             ] as const
                           ).map((opt) => {
                             const active = store.playerStep3Mode === opt.value;
@@ -1313,10 +1375,10 @@ export default function App() {
                                 key={opt.value}
                                 type="button"
                                 onClick={() => store.setPlayerStep3Mode(opt.value)}
-                                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ring-1 ${
+                                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ring-1 focus-visible:bg-[#f1f1f1] focus-visible:text-[#0f0f0f] focus-visible:ring-white focus-visible:outline-none ${
                                   active
                                     ? 'bg-[#e50914] text-white ring-[#e50914]'
-                                    : 'bg-[#0a0a0c] text-[#d4d4dc] ring-white/10 hover:bg-white/8'
+                                    : 'bg-[#212128] text-[#e4e4ec] ring-white/10 hover:bg-white/14'
                                 }`}
                               >
                                 {opt.label}
@@ -1327,16 +1389,29 @@ export default function App() {
                       </div>
 
                       <div className="space-y-1.5">
-                        <p className="text-[11px] font-semibold uppercase tracking-wide text-[#9b9ba8]">Step 4 (Optional)</p>
+                        <p className="text-[11px] font-semibold uppercase tracking-wide text-[#9b9ba8]">
+                          Step 4 (Optional):{' '}
+                          <span className="text-white">
+                            {store.playerStep4Mode === 'none'
+                              ? 'Off (Skip)'
+                              : {
+                                  recent: 'Recent',
+                                  frequent: 'Most Frequent',
+                                  favorite: 'Favorites',
+                                  category: 'Category',
+                                  all: 'All Channels',
+                                }[store.playerStep4Mode]}
+                          </span>
+                        </p>
                         <div className="flex flex-wrap gap-2">
                           {(
                             [
-                              { value: 'none', label: 'Off (Skip)' },
                               { value: 'recent', label: 'Recent' },
                               { value: 'frequent', label: 'Most Frequent' },
                               { value: 'favorite', label: 'Favorites' },
                               { value: 'category', label: 'Category' },
                               { value: 'all', label: 'All Channels' },
+                              { value: 'none', label: 'Off (Skip)' },
                             ] as const
                           ).map((opt) => {
                             const active = store.playerStep4Mode === opt.value;
@@ -1345,10 +1420,10 @@ export default function App() {
                                 key={opt.value}
                                 type="button"
                                 onClick={() => store.setPlayerStep4Mode(opt.value)}
-                                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ring-1 ${
+                                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ring-1 focus-visible:bg-[#f1f1f1] focus-visible:text-[#0f0f0f] focus-visible:ring-white focus-visible:outline-none ${
                                   active
                                     ? 'bg-[#e50914] text-white ring-[#e50914]'
-                                    : 'bg-[#0a0a0c] text-[#d4d4dc] ring-white/10 hover:bg-white/8'
+                                    : 'bg-[#212128] text-[#e4e4ec] ring-white/10 hover:bg-white/14'
                                 }`}
                               >
                                 {opt.label}
@@ -1424,7 +1499,13 @@ export default function App() {
                         <div>
                           <p className="text-sm font-semibold text-white">Languages</p>
                           <p className="text-xs text-[#9b9ba8]">
-                            Select one or more languages detected from your playlists. Unselected languages will be hidden everywhere on Home, Search, and watch lists.
+                            Active:{' '}
+                            <span className="font-semibold text-white">
+                              {store.selectedLanguages.length === 0
+                                ? 'All languages'
+                                : store.selectedLanguages.join(', ')}
+                            </span>{' '}
+                            · Default: Bangla, Hindi. Unselected languages are hidden on Home, Search, and watch lists.
                           </p>
                         </div>
                         {store.selectedLanguages.length > 0 && (
@@ -1437,40 +1518,44 @@ export default function App() {
                           </button>
                         )}
                       </div>
-                      {store.availableLanguages.length === 0 ? (
-                        <p className="text-xs text-[#8e8e9a]">Scan playlists first to detect available channel languages.</p>
-                      ) : (
-                        <div className="flex flex-wrap gap-2">
-                          <button
-                            type="button"
-                            onClick={() => store.clearLanguages()}
-                            className={`whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ring-1 ${
-                              store.selectedLanguages.length === 0
-                                ? 'bg-[#e50914] text-white ring-[#e50914]'
-                                : 'bg-[#0a0a0c] text-[#d4d4dc] ring-white/10 hover:bg-white/8'
-                            }`}
-                          >
-                            All languages
-                          </button>
-                          {store.availableLanguages.map((lang) => {
-                            const active = store.selectedLanguages.includes(lang.name);
-                            return (
-                              <button
-                                key={lang.name}
-                                type="button"
-                                onClick={() => store.toggleLanguage(lang.name)}
-                                className={`whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ring-1 tabular-nums ${
-                                  active
-                                    ? 'bg-[#e50914] text-white ring-[#e50914]'
-                                    : 'bg-[#0a0a0c] text-[#d4d4dc] ring-white/10 hover:bg-white/8'
-                                }`}
-                              >
-                                {lang.name} · {lang.count}
-                              </button>
-                            );
-                          })}
-                        </div>
+                      {store.availableLanguages.length === 0 && (
+                        <p className="text-xs text-[#8e8e9a]">
+                          Scan playlists to detect all available channel languages. Your defaults are preselected below:
+                        </p>
                       )}
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() => store.clearLanguages()}
+                          className={`whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ring-1 ${
+                            store.selectedLanguages.length === 0
+                              ? 'bg-[#e50914] text-white ring-[#e50914]'
+                              : 'bg-[#0a0a0c] text-[#d4d4dc] ring-white/10 hover:bg-white/8'
+                          }`}
+                        >
+                          All languages
+                        </button>
+                        {(store.availableLanguages.length > 0
+                          ? store.availableLanguages
+                          : [{ name: 'Bangla', count: 0 }, { name: 'Hindi', count: 0 }]
+                        ).map((lang) => {
+                          const active = store.selectedLanguages.includes(lang.name);
+                          return (
+                            <button
+                              key={lang.name}
+                              type="button"
+                              onClick={() => store.toggleLanguage(lang.name)}
+                              className={`whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ring-1 tabular-nums ${
+                                active
+                                  ? 'bg-[#e50914] text-white ring-[#e50914]'
+                                  : 'bg-[#0a0a0c] text-[#d4d4dc] ring-white/10 hover:bg-white/8'
+                              }`}
+                            >
+                              {lang.count > 0 ? `${lang.name} · ${lang.count}` : lang.name}
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
 
                     {/* Restore hidden ("Not favorite") channels */}
