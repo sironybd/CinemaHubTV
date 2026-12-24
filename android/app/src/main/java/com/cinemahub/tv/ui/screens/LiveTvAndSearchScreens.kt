@@ -340,6 +340,33 @@ fun PlaylistsIptvScreen(
         }
     }
 
+    val addLinkFocus = remember { FocusRequester() }
+    val hiddenTabFocus = remember { FocusRequester() }
+    val editBtnRequesters = remember { HashMap<String, FocusRequester>() }
+    val restoreBtnRequesters = remember { HashMap<String, FocusRequester>() }
+    var pendingFocusRequester by remember { mutableStateOf<FocusRequester?>(null) }
+    var focusTick by remember { mutableStateOf(0) }
+
+    fun requestSoon(target: FocusRequester?) {
+        val chosen = target ?: addLinkFocus
+        runCatching { chosen.requestFocus() }
+        pendingFocusRequester = chosen
+        focusTick++
+    }
+
+    LaunchedEffect(focusTick) {
+        if (focusTick == 0) return@LaunchedEffect
+        val target = pendingFocusRequester
+        pendingFocusRequester = null
+        kotlinx.coroutines.delay(32)
+        if (target != null) {
+            val ok = runCatching { target.requestFocus() }.isSuccess
+            if (!ok) runCatching { addLinkFocus.requestFocus() }
+        } else {
+            runCatching { addLinkFocus.requestFocus() }
+        }
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 24.dp, end = 28.dp, top = 18.dp, bottom = 28.dp),
@@ -369,7 +396,13 @@ fun PlaylistsIptvScreen(
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TvActionButton(label = "Add Link", primary = true, accent = accent, onClick = { showAddForm = !showAddForm })
+                    TvActionButton(
+                        label = "Add Link",
+                        primary = true,
+                        accent = accent,
+                        onClick = { showAddForm = !showAddForm },
+                        modifier = Modifier.focusRequester(addLinkFocus)
+                    )
                     TvActionButton(label = "Import File", onClick = onPickFile)
                     if (scanProgress.active) {
                         TvActionButton(label = "Stop", onClick = onCancelScan)
@@ -421,10 +454,17 @@ fun PlaylistsIptvScreen(
                                     newUrl = ""
                                     newEpg = ""
                                     showAddForm = false
+                                    requestSoon(addLinkFocus)
                                 }
                             }
                         )
-                        TvActionButton(label = "Cancel", onClick = { showAddForm = false })
+                        TvActionButton(
+                            label = "Cancel",
+                            onClick = {
+                                showAddForm = false
+                                requestSoon(addLinkFocus)
+                            }
+                        )
                     }
                 }
             }
@@ -463,9 +503,16 @@ fun PlaylistsIptvScreen(
                                 onClick = {
                                     onUpdatePlaylist(pl.id, editName, editUrl, editEpg)
                                     editingId = null
+                                    requestSoon(editBtnRequesters[pl.id] ?: addLinkFocus)
                                 }
                             )
-                            TvActionButton(label = "Cancel", onClick = { editingId = null })
+                            TvActionButton(
+                                label = "Cancel",
+                                onClick = {
+                                    editingId = null
+                                    requestSoon(editBtnRequesters[pl.id] ?: addLinkFocus)
+                                }
+                            )
                         }
                     } else {
                         Row(
@@ -516,9 +563,18 @@ fun PlaylistsIptvScreen(
                                         editName = pl.name
                                         editUrl = pl.url
                                         editEpg = pl.epgUrl ?: ""
+                                    },
+                                    modifier = Modifier.focusRequester(editBtnRequesters.getOrPut(pl.id) { FocusRequester() })
+                                )
+                                TvActionButton(
+                                    label = "Delete",
+                                    onClick = {
+                                        val idx = playlists.indexOfFirst { it.id == pl.id }
+                                        val neighbor = playlists.getOrNull(idx + 1) ?: playlists.getOrNull(idx - 1)
+                                        onDeletePlaylist(pl.id)
+                                        requestSoon(neighbor?.let { editBtnRequesters[it.id] } ?: addLinkFocus)
                                     }
                                 )
-                                TvActionButton(label = "Delete", onClick = { onDeletePlaylist(pl.id) })
                             }
                         }
                     }
@@ -590,7 +646,8 @@ fun PlaylistsIptvScreen(
                             searchQuery = ""
                             statusFilter = "hidden"
                         },
-                        accent = if (isInc) IncognitoAccent else CinemaText
+                        accent = if (isInc) IncognitoAccent else CinemaText,
+                        modifier = Modifier.focusRequester(hiddenTabFocus)
                     )
                 }
             }
@@ -663,7 +720,19 @@ fun PlaylistsIptvScreen(
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (isHidden) {
-                            TvActionButton(label = "Restore", primary = true, accent = accent, onClick = { onUnhideChannel(ch.id) })
+                            val currentList = shownChannels
+                            TvActionButton(
+                                label = "Restore",
+                                primary = true,
+                                accent = accent,
+                                onClick = {
+                                    val idx = currentList.indexOfFirst { it.id == ch.id }
+                                    val neighbor = currentList.getOrNull(idx + 1) ?: currentList.getOrNull(idx - 1)
+                                    onUnhideChannel(ch.id)
+                                    requestSoon(neighbor?.let { restoreBtnRequesters[it.id] } ?: hiddenTabFocus)
+                                },
+                                modifier = Modifier.focusRequester(restoreBtnRequesters.getOrPut(ch.id) { FocusRequester() })
+                            )
                             TvActionButton(label = "Play", onClick = { onWatchChannel(ch) })
                         } else {
                             TvActionButton(label = if (isFav) "★" else "☆", onClick = { onToggleFavorite(ch.id) })

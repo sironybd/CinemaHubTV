@@ -37,6 +37,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
@@ -165,7 +166,8 @@ fun TvFilterChip(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
-    accent: Color = CinemaText
+    accent: Color = CinemaText,
+    modifier: Modifier = Modifier
 ) {
     var focused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
@@ -189,7 +191,7 @@ fun TvFilterChip(
     )
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .zIndex(if (focused) 2f else 0f)
             .graphicsLayer {
                 scaleX = scale
@@ -548,6 +550,7 @@ fun ChannelActionDialog(
                 }
                 false
             }
+            .focusProperties { canFocus = false }
             .clickable(onClick = { if (acceptClicks) onDismiss() }),
         contentAlignment = Alignment.Center
     ) {
@@ -585,8 +588,8 @@ fun ChannelActionDialog(
                 accent = accent,
                 onClick = {
                     if (!acceptClicks) return@TvActionButton
-                    onDismiss()
                     onPlay()
+                    onDismiss()
                 },
                 modifier = Modifier.fillMaxWidth().focusRequester(firstFocus)
             )

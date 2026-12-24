@@ -14,6 +14,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -21,6 +22,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -120,6 +123,18 @@ fun SettingsScreen(
     fun stepLabel(value: String): String =
         (step2Options + optionalStepOptions).firstOrNull { it.first == value }?.second ?: "Off (Skip)"
     val skipDelayOptions = listOf(0, 1, 2, 3, 5, 8, 10)
+    val allLangsFocus = remember { FocusRequester() }
+    val profileActionFocus = remember { FocusRequester() }
+    var pendingFocus by remember { mutableStateOf<FocusRequester?>(null) }
+    var focusTick by remember { mutableStateOf(0) }
+
+    LaunchedEffect(focusTick) {
+        if (focusTick == 0) return@LaunchedEffect
+        val target = pendingFocus
+        pendingFocus = null
+        kotlinx.coroutines.delay(70)
+        if (target != null) runCatching { target.requestFocus() }
+    }
 
     // No nested focusGroup() wrappers inside FlowRows so D-pad Up/Down moves naturally top-to-bottom.
     Column(
@@ -464,7 +479,8 @@ fun SettingsScreen(
                     label = "All Languages",
                     primary = selectedLanguages.isEmpty(),
                     compact = true,
-                    onClick = onClearLanguages
+                    onClick = onClearLanguages,
+                    modifier = Modifier.focusRequester(allLangsFocus)
                 )
                 languageOptions.forEach { (lang, count) ->
                     val label = if (count > 0) "$lang · $count" else lang
@@ -483,7 +499,11 @@ fun SettingsScreen(
                 title = "Hidden channels (Not favorite)",
                 subtitle = "$hiddenChannelsCount channel(s) hidden from Home, Search, Favorites, and watch lists.",
                 actionLabel = "Restore All",
-                onAction = onRestoreAllHidden
+                onAction = {
+                    onRestoreAllHidden()
+                    pendingFocus = allLangsFocus
+                    focusTick++
+                }
             )
         }
 
@@ -516,7 +536,10 @@ fun SettingsScreen(
                         onClick = {
                             onCreateProfile2(newProfileName.trim().ifBlank { "Profile 2" })
                             newProfileName = ""
-                        }
+                            pendingFocus = profileActionFocus
+                            focusTick++
+                        },
+                        modifier = Modifier.focusRequester(profileActionFocus)
                     )
                 }
             } else {
@@ -530,7 +553,8 @@ fun SettingsScreen(
                         primary = true,
                         compact = true,
                         accent = IncognitoAccent,
-                        onClick = onOpenProfile2
+                        onClick = onOpenProfile2,
+                        modifier = Modifier.focusRequester(profileActionFocus)
                     )
                     if (confirmDeleteProfile) {
                         TvActionButton(
@@ -541,9 +565,19 @@ fun SettingsScreen(
                             onClick = {
                                 confirmDeleteProfile = false
                                 onDeleteProfile2()
+                                pendingFocus = profileActionFocus
+                                focusTick++
                             }
                         )
-                        TvActionButton(label = "Cancel", compact = true, onClick = { confirmDeleteProfile = false })
+                        TvActionButton(
+                            label = "Cancel",
+                            compact = true,
+                            onClick = {
+                                confirmDeleteProfile = false
+                                pendingFocus = profileActionFocus
+                                focusTick++
+                            }
+                        )
                     } else {
                         TvActionButton(label = "Delete Profile", compact = true, onClick = { confirmDeleteProfile = true })
                     }

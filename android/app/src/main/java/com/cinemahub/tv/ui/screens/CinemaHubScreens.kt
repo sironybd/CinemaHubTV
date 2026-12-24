@@ -8,6 +8,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -770,6 +771,7 @@ fun CinemaHubApp(
                 .fillMaxSize()
                 .padding(start = collapsedRailWidth)
                 .clipToBounds()
+                .focusGroup()
         ) {
             when (nav) {
                 NavSection.HOME -> HomeIptvScreen(

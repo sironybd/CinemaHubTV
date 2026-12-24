@@ -39,6 +39,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -107,10 +108,44 @@ fun HomeIptvScreen(
     val searchPageSize = if (isSmall) 24 else 18
 
     val searchFocusRequester = remember { FocusRequester() }
+    val voiceFallbackFocus = remember { FocusRequester() }
+    val cardRequesters = remember { HashMap<String, FocusRequester>() }
+    fun requesterFor(key: String): FocusRequester = cardRequesters.getOrPut(key) { FocusRequester() }
+
     var searchVisibleLimit by remember(selectedCategory, maxLatencyMs, isSmall, searchQuery) {
         mutableIntStateOf(searchPageSize)
     }
-    var menuTarget by remember { mutableStateOf<Pair<IptvChannel, String>?>(null) }
+    var menuTarget by remember { mutableStateOf<Triple<IptvChannel, String, Pair<String, List<String>>>?>(null) }
+    var pendingRestoreKey by remember { mutableStateOf<String?>(null) }
+    var restoreTick by remember { mutableIntStateOf(0) }
+    var skipNextRestore by remember { mutableStateOf(false) }
+
+    fun pickNeighborId(orderedIds: List<String>, targetId: String): String? {
+        val idx = orderedIds.indexOf(targetId)
+        if (idx < 0) return orderedIds.firstOrNull()
+        return orderedIds.getOrNull(idx + 1) ?: orderedIds.getOrNull(idx - 1)
+    }
+
+    fun scheduleRestore(shelfKey: String, candidateId: String?) {
+        val key = if (candidateId != null) "${shelfKey}_$candidateId" else null
+        if (key != null) {
+            cardRequesters[key]?.let { req -> runCatching { req.requestFocus() } }
+        }
+        pendingRestoreKey = key
+        restoreTick++
+    }
+
+    LaunchedEffect(restoreTick) {
+        if (restoreTick == 0) return@LaunchedEffect
+        val key = pendingRestoreKey
+        pendingRestoreKey = null
+        kotlinx.coroutines.delay(32)
+        val req = if (key != null) cardRequesters[key] else null
+        val restored = req != null && runCatching { req.requestFocus() }.isSuccess
+        if (!restored) {
+            runCatching { voiceFallbackFocus.requestFocus() }
+        }
+    }
 
     val (displayCategories, categoryMap) = remember(workingChannels) {
         CatalogData.buildDisplayCategories(workingChannels)
@@ -223,7 +258,13 @@ fun HomeIptvScreen(
                         if (searchQuery.isNotEmpty()) {
                             TvActionButton(label = "Clear", compact = true, onClick = { onSearchQueryChange("") })
                         }
-                        TvActionButton(label = "Voice", primary = true, compact = true, onClick = onVoiceSearch)
+                        TvActionButton(
+                            label = "Voice",
+                            primary = true,
+                            compact = true,
+                            onClick = onVoiceSearch,
+                            modifier = Modifier.focusRequester(voiceFallbackFocus)
+                        )
                         TvActionButton(label = "Scan", compact = true, onClick = onRescanAll)
                         TvActionButton(label = "Playlists", compact = true, onClick = onOpenPlaylists)
                     }
@@ -274,6 +315,9 @@ fun HomeIptvScreen(
                         ) {
                             rowItems.forEach { ch ->
                                 val epg = remember(ch.id, epgMap, nowTick) { CatalogData.findEpgSnapshot(ch, epgMap, nowTick) }
+                                val searchIds = remember(searchFiltered, searchVisibleLimit) {
+                                    searchFiltered.take(searchVisibleLimit).map { it.id }
+                                }
                                 YouTubeChannelCard(
                                     channel = ch,
                                     isFavorite = favoriteIds.contains(ch.id),
@@ -281,8 +325,13 @@ fun HomeIptvScreen(
                                     small = isSmall,
                                     onWatch = { onWatchChannel(ch) },
                                     onToggleFavorite = { onToggleFavorite(ch.id) },
-                                    onLongPress = { menuTarget = ch to "working" },
-                                    modifier = Modifier.weight(1f)
+                                    onLongPress = {
+                                        skipNextRestore = false
+                                        menuTarget = Triple(ch, "working", "search" to searchIds)
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .focusRequester(requesterFor("search_${ch.id}"))
                                 )
                             }
                             repeat((colCount - rowItems.size).coerceAtLeast(0)) {
@@ -322,7 +371,11 @@ fun HomeIptvScreen(
                             onAction = if (favoriteChannels.size > HOME_ROW_INITIAL) onOpenFavorites else null,
                             onWatchChannel = onWatchChannel,
                             onToggleFavorite = onToggleFavorite,
-                            onLongPress = { ch -> menuTarget = ch to "fav" }
+                            requesterFor = ::requesterFor,
+                            onLongPress = { ch ->
+                                skipNextRestore = false
+                                menuTarget = Triple(ch, "fav", "fav" to favoriteChannels.map { it.id })
+                            }
                         )
                     }
                 }
@@ -347,7 +400,11 @@ fun HomeIptvScreen(
                             },
                             onWatchChannel = onWatchChannel,
                             onToggleFavorite = onToggleFavorite,
-                            onLongPress = { ch -> menuTarget = ch to "frequent" }
+                            requesterFor = ::requesterFor,
+                            onLongPress = { ch ->
+                                skipNextRestore = false
+                                menuTarget = Triple(ch, "frequent", "freq" to frequentChannels.map { it.id })
+                            }
                         )
                     }
                 }
@@ -369,7 +426,11 @@ fun HomeIptvScreen(
                             initialLimit = CatalogData.MAX_RECENT_DISPLAY,
                             onWatchChannel = onWatchChannel,
                             onToggleFavorite = onToggleFavorite,
-                            onLongPress = { ch -> menuTarget = ch to "recent" }
+                            requesterFor = ::requesterFor,
+                            onLongPress = { ch ->
+                                skipNextRestore = false
+                                menuTarget = Triple(ch, "recent", "recent" to cappedRecent.map { it.id })
+                            }
                         )
                     }
                 }
@@ -390,7 +451,11 @@ fun HomeIptvScreen(
                             spacing = spacing,
                             onWatchChannel = onWatchChannel,
                             onToggleFavorite = onToggleFavorite,
-                            onLongPress = { ch -> menuTarget = ch to "working" }
+                            requesterFor = ::requesterFor,
+                            onLongPress = { ch ->
+                                skipNextRestore = false
+                                menuTarget = Triple(ch, "working", "brand_${group.key}" to group.channels.map { it.id })
+                            }
                         )
                     }
                 }
@@ -412,7 +477,11 @@ fun HomeIptvScreen(
                                 spacing = spacing,
                                 onWatchChannel = onWatchChannel,
                                 onToggleFavorite = onToggleFavorite,
-                                onLongPress = { ch -> menuTarget = ch to "working" }
+                                requesterFor = ::requesterFor,
+                                onLongPress = { ch ->
+                                    skipNextRestore = false
+                                    menuTarget = Triple(ch, "working", "cat_$cat" to catChannels.map { it.id })
+                                }
                             )
                         }
                     } else if (!anyPersonalRowVisible) {
@@ -483,16 +552,48 @@ fun HomeIptvScreen(
             }
         }
 
-        menuTarget?.let { (ch, source) ->
+        menuTarget?.let { (ch, source, shelfInfo) ->
+            val (shelfKey, shelfIds) = shelfInfo
+            val isFavNow = favoriteIds.contains(ch.id)
+            var actionHandled = false
             ChannelActionDialog(
                 channel = ch,
-                isFavorite = favoriteIds.contains(ch.id),
-                onPlay = { onWatchChannel(ch) },
-                onToggleFavorite = { onToggleFavorite(ch.id) },
-                onRemoveRecent = if (source == "recent") ({ onRemoveRecent(ch.id) }) else null,
-                onRemoveFrequent = if (source == "frequent") ({ onRemoveFrequent(ch.id) }) else null,
-                onHide = { onHideChannel(ch.id) },
-                onDismiss = { menuTarget = null }
+                isFavorite = isFavNow,
+                onPlay = {
+                    actionHandled = true
+                    skipNextRestore = true
+                    onWatchChannel(ch)
+                },
+                onToggleFavorite = {
+                    actionHandled = true
+                    onToggleFavorite(ch.id)
+                    if (source == "fav" && isFavNow) {
+                        scheduleRestore(shelfKey, pickNeighborId(shelfIds, ch.id))
+                    } else {
+                        scheduleRestore(shelfKey, ch.id)
+                    }
+                },
+                onRemoveRecent = if (source == "recent") ({
+                    actionHandled = true
+                    onRemoveRecent(ch.id)
+                    scheduleRestore(shelfKey, pickNeighborId(shelfIds, ch.id))
+                }) else null,
+                onRemoveFrequent = if (source == "frequent") ({
+                    actionHandled = true
+                    onRemoveFrequent(ch.id)
+                    scheduleRestore(shelfKey, pickNeighborId(shelfIds, ch.id))
+                }) else null,
+                onHide = {
+                    actionHandled = true
+                    onHideChannel(ch.id)
+                    scheduleRestore(shelfKey, pickNeighborId(shelfIds, ch.id))
+                },
+                onDismiss = {
+                    menuTarget = null
+                    if (!actionHandled && !skipNextRestore) {
+                        scheduleRestore(shelfKey, ch.id)
+                    }
+                }
             )
         }
     }
@@ -517,6 +618,7 @@ private fun HorizontalChannelShelf(
     subtitleExtraFor: ((IptvChannel) -> String?)? = null,
     onWatchChannel: (IptvChannel) -> Unit,
     onToggleFavorite: (String) -> Unit,
+    requesterFor: ((String) -> FocusRequester)? = null,
     onLongPress: (IptvChannel) -> Unit
 ) {
     val rowState = rememberLazyListState()
@@ -601,7 +703,12 @@ private fun HorizontalChannelShelf(
                     onWatch = { onWatchChannel(ch) },
                     onToggleFavorite = { onToggleFavorite(ch.id) },
                     onLongPress = { onLongPress(ch) },
-                    modifier = Modifier.width(cardWidth)
+                    modifier = Modifier
+                        .width(cardWidth)
+                        .let { mod ->
+                            val fr = requesterFor?.invoke("${shelfKey}_${ch.id}")
+                            if (fr != null) mod.focusRequester(fr) else mod
+                        }
                 )
             }
 
@@ -687,9 +794,47 @@ fun FavoritesIptvScreen(
     val isSmall = thumbnailSize == "small"
     val colCount = if (isSmall) 4 else 3
     val spacing = if (isSmall) 12.dp else 16.dp
-    var menuTarget by remember { mutableStateOf<IptvChannel?>(null) }
+    val cardRequesters = remember { HashMap<String, FocusRequester>() }
+    val emptyFallbackFocus = remember { FocusRequester() }
+    fun requesterFor(id: String): FocusRequester = cardRequesters.getOrPut(id) { FocusRequester() }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    var menuTarget by remember { mutableStateOf<Pair<IptvChannel, List<String>>?>(null) }
+    var pendingRestoreId by remember { mutableStateOf<String?>(null) }
+    var restoreTick by remember { mutableIntStateOf(0) }
+    var skipNextRestore by remember { mutableStateOf(false) }
+
+    fun pickNeighborId(ids: List<String>, targetId: String): String? {
+        val idx = ids.indexOf(targetId)
+        if (idx < 0) return ids.firstOrNull()
+        return ids.getOrNull(idx + 1) ?: ids.getOrNull(idx - 1)
+    }
+
+    fun scheduleFavRestore(targetId: String?) {
+        if (targetId != null) {
+            cardRequesters[targetId]?.let { req -> runCatching { req.requestFocus() } }
+        }
+        pendingRestoreId = targetId
+        restoreTick++
+    }
+
+    LaunchedEffect(restoreTick) {
+        if (restoreTick == 0) return@LaunchedEffect
+        val targetId = pendingRestoreId
+        pendingRestoreId = null
+        kotlinx.coroutines.delay(32)
+        val req = if (targetId != null) cardRequesters[targetId] else null
+        val restored = req != null && runCatching { req.requestFocus() }.isSuccess
+        if (!restored) {
+            runCatching { emptyFallbackFocus.requestFocus() }
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .focusRequester(emptyFallbackFocus)
+            .focusable()
+    ) {
         LazyVerticalGrid(
             columns = GridCells.Fixed(colCount),
             modifier = Modifier.fillMaxSize(),
@@ -720,6 +865,7 @@ fun FavoritesIptvScreen(
                     )
                 }
             } else {
+                val favIdsSnapshot = favoriteChannels.map { it.id }
                 items(favoriteChannels, key = { it.id }) { ch ->
                     YouTubeChannelCard(
                         channel = ch,
@@ -728,20 +874,42 @@ fun FavoritesIptvScreen(
                         small = isSmall,
                         onWatch = { onWatchChannel(ch) },
                         onToggleFavorite = { onToggleFavorite(ch.id) },
-                        onLongPress = { menuTarget = ch }
+                        onLongPress = {
+                            skipNextRestore = false
+                            menuTarget = ch to favIdsSnapshot
+                        },
+                        modifier = Modifier.focusRequester(requesterFor(ch.id))
                     )
                 }
             }
         }
 
-        menuTarget?.let { ch ->
+        menuTarget?.let { (ch, favIdsSnapshot) ->
+            var actionHandled = false
             ChannelActionDialog(
                 channel = ch,
                 isFavorite = true,
-                onPlay = { onWatchChannel(ch) },
-                onToggleFavorite = { onToggleFavorite(ch.id) },
-                onHide = { onHideChannel(ch.id) },
-                onDismiss = { menuTarget = null }
+                onPlay = {
+                    actionHandled = true
+                    skipNextRestore = true
+                    onWatchChannel(ch)
+                },
+                onToggleFavorite = {
+                    actionHandled = true
+                    onToggleFavorite(ch.id)
+                    scheduleFavRestore(pickNeighborId(favIdsSnapshot, ch.id))
+                },
+                onHide = {
+                    actionHandled = true
+                    onHideChannel(ch.id)
+                    scheduleFavRestore(pickNeighborId(favIdsSnapshot, ch.id))
+                },
+                onDismiss = {
+                    menuTarget = null
+                    if (!actionHandled && !skipNextRestore) {
+                        scheduleFavRestore(ch.id)
+                    }
+                }
             )
         }
     }
