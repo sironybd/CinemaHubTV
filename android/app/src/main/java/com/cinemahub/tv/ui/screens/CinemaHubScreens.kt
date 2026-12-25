@@ -1324,6 +1324,7 @@ fun CinemaHubApp(
         nav == NavSection.SEARCH -> "nav:search"
         nav == NavSection.INCOGNITO -> "nav:profile2"
         nav == NavSection.SETTINGS -> "nav:settings"
+        else -> "nav:home"
     }
 
     fun openSidebar() {
