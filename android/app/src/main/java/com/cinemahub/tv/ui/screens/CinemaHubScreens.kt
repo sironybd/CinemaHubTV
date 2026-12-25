@@ -1412,6 +1412,7 @@ fun CinemaHubApp(
                     sidebarBrandGroups = sidebarBrandGroups,
                     sidebarCategories = sidebarCategories,
                     playlistsCount = playlists.size,
+                    workingChannelsCount = workingChannels.size,
                     hiddenChannelsCount = hiddenChannels.size,
                     favoriteChannelsCount = favoriteChannels.size,
                     backupStatusMsg = backupStatusMsg,
@@ -1419,6 +1420,8 @@ fun CinemaHubApp(
                     profile2Enabled = profile2Enabled,
                     profile2Name = profile2Name,
                     profile2AutoDeleteDays = profile2AutoDeleteDays,
+                    profile2PlaylistsCount = incPlaylists.size,
+                    profile2FavoritesCount = incFavoriteChannels.size,
                     onSelectScanMode = { mode ->
                         scanMode = mode
                         scope.launch { prefsRepo.saveScanMode(mode) }

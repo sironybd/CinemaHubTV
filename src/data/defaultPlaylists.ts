@@ -782,6 +782,12 @@ export function inferChannelLanguage(ch: IptvChannel): string {
 
 export const ALL_LANGUAGES_SENTINEL = '__ALL__';
 
+export const PRIORITY_LANGUAGES = ['Bangla', 'Hindi', 'Urdu', 'English', 'Chinese'] as const;
+
+const PRIORITY_LANGUAGE_RANK = new Map<string, number>(
+  PRIORITY_LANGUAGES.map((lang, idx) => [lang.toLowerCase(), idx])
+);
+
 export function getAvailableLanguages(
   channels: IptvChannel[]
 ): Array<{ name: string; count: number }> {
@@ -795,6 +801,9 @@ export function getAvailableLanguages(
     .sort((a, b) => {
       if (a.name === 'Other') return 1;
       if (b.name === 'Other') return -1;
+      const rankA = PRIORITY_LANGUAGE_RANK.get(a.name.toLowerCase()) ?? 999;
+      const rankB = PRIORITY_LANGUAGE_RANK.get(b.name.toLowerCase()) ?? 999;
+      if (rankA !== rankB) return rankA - rankB;
       if (b.count !== a.count) return b.count - a.count;
       return a.name.localeCompare(b.name);
     });

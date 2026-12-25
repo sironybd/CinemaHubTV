@@ -12,6 +12,7 @@ object CatalogData {
     const val MAX_RECENT_DISPLAY = 10    // Show at most 10 recently watched channels
     const val ALL_LANGUAGES_SENTINEL = "__ALL__"
     val DEFAULT_SELECTED_LANGUAGES: Set<String> = setOf("Bangla", "Hindi")
+    val PRIORITY_LANGUAGES_DISPLAY: List<String> = listOf("Bangla", "Hindi", "Urdu", "English", "Chinese")
 
     fun buildDisplayCategories(
         channels: List<IptvChannel>,
@@ -654,6 +655,14 @@ object CatalogData {
         return "Other"
     }
 
+    private val priorityLanguageRank: Map<String, Int> = mapOf(
+        "bangla" to 0,
+        "hindi" to 1,
+        "urdu" to 2,
+        "english" to 3,
+        "chinese" to 4
+    )
+
     fun getAvailableLanguages(channels: List<IptvChannel>): List<Pair<String, Int>> {
         val counts = HashMap<String, Int>()
         for (ch in channels) {
@@ -663,9 +672,12 @@ object CatalogData {
         return counts.entries
             .map { it.key to it.value }
             .sortedWith { a, b ->
+                val rankA = priorityLanguageRank[a.first.lowercase(Locale.US)] ?: 999
+                val rankB = priorityLanguageRank[b.first.lowercase(Locale.US)] ?: 999
                 when {
                     a.first == "Other" -> 1
                     b.first == "Other" -> -1
+                    rankA != rankB -> rankA.compareTo(rankB)
                     b.second != a.second -> b.second.compareTo(a.second)
                     else -> a.first.compareTo(b.first, ignoreCase = true)
                 }
