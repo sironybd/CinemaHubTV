@@ -2,21 +2,18 @@ package com.cinemahub.tv.ui.screens
 
 import android.content.Context
 import android.view.KeyEvent
+import android.view.ViewGroup
 import androidx.annotation.OptIn
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -563,13 +560,24 @@ fun IptvPlayerScreen(
         groupedByCategory[stripCategory] ?: listOf(currentChannel)
     }
 
-    val activeStripChannels = when (activeMode) {
-        "recent" -> if (recentStripChannels.isNotEmpty()) recentStripChannels else listOf(currentChannel)
-        "frequent" -> if (frequentStripChannels.isNotEmpty()) frequentStripChannels else listOf(currentChannel)
-        "favorite" -> if (favoriteStripChannels.isNotEmpty()) favoriteStripChannels else listOf(currentChannel)
-        "category" -> if (categoryChannels.isNotEmpty()) categoryChannels else listOf(currentChannel)
-        "all" -> if (orderedByCategory.isNotEmpty()) orderedByCategory else listOf(currentChannel)
-        else -> emptyList()
+    val activeStripChannels = remember(
+        activeMode,
+        recentStripChannels,
+        frequentStripChannels,
+        favoriteStripChannels,
+        categoryChannels,
+        orderedByCategory,
+        currentChannel
+    ) {
+        val raw = when (activeMode) {
+            "recent" -> if (recentStripChannels.isNotEmpty()) recentStripChannels else listOf(currentChannel)
+            "frequent" -> if (frequentStripChannels.isNotEmpty()) frequentStripChannels else listOf(currentChannel)
+            "favorite" -> if (favoriteStripChannels.isNotEmpty()) favoriteStripChannels else listOf(currentChannel)
+            "category" -> if (categoryChannels.isNotEmpty()) categoryChannels else listOf(currentChannel)
+            "all" -> if (orderedByCategory.isNotEmpty()) orderedByCategory else listOf(currentChannel)
+            else -> emptyList()
+        }
+        raw.distinctBy { it.id }
     }
 
     val activeStripIdx = remember(activeStripChannels, currentChannel.id, activeMode, activeRecentIdx) {
@@ -580,17 +588,16 @@ fun IptvPlayerScreen(
     // Centered sliding window (max 33 rendered cards), copied & deduplicated so LazyRow keys never collide
     val windowSize = STRIP_WINDOW_RADIUS * 2 + 1
     val (windowStart, windowedStripChannels) = remember(activeStripChannels, activeStripIdx, activeMode) {
-        val deduped = activeStripChannels.distinctBy { it.id }
-        val total = deduped.size
+        val total = activeStripChannels.size
         if (total == 0) {
             0 to emptyList()
         } else if (total <= windowSize) {
-            0 to deduped
+            0 to activeStripChannels
         } else {
             val safeIdx = activeStripIdx.coerceIn(0, total - 1)
             val start = (safeIdx - STRIP_WINDOW_RADIUS).coerceIn(0, total - windowSize)
             val end = (start + windowSize).coerceAtMost(total)
-            start to deduped.subList(start, end).toList()
+            start to activeStripChannels.subList(start, end).toList()
         }
     }
     val localActiveIdx = (activeStripIdx - windowStart).coerceIn(0, (windowedStripChannels.size - 1).coerceAtLeast(0))
@@ -1057,6 +1064,24 @@ fun IptvPlayerScreen(
         }
     }
 
+    // Move focus to rootFocus BEFORE unmounting Step 1 buttons so Compose never detaches a currently focused node
+    fun transitionStep(nextStep: Int) {
+        if (nextStep == downStep) return
+        if (modeForStep(nextStep) == "category") {
+            stripCategory = CatalogData.effectiveCategory(currentChannel, displayCategoryMap, brandByChannelId)
+        }
+        if (downStep == 1 && nextStep != 1) {
+            syncPanelOpen = false
+            scope.launch {
+                runCatching { rootFocus.requestFocus() }
+                withFrameNanos { }
+                downStep = nextStep
+            }
+        } else {
+            downStep = nextStep
+        }
+    }
+
     // Keep root focus active on launch so the first Down/Left/Right key press always works immediately
     LaunchedEffect(Unit) {
         withFrameNanos { }
@@ -1069,7 +1094,7 @@ fun IptvPlayerScreen(
     LaunchedEffect(safeStep3Mode, safeStep4Mode) {
         val steps = computeEnabledStepNumbers(safeStep3Mode, safeStep4Mode)
         if (downStep > 0 && !steps.contains(downStep)) {
-            downStep = steps.lastOrNull() ?: 0
+            transitionStep(steps.lastOrNull() ?: 0)
         }
     }
 
@@ -1100,9 +1125,7 @@ fun IptvPlayerScreen(
         val baseMs = controlsTimeoutSeconds.coerceIn(5, 120) * 1000L
         val timeoutMs = if (syncPanelOpen) maxOf(baseMs, 15_000L) else baseMs
         delay(timeoutMs)
-        downStep = 0
-        withFrameNanos { }
-        runCatching { rootFocus.requestFocus() }
+        transitionStep(0)
     }
 
     // Keep active audio processor offset synchronized when switching channels
@@ -1183,11 +1206,21 @@ fun IptvPlayerScreen(
             .fillMaxSize()
             .background(Color.Black)
             .focusRequester(rootFocus)
-            .focusGroup()
             .focusable()
             .onPreviewKeyEvent { keyEvent ->
-                if (keyEvent.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
-                val code = keyEvent.nativeKeyEvent.keyCode
+                val native = keyEvent.nativeKeyEvent
+                val code = native.keyCode
+
+                // Consume matching ACTION_UP events when player navigation owns the key so Android TV View fallback never fires
+                if (native.action == KeyEvent.ACTION_UP) {
+                    return@onPreviewKeyEvent when (code) {
+                        KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_UP -> !syncPanelOpen
+                        KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> downStep != 1
+                        KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_CHANNEL_DOWN -> true
+                        else -> false
+                    }
+                }
+                if (native.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
                 if (downStep > 0) interactionTick++
 
                 when (code) {
@@ -1196,10 +1229,14 @@ fun IptvPlayerScreen(
                             syncPanelOpen -> {
                                 syncPanelOpen = false
                                 interactionTick++
+                                scope.launch {
+                                    withFrameNanos { }
+                                    runCatching { firstControlFocus.requestFocus() }
+                                }
                                 true
                             }
                             downStep > 0 -> {
-                                downStep = 0
+                                transitionStep(0)
                                 true
                             }
                             else -> {
@@ -1218,7 +1255,7 @@ fun IptvPlayerScreen(
                     }
                     KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
                         activePlayer?.let { it.playWhenReady = !it.playWhenReady }
-                        if (downStep == 0) downStep = 1
+                        if (downStep == 0) transitionStep(1)
                         interactionTick++
                         true
                     }
@@ -1226,13 +1263,13 @@ fun IptvPlayerScreen(
                         when (downStep) {
                             0 -> true
                             1 -> {
-                                downStep = 0
+                                transitionStep(0)
                                 true
                             }
                             else -> {
                                 val steps = computeEnabledStepNumbers(currentStep3Mode, currentStep4Mode)
                                 val pos = steps.indexOf(downStep)
-                                downStep = if (pos > 0) steps[pos - 1] else 0
+                                transitionStep(if (pos > 0) steps[pos - 1] else 0)
                                 true
                             }
                         }
@@ -1242,17 +1279,11 @@ fun IptvPlayerScreen(
                         zapToastVisible = false
                         val steps = computeEnabledStepNumbers(currentStep3Mode, currentStep4Mode)
                         if (downStep == 0) {
-                            downStep = 1
+                            transitionStep(1)
                         } else {
                             val pos = steps.indexOf(downStep)
                             val nextStep = if (pos >= 0 && pos < steps.lastIndex) steps[pos + 1] else downStep
-                            if (nextStep != downStep) {
-                                if (modeForStep(nextStep) == "category") {
-                                    stripCategory = CatalogData.effectiveCategory(currentChannel, displayCategoryMap, brandByChannelId)
-                                }
-                                // Defer focus transfer to LaunchedEffect(downStep) — never requestFocus() inside onPreviewKeyEvent
-                                downStep = nextStep
-                            }
+                            transitionStep(nextStep)
                         }
                         true
                     }
@@ -1286,12 +1317,12 @@ fun IptvPlayerScreen(
                         when (downStep) {
                             0 -> {
                                 zapToastVisible = false
-                                downStep = 1
+                                transitionStep(1)
                                 true
                             }
                             1 -> false
                             else -> {
-                                downStep = 0
+                                transitionStep(0)
                                 true
                             }
                         }
@@ -1300,7 +1331,7 @@ fun IptvPlayerScreen(
                 }
             }
     ) {
-        // Video surface binds to the single active ExoPlayer
+        // Video surface binds to the single active ExoPlayer and blocks View-level D-pad focus stealing
         AndroidView(
             factory = { ctx ->
                 PlayerView(ctx).apply {
@@ -1310,6 +1341,7 @@ fun IptvPlayerScreen(
                     setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
                     isFocusable = false
                     isFocusableInTouchMode = false
+                    descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
                     playerHolder.playerView = this
                 }
             },
@@ -1322,17 +1354,12 @@ fun IptvPlayerScreen(
             modifier = Modifier.fillMaxSize()
         )
 
-        // Minimal corner channel toast when zapping in full screen
-        AnimatedVisibility(
-            visible = zapToastVisible && downStep == 0 && playerError == null,
-            enter = fadeIn(tween(140)),
-            exit = fadeOut(tween(220)),
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .padding(24.dp)
-        ) {
+        // Minimal corner channel toast when zapping in full screen (no alpha transition over SurfaceView)
+        if (zapToastVisible && downStep == 0 && playerError == null) {
             Row(
                 modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(24.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(Color(0xD80A0A10))
                     .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(12.dp))
@@ -1797,9 +1824,11 @@ fun IptvPlayerScreen(
                         state = stripRowState,
                         contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusProperties { canFocus = false }
                     ) {
-                        itemsIndexed(windowedStripChannels, key = { _, ch -> "s${downStep}_${activeMode}_${ch.id}" }) { localIdx, ch ->
+                        itemsIndexed(windowedStripChannels, key = { _, ch -> ch.id }) { localIdx, ch ->
                             val globalIdx = windowStart + localIdx
                             val isRunning = ch.id == currentChannel.id
                             val badge = when (activeMode) {
@@ -1866,11 +1895,8 @@ fun IptvPlayerScreen(
                     step3Mode = safeStep3Mode,
                     step4Mode = safeStep4Mode,
                     accent = accent,
-                    onSelectStep = { stepNum, mode ->
-                        if (mode == "category") {
-                            stripCategory = CatalogData.effectiveCategory(currentChannel, displayCategoryMap, brandByChannelId)
-                        }
-                        downStep = stepNum
+                    onSelectStep = { stepNum, _ ->
+                        transitionStep(stepNum)
                         interactionTick++
                     }
                 )

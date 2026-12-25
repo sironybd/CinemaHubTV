@@ -144,11 +144,11 @@ async function startServer() {
   }
 
   app.listen(port, '0.0.0.0', () => {
-    console.log(`CinemaHub IPTV server listening on port ${port}`);
+    console.log(`IPTV server listening on port ${port}`);
   });
 }
 
 startServer().catch((err) => {
-  console.error('Failed to start CinemaHub IPTV server:', err);
+  console.error('Failed to start IPTV server:', err);
   process.exit(1);
 });
