@@ -148,7 +148,6 @@ internal fun TvTextField(
                 }
                 .focusRequester(focusRequester)
                 .onFocusChanged { focused = it.isFocused }
-                .focusable()
                 .clickable { isEditing = true }
                 .clip(RoundedCornerShape(10.dp))
                 .background(haloColor)

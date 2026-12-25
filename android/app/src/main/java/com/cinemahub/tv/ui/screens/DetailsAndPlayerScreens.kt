@@ -1,28 +1,22 @@
 package com.cinemahub.tv.ui.screens
 
-import android.app.ActivityManager
 import android.content.Context
-import android.os.Handler
-import android.os.Looper
 import android.view.KeyEvent
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -50,18 +44,20 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -99,22 +95,15 @@ import com.cinemahub.tv.ui.theme.CinemaMuted
 import com.cinemahub.tv.ui.theme.CinemaRed
 import com.cinemahub.tv.ui.theme.CinemaText
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.nio.ByteBuffer
 
 private const val STRIP_WINDOW_RADIUS = 16
 
 private const val MAX_AUDIO_DELAY_RING_BYTES = 1_536_000 // ~1.5 MB hard cap for low-RAM TV boxes
 
-private fun canSafelyPreload(context: Context): Boolean = runCatching {
-    val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return false
-    val memInfo = ActivityManager.MemoryInfo()
-    am.getMemoryInfo(memInfo)
-    if (memInfo.lowMemory) return false
-    val availMb = memInfo.availMem / (1024L * 1024L)
-    val runtime = Runtime.getRuntime()
-    val freeHeapMb = (runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory())) / (1024L * 1024L)
-    availMb >= 180L && freeHeapMb >= 40L
-}.getOrDefault(false)
+private fun safeProgressFraction(raw: Float): Float =
+    if (raw.isFinite()) raw.coerceIn(0f, 1f) else 0f
 
 @OptIn(UnstableApi::class)
 private class ChannelAudioDelayProcessor : BaseAudioProcessor() {
@@ -257,11 +246,8 @@ private class ChannelAudioDelayProcessor : BaseAudioProcessor() {
 private class PlayerHolder {
     var active: ExoPlayer? = null
     var activeAudioDelay: ChannelAudioDelayProcessor? = null
-    var preload: ExoPlayer? = null
-    var preloadAudioDelay: ChannelAudioDelayProcessor? = null
-    var preloadListener: Player.Listener? = null
+    var activeUsesCustomAudioSink: Boolean = false
     var playerView: PlayerView? = null
-    var token: Int = 0
 }
 
 private val VALID_REQUIRED_STEP_MODES = setOf("recent", "frequent", "favorite", "category", "all")
@@ -295,12 +281,11 @@ private fun modeTitle(mode: String): String = when (mode) {
 }
 
 /**
- * Customizable 4-step down player controller with seamless background channel preloading
- * and automatic 3-second skip countdown on broken streams:
- * - While Channel A keeps playing, switching to Channel X preloads X silently first and
- *   shows a loading circle on the right side (moving right/next) or left side (moving left/prev).
- * - If a stream fails to play, a 3-second countdown automatically advances to the next channel
- *   with a Cancel button so the user can stay and retry.
+ * Customizable 4-step down player controller optimized for Android TV 14 (2 GB RAM devices):
+ * - Single ExoPlayer instance at all times so hardware codecs never compete or trigger LMK kills.
+ * - Stock Media3 audio sink whenever a channel's sync offset is 0ms; attaches audio delay processor
+ *   only when the user enables positive audio delay for a specific channel.
+ * - Automatic configurable skip countdown on broken or timed-out streams, staying in the active list.
  */
 @OptIn(UnstableApi::class)
 @Composable
@@ -328,6 +313,7 @@ fun IptvPlayerScreen(
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var currentChannel by remember(initialChannel.id) { mutableStateOf(initialChannel) }
     var downStep by remember { mutableIntStateOf(0) } // 0=hidden, 1=menu, 2..4=configured strips
     var syncPanelOpen by remember { mutableStateOf(false) }
@@ -338,24 +324,11 @@ fun IptvPlayerScreen(
     var zapToastVisible by remember { mutableStateOf(false) }
     var zapToastTick by remember { mutableIntStateOf(0) }
     var isPlaying by remember { mutableStateOf(true) }
-    var hasRenderedOnce by remember { mutableStateOf(false) }
+    var isBuffering by remember { mutableStateOf(true) }
     var playerError by remember { mutableStateOf<String?>(null) }
     var errorSkipCountdown by remember { mutableStateOf<Int?>(null) }
     var autoSkipCancelled by remember { mutableStateOf(false) }
     var lastSwitchDir by remember { mutableIntStateOf(1) }
-
-    // Background preload state (Channel A stays visible while Channel X loads)
-    var pendingChannel by remember { mutableStateOf<IptvChannel?>(null) }
-    var pendingDirection by remember { mutableIntStateOf(1) } // -1=left, +1=right
-    var pendingError by remember { mutableStateOf<String?>(null) }
-    var pendingCountdown by remember { mutableIntStateOf(0) }
-    var pendingHasCountdown by remember { mutableStateOf(false) }
-    var pendingKeepStep by remember { mutableIntStateOf(0) }
-    var pendingShowToast by remember { mutableStateOf(false) }
-    var pendingUpdateTape by remember { mutableStateOf(true) }
-    var pendingTokenState by remember { mutableIntStateOf(0) }
-    var pendingSourceMode by remember { mutableStateOf("all") }
-    var pendingSourceCategory by remember(initialChannel.id) { mutableStateOf(initialChannel.category.trim().ifBlank { "Other" }) }
 
     // Tracks which list (recent/frequent/favorite/category/all) triggered the current or last switch
     var lastSourceMode by remember { mutableStateOf("all") }
@@ -377,17 +350,15 @@ fun IptvPlayerScreen(
         syncStatusTick++
     }
 
-    val mainHandler = remember { Handler(Looper.getMainLooper()) }
-
-    fun createExoPlayer(audioDelayProcessor: ChannelAudioDelayProcessor): ExoPlayer? {
+    fun createExoPlayer(audioDelayProcessor: ChannelAudioDelayProcessor?): ExoPlayer? {
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                4_000,   // minBufferMs
-                15_000,  // maxBufferMs (much leaner than default 50s for TV boxes)
-                1_500,   // bufferForPlaybackMs
-                2_500    // bufferForPlaybackAfterRebufferMs
+                3_500,   // minBufferMs
+                12_000,  // maxBufferMs (lean footprint for 2 GB RAM Android TV boxes)
+                1_200,   // bufferForPlaybackMs
+                2_200    // bufferForPlaybackAfterRebufferMs
             )
-            .setTargetBufferBytes(12 * 1024 * 1024)
+            .setTargetBufferBytes(10 * 1024 * 1024)
             .setPrioritizeTimeOverSizeThresholds(false)
             .build()
         val audioAttributes = AudioAttributes.Builder()
@@ -396,23 +367,30 @@ fun IptvPlayerScreen(
             .build()
 
         return runCatching {
-            val renderersFactory = object : DefaultRenderersFactory(context) {
-                override fun buildAudioSink(
-                    context: Context,
-                    enableFloatOutput: Boolean,
-                    enableAudioTrackPlaybackParams: Boolean
-                ): AudioSink? {
-                    return try {
-                        DefaultAudioSink.Builder(context)
-                            .setEnableFloatOutput(enableFloatOutput)
-                            .setAudioProcessors(arrayOf<AudioProcessor>(audioDelayProcessor))
-                            .build()
-                    } catch (_: Throwable) {
-                        super.buildAudioSink(context, enableFloatOutput, enableAudioTrackPlaybackParams)
+            val renderersFactory = if (audioDelayProcessor != null) {
+                object : DefaultRenderersFactory(context) {
+                    override fun buildAudioSink(
+                        context: Context,
+                        enableFloatOutput: Boolean,
+                        enableAudioTrackPlaybackParams: Boolean
+                    ): AudioSink? {
+                        return try {
+                            DefaultAudioSink.Builder(context)
+                                .setEnableFloatOutput(enableFloatOutput)
+                                .setAudioProcessors(arrayOf<AudioProcessor>(audioDelayProcessor))
+                                .build()
+                        } catch (_: Throwable) {
+                            super.buildAudioSink(context, enableFloatOutput, enableAudioTrackPlaybackParams)
+                        }
                     }
-                }
-            }.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
-                .setEnableDecoderFallback(true)
+                }.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
+                    .setEnableDecoderFallback(true)
+            } else {
+                // 100% stock Media3 audio pipeline for normal channels (syncMs <= 0)
+                DefaultRenderersFactory(context)
+                    .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
+                    .setEnableDecoderFallback(true)
+            }
 
             ExoPlayer.Builder(context, renderersFactory)
                 .setLoadControl(loadControl)
@@ -420,7 +398,6 @@ fun IptvPlayerScreen(
                 .setHandleAudioBecomingNoisy(true)
                 .build()
         }.recoverCatching {
-            // Secondary fallback with default ExoPlayer renderers if custom sink fails on vendor TV firmware
             ExoPlayer.Builder(context)
                 .setLoadControl(loadControl)
                 .setAudioAttributes(audioAttributes, true)
@@ -449,39 +426,59 @@ fun IptvPlayerScreen(
         if (player == null) return
         if (listener != null) runCatching { player.removeListener(listener) }
         runCatching { player.stop() }
+        runCatching { player.clearVideoSurface() }
         runCatching { player.clearMediaItems() }
         runCatching { player.release() }
     }
 
     val playerHolder = remember { PlayerHolder() }
     var activePlayer by remember {
-        val initProcessor = ChannelAudioDelayProcessor().apply {
-            setDelayMs((syncOffsets[initialChannel.id] ?: 0).coerceIn(0, 2000))
+        val initDelayMs = (syncOffsets[initialChannel.id] ?: 0).coerceIn(0, 2000)
+        val initProcessor = if (initDelayMs > 0) {
+            ChannelAudioDelayProcessor().apply { setDelayMs(initDelayMs) }
+        } else {
+            null
         }
         val created = createExoPlayer(initProcessor)?.apply {
             playWhenReady = true
         }
         playerHolder.active = created
         playerHolder.activeAudioDelay = if (created != null) initProcessor else null
+        playerHolder.activeUsesCustomAudioSink = created != null && initProcessor != null
         mutableStateOf<ExoPlayer?>(created)
     }
 
-    fun releasePreloadPlayer() {
-        playerHolder.token++
-        val p = playerHolder.preload
-        val l = playerHolder.preloadListener
-        playerHolder.preload = null
-        playerHolder.preloadAudioDelay = null
-        playerHolder.preloadListener = null
-        releasePlayerSafely(p, l)
-    }
+    fun ensurePlayerForDelay(delayMs: Int): ExoPlayer? {
+        val clamped = delayMs.coerceIn(0, 2000)
+        val needsCustomSink = clamped > 0
+        val existing = playerHolder.active
+        if (existing != null && playerHolder.activeUsesCustomAudioSink == needsCustomSink) {
+            playerHolder.activeAudioDelay?.setDelayMs(clamped)
+            return existing
+        }
+        // Always release the old player FIRST so Android TV 14 never holds 2 hardware decoders at once
+        runCatching { playerHolder.playerView?.player = null }
+        releasePlayerSafely(existing)
+        playerHolder.active = null
+        playerHolder.activeAudioDelay = null
+        playerHolder.activeUsesCustomAudioSink = false
 
-    fun clearPendingSwitch() {
-        releasePreloadPlayer()
-        pendingChannel = null
-        pendingError = null
-        pendingHasCountdown = false
-        pendingCountdown = 0
+        val nextProcessor = if (needsCustomSink) {
+            ChannelAudioDelayProcessor().apply { setDelayMs(clamped) }
+        } else {
+            null
+        }
+        val created = createExoPlayer(nextProcessor)?.apply {
+            playWhenReady = true
+        }
+        playerHolder.active = created
+        playerHolder.activeAudioDelay = if (created != null) nextProcessor else null
+        playerHolder.activeUsesCustomAudioSink = created != null && nextProcessor != null
+        activePlayer = created
+        if (created != null) {
+            runCatching { playerHolder.playerView?.player = created }
+        }
+        return created
     }
 
     val safeStep2Mode = sanitizeRequiredStepMode(step2Mode, "recent")
@@ -580,19 +577,20 @@ fun IptvPlayerScreen(
         else activeStripChannels.indexOfFirst { it.id == currentChannel.id }.coerceAtLeast(0)
     }
 
-    // Centered sliding window (max 33 rendered cards) computed atomically so mode changes can never throw
+    // Centered sliding window (max 33 rendered cards), copied & deduplicated so LazyRow keys never collide
     val windowSize = STRIP_WINDOW_RADIUS * 2 + 1
     val (windowStart, windowedStripChannels) = remember(activeStripChannels, activeStripIdx, activeMode) {
-        val total = activeStripChannels.size
+        val deduped = activeStripChannels.distinctBy { it.id }
+        val total = deduped.size
         if (total == 0) {
             0 to emptyList()
         } else if (total <= windowSize) {
-            0 to activeStripChannels
+            0 to deduped
         } else {
             val safeIdx = activeStripIdx.coerceIn(0, total - 1)
             val start = (safeIdx - STRIP_WINDOW_RADIUS).coerceIn(0, total - windowSize)
             val end = (start + windowSize).coerceAtMost(total)
-            start to activeStripChannels.subList(start, end)
+            start to deduped.subList(start, end).toList()
         }
     }
     val localActiveIdx = (activeStripIdx - windowStart).coerceIn(0, (windowedStripChannels.size - 1).coerceAtLeast(0))
@@ -778,30 +776,21 @@ fun IptvPlayerScreen(
         sourceMode: String = if (keepStep >= 2 && activeMode != "none") activeMode else lastSourceMode,
         sourceCategory: String = stripCategory
     ) {
-        clearPendingSwitch()
-        hasRenderedOnce = false
+        isBuffering = true
         applyChannelMetadata(channel, keepStep, showToastIfHidden, updateTapeFromJump, sourceMode, sourceCategory)
-        var player = playerHolder.active ?: activePlayer
+        val targetDelayMs = (syncOffsets[channel.id] ?: 0).coerceIn(0, 2000)
+        val player = ensurePlayerForDelay(targetDelayMs)
         if (player == null) {
-            val freshProcessor = ChannelAudioDelayProcessor().apply {
-                setDelayMs((syncOffsets[channel.id] ?: 0).coerceIn(0, 2000))
-            }
-            player = createExoPlayer(freshProcessor)
-            if (player == null) {
-                playerError = "Could not initialize video player on this TV."
-                autoSkipCancelled = true
-                if (downStep == 0) downStep = 1
-                return
-            }
-            playerHolder.active = player
-            playerHolder.activeAudioDelay = freshProcessor
-            activePlayer = player
-        } else {
-            playerHolder.activeAudioDelay?.setDelayMs((syncOffsets[channel.id] ?: 0).coerceIn(0, 2000))
+            isBuffering = false
+            playerError = "Could not initialize video player on this TV."
+            autoSkipCancelled = true
+            if (downStep == 0) downStep = 1
+            return
         }
 
         val source = buildMediaSource(channel)
         if (source == null) {
+            isBuffering = false
             playerError = "Stream link could not be opened."
             autoSkipCancelled = false
             if (downStep == 0) downStep = 1
@@ -817,10 +806,37 @@ fun IptvPlayerScreen(
             player.playWhenReady = true
         }
         if (prepared.isFailure) {
+            isBuffering = false
             playerError = "Stream could not be played."
             autoSkipCancelled = false
             if (downStep == 0) downStep = 1
         }
+    }
+
+    fun applySyncOffsetForCurrentChannel(nextOffsetMs: Int, toastMessage: String) {
+        val clamped = nextOffsetMs.coerceIn(-2000, 2000)
+        val prevNeedsCustom = playerHolder.activeUsesCustomAudioSink
+        val nextNeedsCustom = clamped > 0
+        onSetSyncOffset(currentChannel.id, clamped)
+        if (prevNeedsCustom != nextNeedsCustom) {
+            val player = ensurePlayerForDelay(clamped.coerceAtLeast(0))
+            val source = buildMediaSource(currentChannel)
+            if (player != null && source != null) {
+                isBuffering = true
+                runCatching {
+                    player.stop()
+                    player.clearMediaItems()
+                    player.setMediaSource(source)
+                    player.prepare()
+                    player.volume = 1f
+                    player.playWhenReady = true
+                }
+            }
+        } else {
+            playerHolder.activeAudioDelay?.setDelayMs(clamped.coerceAtLeast(0))
+        }
+        showSyncToast(toastMessage)
+        interactionTick++
     }
 
     fun switchToChannel(
@@ -836,147 +852,17 @@ fun IptvPlayerScreen(
         lastSwitchDir = dir
         errorSkipCountdown = null
         autoSkipCancelled = false
-
-        val canPreload = playerError == null &&
-            hasRenderedOnce &&
-            channel.id != currentChannel.id &&
-            activePlayer != null &&
-            canSafelyPreload(context)
-        if (!canPreload) {
-            playDirect(channel, keepStep, showToastIfHidden, updateTapeFromJump, sourceMode, sourceCategory)
-            return
-        }
-
-        // Keep Channel A running smoothly while Channel X loads muted in a temporary standby player
-        releasePreloadPlayer()
-        val myToken = ++playerHolder.token
-        pendingTokenState = myToken
-        pendingChannel = channel
-        pendingDirection = dir
-        pendingError = null
-        pendingHasCountdown = false
-        pendingCountdown = 0
-        pendingKeepStep = keepStep
-        pendingShowToast = showToastIfHidden
-        pendingUpdateTape = updateTapeFromJump
-        pendingSourceMode = sourceMode
-        pendingSourceCategory = sourceCategory
-        lastSourceMode = sourceMode
-        lastSourceCategory = sourceCategory
-        lastSourceStep = keepStep
-        if (keepStep > 0) interactionTick++
-
-        val candidateSource = buildMediaSource(channel)
-        if (candidateSource == null) {
-            pendingError = "Unavailable (INVALID_URL)"
-            if (errorSkipSeconds > 0) {
-                pendingCountdown = errorSkipSeconds
-                pendingHasCountdown = true
-            }
-            return
-        }
-
-        val candidateAudioDelay = ChannelAudioDelayProcessor().apply {
-            setDelayMs((syncOffsets[channel.id] ?: 0).coerceIn(0, 2000))
-        }
-        val candidate = createExoPlayer(candidateAudioDelay)
-        if (candidate == null) {
-            playDirect(channel, keepStep, showToastIfHidden, updateTapeFromJump, sourceMode, sourceCategory)
-            return
-        }
-
-        candidate.volume = 0f
-        candidate.playWhenReady = true
-
-        val listener = object : Player.Listener {
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playerHolder.token != myToken) return
-                if (playbackState == Player.STATE_READY) {
-                    val oldActive = playerHolder.active
-                    runCatching { candidate.removeListener(this) }
-                    runCatching { candidate.volume = 1f }
-                    playerHolder.preload = null
-                    playerHolder.preloadListener = null
-                    playerHolder.active = candidate
-                    playerHolder.activeAudioDelay = candidateAudioDelay
-                    playerHolder.preloadAudioDelay = null
-                    activePlayer = candidate
-                    runCatching { playerHolder.playerView?.player = candidate }
-                    if (oldActive != null && oldActive !== candidate) {
-                        // Release old player after surface swap and listener dispatch return to avoid native codec crashes
-                        mainHandler.post { releasePlayerSafely(oldActive) }
-                    }
-                    hasRenderedOnce = true
-                    isPlaying = true
-                    pendingChannel = null
-                    pendingError = null
-                    pendingHasCountdown = false
-                    pendingCountdown = 0
-                    applyChannelMetadata(
-                        channel,
-                        pendingKeepStep,
-                        pendingShowToast,
-                        pendingUpdateTape,
-                        pendingSourceMode,
-                        pendingSourceCategory
-                    )
-                }
-            }
-
-            override fun onPlayerError(error: PlaybackException) {
-                if (playerHolder.token != myToken) return
-                val isDecoderConflict = error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
-                    error.errorCode == PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED ||
-                    error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED
-                releasePreloadPlayer()
-                if (isDecoderConflict) {
-                    // Single-decoder TV box fallback: release Channel A and load X directly
-                    mainHandler.post {
-                        playDirect(
-                            channel,
-                            pendingKeepStep,
-                            pendingShowToast,
-                            pendingUpdateTape,
-                            pendingSourceMode,
-                            pendingSourceCategory
-                        )
-                    }
-                } else {
-                    pendingError = "Unavailable (${error.errorCodeName})"
-                    if (errorSkipSeconds > 0) {
-                        pendingCountdown = errorSkipSeconds
-                        pendingHasCountdown = true
-                    } else {
-                        pendingCountdown = 0
-                        pendingHasCountdown = false
-                    }
-                }
-            }
-        }
-
-        playerHolder.preload = candidate
-        playerHolder.preloadAudioDelay = candidateAudioDelay
-        playerHolder.preloadListener = listener
-        val started = runCatching {
-            candidate.addListener(listener)
-            candidate.setMediaSource(candidateSource)
-            candidate.prepare()
-        }
-        if (started.isFailure) {
-            releasePreloadPlayer()
-            playDirect(channel, keepStep, showToastIfHidden, updateTapeFromJump, sourceMode, sourceCategory)
-        }
+        playDirect(channel, keepStep, showToastIfHidden, updateTapeFromJump, sourceMode, sourceCategory)
     }
 
     fun zapAll(delta: Int, keepStep: Int, showToast: Boolean = false) {
         if (orderedByCategory.isEmpty()) return
         val dir = if (delta < 0) -1 else 1
-        val anchor = pendingChannel ?: currentChannel
-        val idx = orderedByCategory.indexOfFirst { it.id == anchor.id }
+        val idx = orderedByCategory.indexOfFirst { it.id == currentChannel.id }
         val base = if (idx == -1) activeAllIdx else idx
         val nextIdx = (base + delta + orderedByCategory.size) % orderedByCategory.size
         val target = orderedByCategory.getOrNull(nextIdx) ?: return
-        if (target.id != currentChannel.id || pendingChannel != null) {
+        if (target.id != currentChannel.id) {
             switchToChannel(
                 target,
                 keepStep = keepStep,
@@ -991,7 +877,7 @@ fun IptvPlayerScreen(
 
     fun stepInActiveStrip(delta: Int) {
         val dir = if (delta < 0) -1 else 1
-        val anchor = pendingChannel ?: currentChannel
+        val anchor = currentChannel
         when (activeMode) {
             "recent" -> {
                 if (recentStripChannels.isEmpty()) return
@@ -1074,7 +960,7 @@ fun IptvPlayerScreen(
                 val baseIdx = activeStripChannels.indexOfFirst { it.id == anchor.id }.let { if (it >= 0) it else activeStripIdx }
                 val nextIdx = (baseIdx + delta + activeStripChannels.size) % activeStripChannels.size
                 val target = activeStripChannels.getOrNull(nextIdx) ?: return
-                if (target.id != currentChannel.id || pendingChannel != null) {
+                if (target.id != currentChannel.id) {
                     switchToChannel(
                         target,
                         keepStep = downStep,
@@ -1124,61 +1010,15 @@ fun IptvPlayerScreen(
         )
     }
 
-    // Safety timeout for background preload so unresponsive streams trigger the 3s error countdown
-    LaunchedEffect(pendingTokenState) {
-        if (pendingTokenState == 0) return@LaunchedEffect
-        val token = pendingTokenState
-        delay(9_000L)
-        if (playerHolder.token == token && pendingChannel != null && pendingError == null) {
-            releasePreloadPlayer()
-            pendingError = "Timed out loading stream"
-            if (errorSkipSeconds > 0) {
-                pendingCountdown = errorSkipSeconds
-                pendingHasCountdown = true
-            } else {
-                pendingCountdown = 0
-                pendingHasCountdown = false
-            }
-        }
-    }
-
-    // 3-second countdown when a preloaded channel fails (stays in the same active list!)
-    LaunchedEffect(pendingChannel?.id, pendingError, pendingHasCountdown, pendingCountdown, pendingSourceMode, pendingSourceCategory) {
-        val failed = pendingChannel ?: return@LaunchedEffect
-        val err = pendingError ?: return@LaunchedEffect
-        if (!pendingHasCountdown || err.isBlank()) return@LaunchedEffect
-        val count = pendingCountdown
-        if (count <= 0) {
-            var nextInfo = getNextInMode(failed, pendingDirection, pendingSourceMode, pendingSourceCategory)
-            if (nextInfo != null && nextInfo.first.id == currentChannel.id) {
-                nextInfo = getNextInMode(nextInfo.first, pendingDirection, pendingSourceMode, nextInfo.second)
-            }
-            if (nextInfo != null && nextInfo.first.id != currentChannel.id && nextInfo.first.id != failed.id) {
-                val (nextTarget, nextCat, fromTape) = nextInfo
-                if (fromTape) {
-                    val idx = recentStripChannels.indexOfFirst { it.id == nextTarget.id }
-                    if (idx >= 0) sessionIdx = idx
-                }
-                if (pendingSourceMode == "category") {
-                    stripCategory = nextCat
-                }
-                switchToChannel(
-                    nextTarget,
-                    keepStep = pendingKeepStep,
-                    showToastIfHidden = pendingShowToast,
-                    updateTapeFromJump = !fromTape,
-                    direction = pendingDirection,
-                    sourceMode = pendingSourceMode,
-                    sourceCategory = nextCat
-                )
-            } else {
-                clearPendingSwitch()
-            }
-            return@LaunchedEffect
-        }
-        delay(1_000L)
-        if (pendingChannel?.id == failed.id && pendingError != null && pendingHasCountdown && pendingCountdown == count) {
-            pendingCountdown = count - 1
+    // Safety timeout so unresponsive streams trigger the error card + auto-skip countdown
+    LaunchedEffect(currentChannel.id, isBuffering, playerError) {
+        if (!isBuffering || playerError != null) return@LaunchedEffect
+        delay(12_000L)
+        if (isBuffering && playerError == null) {
+            isBuffering = false
+            playerError = "Timed out loading stream."
+            autoSkipCancelled = false
+            if (downStep == 0) downStep = 1
         }
     }
 
@@ -1219,6 +1059,7 @@ fun IptvPlayerScreen(
 
     // Keep root focus active on launch so the first Down/Left/Right key press always works immediately
     LaunchedEffect(Unit) {
+        withFrameNanos { }
         runCatching { rootFocus.requestFocus() }
         delay(80)
         if (downStep != 1) runCatching { rootFocus.requestFocus() }
@@ -1232,37 +1073,24 @@ fun IptvPlayerScreen(
         }
     }
 
-    // Focus management across steps (immediate + post-composition fallback so focus never drops)
+    // Safe deferred focus management across steps (never called synchronously inside onPreviewKeyEvent)
     LaunchedEffect(downStep) {
+        withFrameNanos { }
+        withFrameNanos { }
         if (downStep == 1) {
-            delay(50)
+            delay(32)
             runCatching { firstControlFocus.requestFocus() }
         } else {
             runCatching { rootFocus.requestFocus() }
-            delay(60)
-            if (downStep != 1) runCatching { rootFocus.requestFocus() }
         }
     }
 
-    // Snap instantly when opening a strip or switching modes; gently glide only on single-step moves
-    var prevScrollMode by remember { mutableStateOf("") }
-    var prevScrollGlobalIdx by remember { mutableIntStateOf(-1) }
-    LaunchedEffect(downStep, activeMode, stripCategory, activeStripIdx, localActiveIdx) {
+    // Snap strip cleanly to the active channel without competing animations during rapid D-pad input
+    LaunchedEffect(downStep, activeMode, stripCategory, localActiveIdx, windowedStripChannels.size) {
         if (downStep >= 2 && windowedStripChannels.isNotEmpty()) {
+            withFrameNanos { }
             val scrollTarget = (localActiveIdx - 2).coerceIn(0, windowedStripChannels.lastIndex)
-            val modeChanged = prevScrollMode != activeMode
-            val jumpDistance = if (prevScrollGlobalIdx < 0) 999 else kotlin.math.abs(activeStripIdx - prevScrollGlobalIdx)
-            runCatching {
-                if (modeChanged || jumpDistance > 2) {
-                    stripRowState.scrollToItem(scrollTarget)
-                } else {
-                    stripRowState.animateScrollToItem(scrollTarget)
-                }
-            }
-            prevScrollMode = activeMode
-            prevScrollGlobalIdx = activeStripIdx
-        } else if (downStep < 2) {
-            prevScrollMode = ""
+            runCatching { stripRowState.scrollToItem(scrollTarget) }
         }
     }
 
@@ -1273,10 +1101,11 @@ fun IptvPlayerScreen(
         val timeoutMs = if (syncPanelOpen) maxOf(baseMs, 15_000L) else baseMs
         delay(timeoutMs)
         downStep = 0
+        withFrameNanos { }
         runCatching { rootFocus.requestFocus() }
     }
 
-    // Keep active audio processor offset synchronized with the current channel's saved value
+    // Keep active audio processor offset synchronized when switching channels
     LaunchedEffect(currentChannel.id, currentSyncMs, activePlayer) {
         playerHolder.activeAudioDelay?.setDelayMs(currentSyncMs.coerceAtLeast(0))
     }
@@ -1286,7 +1115,8 @@ fun IptvPlayerScreen(
         if (downStep != 1) {
             if (syncPanelOpen) syncPanelOpen = false
         } else if (syncPanelOpen) {
-            delay(50)
+            withFrameNanos { }
+            withFrameNanos { }
             runCatching { syncAutoFocus.requestFocus() }
         }
     }
@@ -1311,16 +1141,20 @@ fun IptvPlayerScreen(
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
-                if (playing) hasRenderedOnce = true
+                if (playing) isBuffering = false
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_READY) {
-                    hasRenderedOnce = true
+                when (playbackState) {
+                    Player.STATE_BUFFERING -> if (playerError == null) isBuffering = true
+                    Player.STATE_READY -> isBuffering = false
+                    Player.STATE_ENDED -> isBuffering = false
+                    else -> Unit
                 }
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                isBuffering = false
                 playerError = "Stream could not be played (${error.errorCodeName})."
                 autoSkipCancelled = false
                 if (downStep == 0) downStep = 1
@@ -1332,15 +1166,15 @@ fun IptvPlayerScreen(
         }
     }
 
-    // Release PlayerView surface first, then both active and preload players on leaving the screen
+    // Release PlayerView surface first, then the single active player on leaving the screen
     DisposableEffect(Unit) {
         onDispose {
             runCatching { playerHolder.playerView?.player = null }
             playerHolder.playerView = null
-            releasePreloadPlayer()
             releasePlayerSafely(playerHolder.active)
             playerHolder.active = null
             playerHolder.activeAudioDelay = null
+            playerHolder.activeUsesCustomAudioSink = false
         }
     }
 
@@ -1349,6 +1183,7 @@ fun IptvPlayerScreen(
             .fillMaxSize()
             .background(Color.Black)
             .focusRequester(rootFocus)
+            .focusGroup()
             .focusable()
             .onPreviewKeyEvent { keyEvent ->
                 if (keyEvent.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
@@ -1361,10 +1196,6 @@ fun IptvPlayerScreen(
                             syncPanelOpen -> {
                                 syncPanelOpen = false
                                 interactionTick++
-                                true
-                            }
-                            pendingChannel != null -> {
-                                clearPendingSwitch()
                                 true
                             }
                             downStep > 0 -> {
@@ -1395,39 +1226,32 @@ fun IptvPlayerScreen(
                         when (downStep) {
                             0 -> true
                             1 -> {
-                                runCatching { rootFocus.requestFocus() }
                                 downStep = 0
-                                if (pendingChannel != null) pendingKeepStep = 0
                                 true
                             }
                             else -> {
                                 val steps = computeEnabledStepNumbers(currentStep3Mode, currentStep4Mode)
                                 val pos = steps.indexOf(downStep)
-                                val nextStep = if (pos > 0) steps[pos - 1] else 0
-                                if (nextStep != 1) runCatching { rootFocus.requestFocus() }
-                                downStep = nextStep
-                                if (pendingChannel != null) pendingKeepStep = nextStep
+                                downStep = if (pos > 0) steps[pos - 1] else 0
                                 true
                             }
                         }
                     }
                     KeyEvent.KEYCODE_DPAD_DOWN -> {
+                        if (syncPanelOpen) return@onPreviewKeyEvent false
                         zapToastVisible = false
                         val steps = computeEnabledStepNumbers(currentStep3Mode, currentStep4Mode)
                         if (downStep == 0) {
                             downStep = 1
-                            if (pendingChannel != null) pendingKeepStep = 1
                         } else {
                             val pos = steps.indexOf(downStep)
                             val nextStep = if (pos >= 0 && pos < steps.lastIndex) steps[pos + 1] else downStep
                             if (nextStep != downStep) {
-                                // Grab rootFocus BEFORE Step 1 exits composition so D-pad events never drop
-                                runCatching { rootFocus.requestFocus() }
                                 if (modeForStep(nextStep) == "category") {
                                     stripCategory = CatalogData.effectiveCategory(currentChannel, displayCategoryMap, brandByChannelId)
                                 }
+                                // Defer focus transfer to LaunchedEffect(downStep) — never requestFocus() inside onPreviewKeyEvent
                                 downStep = nextStep
-                                if (pendingChannel != null) pendingKeepStep = nextStep
                             }
                         }
                         true
@@ -1476,13 +1300,14 @@ fun IptvPlayerScreen(
                 }
             }
     ) {
-        // Video surface automatically swaps cleanly when activePlayer flips to the preloaded player
+        // Video surface binds to the single active ExoPlayer
         AndroidView(
             factory = { ctx ->
                 PlayerView(ctx).apply {
                     player = activePlayer
                     useController = false
                     keepScreenOn = true
+                    setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
                     isFocusable = false
                     isFocusableInTouchMode = false
                     playerHolder.playerView = this
@@ -1540,170 +1365,45 @@ fun IptvPlayerScreen(
             }
         }
 
-        // Directional loading circle (or failed preload 3s countdown) on LEFT or RIGHT edge
-        val pChannel = pendingChannel
-        if (pChannel != null) {
-            val sideAlignment = if (pendingDirection >= 0) Alignment.CenterEnd else Alignment.CenterStart
+        // Lightweight directional buffering indicator on LEFT or RIGHT edge (single ExoPlayer)
+        if (isBuffering && playerError == null) {
+            val sideAlignment = if (lastSwitchDir >= 0) Alignment.CenterEnd else Alignment.CenterStart
             Box(
                 modifier = Modifier
                     .align(sideAlignment)
                     .padding(horizontal = 24.dp)
             ) {
-                if (pendingError == null) {
-                    Column(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(Color(0x520A0A12))
-                            .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(16.dp))
-                            .padding(horizontal = 18.dp, vertical = 14.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            LoadingCircleSpinner(size = 42.dp, color = Color.White, trackColor = Color.White.copy(alpha = 0.25f))
-                            Text(
-                                text = if (pendingDirection >= 0) "→" else "←",
-                                color = Color.White,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
+                Column(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color(0x660A0A12))
+                        .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(16.dp))
+                        .padding(horizontal = 18.dp, vertical = 14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        LoadingCircleSpinner(size = 40.dp, color = Color.White, trackColor = Color.White.copy(alpha = 0.24f))
                         Text(
-                            text = pChannel.name,
-                            color = Color.White,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "Loading next...",
-                            color = Color.White.copy(alpha = 0.85f),
-                            fontSize = 10.sp
-                        )
-                    }
-                } else {
-                    val count = if (pendingHasCountdown) pendingCountdown else errorSkipSeconds
-                    val pendingListLabel = listLabelFor(pendingSourceMode, pendingSourceCategory)
-                    val safeMax = errorSkipSeconds.coerceAtLeast(1).toFloat()
-                    Column(
-                        modifier = Modifier
-                            .width(248.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(Color(0x5C0A0A12))
-                            .border(1.dp, accent.copy(alpha = 0.62f), RoundedCornerShape(14.dp))
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = pChannel.name,
+                            text = if (lastSwitchDir >= 0) "→" else "←",
                             color = Color.White,
                             fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            fontWeight = FontWeight.Bold
                         )
-                        Text(
-                            text = if (errorSkipSeconds > 0 && pendingHasCountdown) {
-                                "Unavailable · Next in $pendingListLabel in ${count}s..."
-                            } else {
-                                "Unavailable · Auto-skip off"
-                            },
-                            color = Color.White.copy(alpha = 0.9f),
-                            fontSize = 11.sp
-                        )
-                        if (errorSkipSeconds > 0 && pendingHasCountdown) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(3.dp)
-                                    .clip(RoundedCornerShape(2.dp))
-                                    .background(Color.White.copy(alpha = 0.25f))
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxHeight()
-                                        .fillMaxWidth((count / safeMax).coerceIn(0f, 1f))
-                                        .background(accent)
-                                )
-                            }
-                        }
-                        if (showSkipNowButton || showStayHereButton) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                if (showSkipNowButton) {
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(accent.copy(alpha = 0.82f))
-                                            .clickable {
-                                                var nextInfo = getNextInMode(pChannel, pendingDirection, pendingSourceMode, pendingSourceCategory)
-                                                if (nextInfo != null && nextInfo.first.id == currentChannel.id) {
-                                                    nextInfo = getNextInMode(nextInfo.first, pendingDirection, pendingSourceMode, nextInfo.second)
-                                                }
-                                                if (nextInfo != null && nextInfo.first.id != currentChannel.id) {
-                                                    val (nextTarget, nextCat, fromTape) = nextInfo
-                                                    if (fromTape) {
-                                                        val idx = recentStripChannels.indexOfFirst { it.id == nextTarget.id }
-                                                        if (idx >= 0) sessionIdx = idx
-                                                    }
-                                                    if (pendingSourceMode == "category") stripCategory = nextCat
-                                                    switchToChannel(
-                                                        nextTarget,
-                                                        keepStep = pendingKeepStep,
-                                                        showToastIfHidden = pendingShowToast,
-                                                        updateTapeFromJump = !fromTape,
-                                                        direction = pendingDirection,
-                                                        sourceMode = pendingSourceMode,
-                                                        sourceCategory = nextCat
-                                                    )
-                                                } else {
-                                                    clearPendingSwitch()
-                                                }
-                                            }
-                                            .padding(vertical = 6.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = "Skip now",
-                                            color = Color.White,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1
-                                        )
-                                    }
-                                }
-                                if (showStayHereButton) {
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(Color.White.copy(alpha = 0.18f))
-                                            .clickable { clearPendingSwitch() }
-                                            .padding(vertical = 6.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = "Stay here",
-                                            color = Color.White,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            maxLines = 1
-                                        )
-                                    }
-                                }
-                            }
-                        } else {
-                            Text(
-                                text = "Press Back to stay here",
-                                color = Color.White.copy(alpha = 0.78f),
-                                fontSize = 10.sp
-                            )
-                        }
                     }
+                    Text(
+                        text = currentChannel.name,
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "Loading…",
+                        color = Color.White.copy(alpha = 0.85f),
+                        fontSize = 10.sp
+                    )
                 }
             }
         }
@@ -1818,17 +1518,11 @@ fun IptvPlayerScreen(
             }
         }
 
-        // Stepped Bottom Overlay
-        AnimatedVisibility(
-            visible = downStep > 0,
-            enter = slideInVertically(tween(200, easing = FastOutSlowInEasing)) { it / 2 } + fadeIn(tween(180, easing = FastOutSlowInEasing)),
-            exit = slideOutVertically(tween(180, easing = FastOutSlowInEasing)) { it / 2 } + fadeOut(tween(150, easing = FastOutSlowInEasing)),
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .fillMaxWidth()
-        ) {
+        // Stepped Bottom Overlay — direct conditional render avoids exiting-focus-node races and GPU layer spikes over SurfaceView
+        if (downStep > 0) {
             Column(
                 modifier = Modifier
+                    .align(Alignment.BottomStart)
                     .fillMaxWidth()
                     .background(
                         Brush.verticalGradient(
@@ -1917,8 +1611,7 @@ fun IptvPlayerScreen(
                                     accent = accent,
                                     modifier = Modifier.focusRequester(syncAutoFocus),
                                     onClick = {
-                                        onSetSyncOffset(currentChannel.id, 0)
-                                        playerHolder.activeAudioDelay?.setDelayMs(0)
+                                        applySyncOffsetForCurrentChannel(0, "Auto-synced live stream. Fine-tune if still off.")
                                         runCatching {
                                             activePlayer?.let { p ->
                                                 p.seekToDefaultPosition()
@@ -1926,81 +1619,60 @@ fun IptvPlayerScreen(
                                                 p.playWhenReady = true
                                             }
                                         }
-                                        showSyncToast("Auto-synced live stream. Fine-tune if still off.")
-                                        interactionTick++
                                     }
                                 )
                                 TvActionButton(
                                     label = "Video +200ms",
                                     onClick = {
                                         val next = (currentSyncMs - 200).coerceIn(-2000, 2000)
-                                        onSetSyncOffset(currentChannel.id, next)
-                                        playerHolder.activeAudioDelay?.setDelayMs(next.coerceAtLeast(0))
-                                        showSyncToast(
-                                            when {
-                                                next > 0 -> "Audio delayed +${next}ms for this channel."
-                                                next == 0 -> "Reset sync to 0ms for this channel."
-                                                else -> "Saved ${next}ms for this channel. On live TV, try Auto Sync or Audio +ms."
-                                            }
-                                        )
-                                        interactionTick++
+                                        val msg = when {
+                                            next > 0 -> "Audio delayed +${next}ms for this channel."
+                                            next == 0 -> "Reset sync to 0ms for this channel."
+                                            else -> "Saved ${next}ms for this channel. On live TV, try Auto Sync or Audio +ms."
+                                        }
+                                        applySyncOffsetForCurrentChannel(next, msg)
                                     }
                                 )
                                 TvActionButton(
                                     label = "Video +50ms",
                                     onClick = {
                                         val next = (currentSyncMs - 50).coerceIn(-2000, 2000)
-                                        onSetSyncOffset(currentChannel.id, next)
-                                        playerHolder.activeAudioDelay?.setDelayMs(next.coerceAtLeast(0))
-                                        showSyncToast(
-                                            when {
-                                                next > 0 -> "Audio delayed +${next}ms for this channel."
-                                                next == 0 -> "Reset sync to 0ms for this channel."
-                                                else -> "Saved ${next}ms for this channel. On live TV, try Auto Sync or Audio +ms."
-                                            }
-                                        )
-                                        interactionTick++
+                                        val msg = when {
+                                            next > 0 -> "Audio delayed +${next}ms for this channel."
+                                            next == 0 -> "Reset sync to 0ms for this channel."
+                                            else -> "Saved ${next}ms for this channel. On live TV, try Auto Sync or Audio +ms."
+                                        }
+                                        applySyncOffsetForCurrentChannel(next, msg)
                                     }
                                 )
                                 TvActionButton(
                                     label = "Reset 0ms",
                                     onClick = {
-                                        onSetSyncOffset(currentChannel.id, 0)
-                                        playerHolder.activeAudioDelay?.setDelayMs(0)
-                                        showSyncToast("Reset sync to 0ms for this channel.")
-                                        interactionTick++
+                                        applySyncOffsetForCurrentChannel(0, "Reset sync to 0ms for this channel.")
                                     }
                                 )
                                 TvActionButton(
                                     label = "Audio +50ms",
                                     onClick = {
                                         val next = (currentSyncMs + 50).coerceIn(-2000, 2000)
-                                        onSetSyncOffset(currentChannel.id, next)
-                                        playerHolder.activeAudioDelay?.setDelayMs(next.coerceAtLeast(0))
-                                        showSyncToast(
-                                            when {
-                                                next > 0 -> "Audio delayed +${next}ms for this channel."
-                                                next == 0 -> "Reset sync to 0ms for this channel."
-                                                else -> "Saved ${next}ms for this channel."
-                                            }
-                                        )
-                                        interactionTick++
+                                        val msg = when {
+                                            next > 0 -> "Audio delayed +${next}ms for this channel."
+                                            next == 0 -> "Reset sync to 0ms for this channel."
+                                            else -> "Saved ${next}ms for this channel."
+                                        }
+                                        applySyncOffsetForCurrentChannel(next, msg)
                                     }
                                 )
                                 TvActionButton(
                                     label = "Audio +200ms",
                                     onClick = {
                                         val next = (currentSyncMs + 200).coerceIn(-2000, 2000)
-                                        onSetSyncOffset(currentChannel.id, next)
-                                        playerHolder.activeAudioDelay?.setDelayMs(next.coerceAtLeast(0))
-                                        showSyncToast(
-                                            when {
-                                                next > 0 -> "Audio delayed +${next}ms for this channel."
-                                                next == 0 -> "Reset sync to 0ms for this channel."
-                                                else -> "Saved ${next}ms for this channel."
-                                            }
-                                        )
-                                        interactionTick++
+                                        val msg = when {
+                                            next > 0 -> "Audio delayed +${next}ms for this channel."
+                                            next == 0 -> "Reset sync to 0ms for this channel."
+                                            else -> "Saved ${next}ms for this channel."
+                                        }
+                                        applySyncOffsetForCurrentChannel(next, msg)
                                     }
                                 )
                                 TvActionButton(
@@ -2008,7 +1680,10 @@ fun IptvPlayerScreen(
                                     onClick = {
                                         syncPanelOpen = false
                                         interactionTick++
-                                        runCatching { firstControlFocus.requestFocus() }
+                                        scope.launch {
+                                            withFrameNanos { }
+                                            runCatching { firstControlFocus.requestFocus() }
+                                        }
                                     }
                                 )
                             }
@@ -2094,7 +1769,7 @@ fun IptvPlayerScreen(
                             Box(
                                 modifier = Modifier
                                     .fillMaxHeight()
-                                    .fillMaxWidth(epg.progressFraction)
+                                    .fillMaxWidth(safeProgressFraction(epg.progressFraction))
                                     .background(accent)
                             )
                         }
@@ -2124,7 +1799,7 @@ fun IptvPlayerScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        itemsIndexed(windowedStripChannels.distinctBy { it.id }, key = { _, ch -> "s${downStep}_${activeMode}_${ch.id}" }) { localIdx, ch ->
+                        itemsIndexed(windowedStripChannels, key = { _, ch -> "s${downStep}_${activeMode}_${ch.id}" }) { localIdx, ch ->
                             val globalIdx = windowStart + localIdx
                             val isRunning = ch.id == currentChannel.id
                             val badge = when (activeMode) {
@@ -2195,9 +1870,7 @@ fun IptvPlayerScreen(
                         if (mode == "category") {
                             stripCategory = CatalogData.effectiveCategory(currentChannel, displayCategoryMap, brandByChannelId)
                         }
-                        if (stepNum != 1) runCatching { rootFocus.requestFocus() }
                         downStep = stepNum
-                        if (pendingChannel != null) pendingKeepStep = stepNum
                         interactionTick++
                     }
                 )
@@ -2262,6 +1935,7 @@ private fun StepIndicatorDot(
         modifier = Modifier
             .padding(horizontal = 8.dp)
             .clip(RoundedCornerShape(6.dp))
+            .focusProperties { canFocus = false }
             .clickable(onClick = onClick)
             .padding(horizontal = 6.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -2367,13 +2041,8 @@ private fun StripChannelCard(
     onClick: () -> Unit
 ) {
     val context = LocalContext.current
-    val scale by animateFloatAsState(
-        targetValue = if (isRunning) 1.04f else 0.97f,
-        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
-        label = "strip_scale"
-    )
     val seedColor = remember(channel.name) { Color(CatalogData.colorFor(channel.name)) }
-    val logoRequest = remember(channel.logoUrl) {
+    val logoRequest = remember(channel.logoUrl, context) {
         channel.logoUrl?.takeIf { it.isNotBlank() }?.let { url ->
             ImageRequest.Builder(context)
                 .data(url)
@@ -2386,11 +2055,7 @@ private fun StripChannelCard(
     Column(
         modifier = Modifier
             .width(156.dp)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-                alpha = if (isRunning) 1f else 0.86f
-            }
+            .focusProperties { canFocus = false }
             .clickable(onClick = onClick)
     ) {
         Box(
@@ -2455,7 +2120,7 @@ private fun StripChannelCard(
                     Box(
                         modifier = Modifier
                             .fillMaxHeight()
-                            .fillMaxWidth(epg.progressFraction)
+                            .fillMaxWidth(safeProgressFraction(epg.progressFraction))
                             .background(accent)
                     )
                 }

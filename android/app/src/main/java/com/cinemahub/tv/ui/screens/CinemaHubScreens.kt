@@ -135,7 +135,9 @@ fun CinemaHubApp(
     var backupErrorMsg by remember { mutableStateOf<String?>(null) }
     var backExitPromptAt by remember { mutableLongStateOf(0L) }
     val focusManager = LocalFocusManager.current
-    val sixthPinnedFocus = remember { FocusRequester() }
+    val sidebarRequesters = remember { HashMap<String, FocusRequester>() }
+    val sidebarScrollState = rememberScrollState()
+    var focusedSidebarKey by remember { mutableStateOf("nav:home") }
 
     // Standard IPTV state
     var playlists by remember { mutableStateOf<List<IptvPlaylist>>(CatalogData.defaultPlaylists) }
@@ -394,16 +396,18 @@ fun CinemaHubApp(
                     }
                 }
             } finally {
-                // Always persist partial/completed working channels so interrupted scans don't lose progress
+                // Always persist partial/completed working channels without throwing CancellationException
                 lastScanEndedAt = System.currentTimeMillis()
                 if (merged.isNotEmpty()) {
                     val latestF = if (targetScope == PlaylistScope.INCOGNITO) incFavoriteIds else favoriteIds
                     val latestR = if (targetScope == PlaylistScope.INCOGNITO) emptyList() else recentIds
-                    prefsRepo.saveCachedChannels(targetScope, merged, latestF, latestR)
-                    if (targetScope == PlaylistScope.STANDARD && onlyIds == null && merged.any { it.status == ChannelStatus.WORKING }) {
-                        val now = System.currentTimeMillis()
-                        lastScanAt = now
-                        prefsRepo.saveLastScanAt(now)
+                    withContext(kotlinx.coroutines.NonCancellable) {
+                        runCatching { prefsRepo.saveCachedChannels(targetScope, merged, latestF, latestR) }
+                        if (targetScope == PlaylistScope.STANDARD && onlyIds == null && merged.any { it.status == ChannelStatus.WORKING }) {
+                            val now = System.currentTimeMillis()
+                            lastScanAt = now
+                            runCatching { prefsRepo.saveLastScanAt(now) }
+                        }
                     }
                 }
                 setProg(ScanProgress())
@@ -426,7 +430,7 @@ fun CinemaHubApp(
                 } else {
                     favoriteSnapshots = updatedSnaps
                 }
-                prefsRepo.saveFavoriteSnapshots(targetScope, updatedSnaps)
+                runCatching { prefsRepo.saveFavoriteSnapshots(targetScope, updatedSnaps) }
             }
         }
 
@@ -1177,14 +1181,47 @@ fun CinemaHubApp(
         return
     }
 
+    LaunchedEffect(nav) {
+        sidebarFocusGuard = false
+    }
+
+    LaunchedEffect(activeWatch) {
+        if (activeWatch == null) {
+            sidebarFocusGuard = false
+            sidebarExpanded = false
+            sidebarMoreOpen = false
+        }
+    }
+
+    fun exitSidebarToContent(waitForLayout: Boolean) {
+        sidebarMoreOpen = false
+        sidebarExpanded = false
+        if (waitForLayout) {
+            scope.launch {
+                androidx.compose.runtime.withFrameNanos { }
+                androidx.compose.runtime.withFrameNanos { }
+                val moved = runCatching { focusManager.moveFocus(FocusDirection.Right) }.getOrDefault(false)
+                if (!moved) {
+                    delay(48)
+                    runCatching { focusManager.moveFocus(FocusDirection.Right) }
+                }
+            }
+        } else {
+            val moved = runCatching { focusManager.moveFocus(FocusDirection.Right) }.getOrDefault(false)
+            if (!moved) {
+                scope.launch {
+                    androidx.compose.runtime.withFrameNanos { }
+                    runCatching { focusManager.moveFocus(FocusDirection.Right) }
+                }
+            }
+        }
+    }
+
     BackHandler(enabled = activeWatch == null && !sidebarFocusGuard) {
         when {
             sidebarExpanded -> {
                 if (sidebarMoreOpen) sidebarMoreOpen = false
-                else {
-                    sidebarExpanded = false
-                    focusManager.moveFocus(FocusDirection.Right)
-                }
+                else exitSidebarToContent(waitForLayout = false)
             }
             nav == NavSection.HOME && activeSidebarFilter != null -> activeSidebarFilter = null
             nav == NavSection.HOME && searchQuery.isNotBlank() -> searchQuery = ""
@@ -1206,12 +1243,12 @@ fun CinemaHubApp(
     val collapsedRailWidth = 64.dp
     val railWidth by animateDpAsState(
         targetValue = if (sidebarExpanded) 220.dp else collapsedRailWidth,
-        animationSpec = tween(durationMillis = 170, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing),
         label = "rail_width"
     )
     val scrimAlpha by animateFloatAsState(
         targetValue = if (sidebarExpanded) 0.56f else 0f,
-        animationSpec = tween(durationMillis = 170, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing),
         label = "rail_scrim"
     )
 
@@ -1996,20 +2033,58 @@ fun CinemaHubApp(
             )
         }
 
-        // YouTube TV-style overlay left rail: collapses to 64dp icons, expands over content to 220dp when focused
+        // Build deterministic sidebar focus order so D-pad Up/Down never stalls on Android TV 14
+        val sidebarEntries = remember(pinnedSidebarItems, sidebarMoreOpen, sidebarExpanded, profile2Enabled) {
+            buildList {
+                add("nav:home")
+                add("nav:favorites")
+                add("nav:playlists")
+                add("nav:search")
+                pinnedSidebarItems.take(5).forEach { (type, key, _) -> add("pin:$type:$key") }
+                if (pinnedSidebarItems.size > 5) {
+                    add("action:more")
+                    if (sidebarExpanded && sidebarMoreOpen) {
+                        pinnedSidebarItems.drop(5).forEach { (type, key, _) -> add("pin:$type:$key") }
+                    }
+                }
+                if (profile2Enabled) add("nav:profile2")
+                add("nav:settings")
+            }
+        }
+        fun sidebarReq(entryKey: String): FocusRequester =
+            sidebarRequesters.getOrPut(entryKey) { FocusRequester() }
+        fun sidebarItemMod(entryKey: String): Modifier {
+            val idx = sidebarEntries.indexOf(entryKey)
+            val prevReq = if (idx > 0) sidebarReq(sidebarEntries[idx - 1]) else FocusRequester.Cancel
+            val nextReq = if (idx >= 0 && idx < sidebarEntries.lastIndex) sidebarReq(sidebarEntries[idx + 1]) else FocusRequester.Cancel
+            return Modifier
+                .focusRequester(sidebarReq(entryKey))
+                .focusProperties {
+                    up = prevReq
+                    down = nextReq
+                    left = FocusRequester.Cancel
+                }
+                .onFocusChanged { state ->
+                    if (state.hasFocus) {
+                        focusedSidebarKey = entryKey
+                    }
+                }
+        }
+
+        // YouTube TV-style overlay left rail: fixed row geometry + deterministic vertical D-pad chain
         Box(
             modifier = Modifier
                 .align(Alignment.CenterStart)
                 .width(railWidth)
                 .fillMaxHeight()
                 .zIndex(20f)
+                .clipToBounds()
                 .background(if (inIncognito) Color(0xFF0E0E17) else CinemaRail)
                 .focusProperties { canFocus = !sidebarFocusGuard }
+                .focusGroup()
                 .onFocusChanged {
                     if (it.hasFocus && lastScanEndedAt > 0L && (System.currentTimeMillis() - lastScanEndedAt) < 450L) {
-                        sidebarExpanded = false
-                        sidebarMoreOpen = false
-                        focusManager.moveFocus(FocusDirection.Right)
+                        exitSidebarToContent(waitForLayout = false)
                         return@onFocusChanged
                     }
                     sidebarExpanded = it.hasFocus
@@ -2017,37 +2092,69 @@ fun CinemaHubApp(
                 }
                 .onPreviewKeyEvent { keyEvent ->
                     val native = keyEvent.nativeKeyEvent
-                    if (sidebarExpanded && native.action == KeyEvent.ACTION_DOWN) {
-                        if (native.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
-                            sidebarExpanded = false
-                            focusManager.moveFocus(FocusDirection.Right)
-                            return@onPreviewKeyEvent true
+                    if (native.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
+                    when (native.keyCode) {
+                        KeyEvent.KEYCODE_DPAD_DOWN -> {
+                            if (sidebarEntries.isEmpty()) return@onPreviewKeyEvent false
+                            val curIdx = sidebarEntries.indexOf(focusedSidebarKey).takeIf { it >= 0 } ?: 0
+                            val nextIdx = (curIdx + 1).coerceAtMost(sidebarEntries.lastIndex)
+                            val targetKey = sidebarEntries[nextIdx]
+                            focusedSidebarKey = targetKey
+                            scope.launch {
+                                androidx.compose.runtime.withFrameNanos { }
+                                runCatching { sidebarReq(targetKey).requestFocus() }
+                            }
+                            true
                         }
-                        if (native.keyCode == KeyEvent.KEYCODE_BACK) {
+                        KeyEvent.KEYCODE_DPAD_UP -> {
+                            if (sidebarEntries.isEmpty()) return@onPreviewKeyEvent false
+                            val curIdx = sidebarEntries.indexOf(focusedSidebarKey).takeIf { it >= 0 } ?: 0
+                            val prevIdx = (curIdx - 1).coerceAtLeast(0)
+                            val targetKey = sidebarEntries[prevIdx]
+                            focusedSidebarKey = targetKey
+                            scope.launch {
+                                androidx.compose.runtime.withFrameNanos { }
+                                runCatching { sidebarReq(targetKey).requestFocus() }
+                            }
+                            true
+                        }
+                        KeyEvent.KEYCODE_DPAD_LEFT -> true
+                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                            exitSidebarToContent(waitForLayout = false)
+                            true
+                        }
+                        KeyEvent.KEYCODE_BACK -> {
                             if (sidebarMoreOpen) {
                                 sidebarMoreOpen = false
+                                focusedSidebarKey = "action:more"
+                                scope.launch {
+                                    androidx.compose.runtime.withFrameNanos { }
+                                    runCatching { sidebarReq("action:more").requestFocus() }
+                                }
                             } else {
-                                sidebarExpanded = false
-                                focusManager.moveFocus(FocusDirection.Right)
+                                exitSidebarToContent(waitForLayout = false)
                             }
-                            return@onPreviewKeyEvent true
+                            true
                         }
+                        else -> false
                     }
-                    false
                 }
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = if (sidebarExpanded) 10.dp else 8.dp, vertical = 14.dp),
-                horizontalAlignment = if (sidebarExpanded) Alignment.Start else Alignment.CenterHorizontally,
+                    .verticalScroll(sidebarScrollState)
+                    .padding(horizontal = 10.dp, vertical = 14.dp),
+                horizontalAlignment = Alignment.Start,
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = if (sidebarExpanded) 8.dp else 0.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(40.dp)
+                        .padding(horizontal = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Box(
                         modifier = Modifier
@@ -2080,42 +2187,54 @@ fun CinemaHubApp(
                     label = "Home",
                     icon = Icons.Filled.Home,
                     selected = nav == NavSection.HOME && activeSidebarFilter == null,
-                    expanded = sidebarExpanded
+                    expanded = sidebarExpanded,
+                    modifier = sidebarItemMod("nav:home")
                 ) {
                     activeSidebarFilter = null
-                    sidebarMoreOpen = false
                     nav = NavSection.HOME
-                    sidebarExpanded = false
-                    focusManager.moveFocus(FocusDirection.Right)
+                    exitSidebarToContent(waitForLayout = true)
                 }
-                SidebarNavItem(label = "Favorites", icon = Icons.Filled.Star, selected = nav == NavSection.FAVORITES, expanded = sidebarExpanded) {
-                    sidebarMoreOpen = false
+                SidebarNavItem(
+                    label = "Favorites",
+                    icon = Icons.Filled.Star,
+                    selected = nav == NavSection.FAVORITES,
+                    expanded = sidebarExpanded,
+                    modifier = sidebarItemMod("nav:favorites")
+                ) {
                     nav = NavSection.FAVORITES
-                    sidebarExpanded = false
-                    focusManager.moveFocus(FocusDirection.Right)
+                    exitSidebarToContent(waitForLayout = true)
                 }
-                SidebarNavItem(label = "Playlists", icon = Icons.Filled.List, selected = nav == NavSection.PLAYLISTS, expanded = sidebarExpanded) {
-                    sidebarMoreOpen = false
+                SidebarNavItem(
+                    label = "Playlists",
+                    icon = Icons.Filled.List,
+                    selected = nav == NavSection.PLAYLISTS,
+                    expanded = sidebarExpanded,
+                    modifier = sidebarItemMod("nav:playlists")
+                ) {
                     nav = NavSection.PLAYLISTS
-                    sidebarExpanded = false
-                    focusManager.moveFocus(FocusDirection.Right)
+                    exitSidebarToContent(waitForLayout = true)
                 }
-                SidebarNavItem(label = "Search", icon = Icons.Filled.Search, selected = nav == NavSection.SEARCH, expanded = sidebarExpanded) {
-                    sidebarMoreOpen = false
+                SidebarNavItem(
+                    label = "Search",
+                    icon = Icons.Filled.Search,
+                    selected = nav == NavSection.SEARCH,
+                    expanded = sidebarExpanded,
+                    modifier = sidebarItemMod("nav:search")
+                ) {
                     nav = NavSection.SEARCH
-                    sidebarExpanded = false
-                    focusManager.moveFocus(FocusDirection.Right)
+                    exitSidebarToContent(waitForLayout = true)
                 }
 
                 if (pinnedSidebarItems.isNotEmpty()) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 4.dp, horizontal = if (sidebarExpanded) 8.dp else 4.dp)
+                            .padding(vertical = 4.dp, horizontal = 8.dp)
                             .height(1.dp)
                             .background(Color.White.copy(alpha = 0.1f))
                     )
                     pinnedSidebarItems.take(5).forEach { (type, key, label) ->
+                        val entryKey = "pin:$type:$key"
                         val isActiveShortcut = nav == NavSection.HOME &&
                             activeSidebarFilter?.first == type &&
                             activeSidebarFilter?.second == key
@@ -2123,12 +2242,11 @@ fun CinemaHubApp(
                             label = label,
                             selected = isActiveShortcut,
                             expanded = sidebarExpanded,
+                            modifier = sidebarItemMod(entryKey),
                             onClick = {
                                 activeSidebarFilter = Triple(type, key, label)
-                                sidebarMoreOpen = false
                                 nav = NavSection.HOME
-                                sidebarExpanded = false
-                                focusManager.moveFocus(FocusDirection.Right)
+                                exitSidebarToContent(waitForLayout = true)
                             }
                         )
                     }
@@ -2137,20 +2255,28 @@ fun CinemaHubApp(
                             label = if (sidebarMoreOpen) "Show less" else "More (${pinnedSidebarItems.size - 5})",
                             icon = if (sidebarMoreOpen) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
                             selected = sidebarMoreOpen,
-                            expanded = sidebarExpanded
+                            expanded = sidebarExpanded,
+                            modifier = sidebarItemMod("action:more")
                         ) {
                             val next = !sidebarMoreOpen
                             sidebarMoreOpen = next
                             if (next) {
-                                scope.launch {
-                                    delay(30)
-                                    runCatching { sixthPinnedFocus.requestFocus() }
+                                val firstExtra = pinnedSidebarItems.getOrNull(5)
+                                if (firstExtra != null) {
+                                    val extraKey = "pin:${firstExtra.first}:${firstExtra.second}"
+                                    scope.launch {
+                                        androidx.compose.runtime.withFrameNanos { }
+                                        delay(24)
+                                        focusedSidebarKey = extraKey
+                                        runCatching { sidebarReq(extraKey).requestFocus() }
+                                    }
                                 }
                             }
                         }
 
                         if (sidebarExpanded && sidebarMoreOpen) {
-                            pinnedSidebarItems.drop(5).forEachIndexed { idx, (type, key, label) ->
+                            pinnedSidebarItems.drop(5).forEach { (type, key, label) ->
+                                val entryKey = "pin:$type:$key"
                                 val isActiveShortcut = nav == NavSection.HOME &&
                                     activeSidebarFilter?.first == type &&
                                     activeSidebarFilter?.second == key
@@ -2158,13 +2284,11 @@ fun CinemaHubApp(
                                     label = label,
                                     selected = isActiveShortcut,
                                     expanded = true,
-                                    modifier = if (idx == 0) Modifier.focusRequester(sixthPinnedFocus) else Modifier,
+                                    modifier = sidebarItemMod(entryKey),
                                     onClick = {
                                         activeSidebarFilter = Triple(type, key, label)
-                                        sidebarMoreOpen = false
                                         nav = NavSection.HOME
-                                        sidebarExpanded = false
-                                        focusManager.moveFocus(FocusDirection.Right)
+                                        exitSidebarToContent(waitForLayout = true)
                                     }
                                 )
                             }
@@ -2175,7 +2299,7 @@ fun CinemaHubApp(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 4.dp, horizontal = if (sidebarExpanded) 8.dp else 4.dp)
+                        .padding(vertical = 4.dp, horizontal = 8.dp)
                         .height(1.dp)
                         .background(Color.White.copy(alpha = 0.1f))
                 )
@@ -2186,21 +2310,24 @@ fun CinemaHubApp(
                         icon = Icons.Filled.Person,
                         selected = nav == NavSection.INCOGNITO,
                         expanded = sidebarExpanded,
-                        activeTint = IncognitoAccent
+                        activeTint = IncognitoAccent,
+                        modifier = sidebarItemMod("nav:profile2")
                     ) {
-                        sidebarMoreOpen = false
                         touchProfile2Used()
                         nav = NavSection.INCOGNITO
-                        sidebarExpanded = false
-                        focusManager.moveFocus(FocusDirection.Right)
+                        exitSidebarToContent(waitForLayout = true)
                     }
                 }
 
-                SidebarNavItem(label = "Settings", icon = Icons.Filled.Settings, selected = nav == NavSection.SETTINGS, expanded = sidebarExpanded) {
-                    sidebarMoreOpen = false
+                SidebarNavItem(
+                    label = "Settings",
+                    icon = Icons.Filled.Settings,
+                    selected = nav == NavSection.SETTINGS,
+                    expanded = sidebarExpanded,
+                    modifier = sidebarItemMod("nav:settings")
+                ) {
                     nav = NavSection.SETTINGS
-                    sidebarExpanded = false
-                    focusManager.moveFocus(FocusDirection.Right)
+                    exitSidebarToContent(waitForLayout = true)
                 }
             }
 
@@ -2268,29 +2395,36 @@ private fun SidebarNavItem(
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .height(40.dp)
             .clip(RoundedCornerShape(8.dp))
             .background(bg)
             .onFocusChanged { focused = it.hasFocus }
             .clickable(onClick = onClick)
-            .padding(horizontal = if (expanded) 10.dp else 0.dp, vertical = 8.dp),
+            .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = if (expanded) Arrangement.spacedBy(12.dp) else Arrangement.Center
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        if (expanded && selected) {
-            Box(
-                modifier = Modifier
-                    .width(3.dp)
-                    .height(16.dp)
-                    .clip(CircleShape)
-                    .background(if (focused) Color(0xFF0F0F0F) else activeTint)
+        Box(
+            modifier = Modifier.width(28.dp).fillMaxHeight(),
+            contentAlignment = Alignment.Center
+        ) {
+            if (selected) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .width(3.dp)
+                        .height(16.dp)
+                        .clip(CircleShape)
+                        .background(if (focused) Color(0xFF0F0F0F) else activeTint)
+                )
+            }
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = contentTint,
+                modifier = Modifier.size(18.dp)
             )
         }
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = contentTint,
-            modifier = Modifier.size(18.dp)
-        )
         if (expanded) {
             Text(
                 text = label,
@@ -2335,43 +2469,50 @@ private fun SidebarShortcutItem(
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .height(36.dp)
             .clip(RoundedCornerShape(8.dp))
             .background(bg)
             .onFocusChanged { focused = it.hasFocus }
             .clickable(onClick = onClick)
-            .padding(horizontal = if (expanded) 10.dp else 0.dp, vertical = 6.dp),
+            .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = if (expanded) Arrangement.spacedBy(12.dp) else Arrangement.Center
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        if (expanded && selected) {
-            Box(
-                modifier = Modifier
-                    .width(3.dp)
-                    .height(14.dp)
-                    .clip(CircleShape)
-                    .background(if (focused) Color(0xFF0F0F0F) else CinemaRed)
-            )
-        }
         Box(
-            modifier = Modifier
-                .size(20.dp)
-                .clip(RoundedCornerShape(6.dp))
-                .background(
-                    when {
-                        focused -> Color(0xFF0F0F0F).copy(alpha = 0.12f)
-                        selected -> CinemaRed.copy(alpha = 0.25f)
-                        else -> Color.White.copy(alpha = 0.08f)
-                    }
-                ),
+            modifier = Modifier.width(28.dp).fillMaxHeight(),
             contentAlignment = Alignment.Center
         ) {
-            Text(
-                text = monogram,
-                color = contentTint,
-                fontSize = 9.5.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1
-            )
+            if (selected) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .width(3.dp)
+                        .height(14.dp)
+                        .clip(CircleShape)
+                        .background(if (focused) Color(0xFF0F0F0F) else CinemaRed)
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(20.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(
+                        when {
+                            focused -> Color(0xFF0F0F0F).copy(alpha = 0.12f)
+                            selected -> CinemaRed.copy(alpha = 0.25f)
+                            else -> Color.White.copy(alpha = 0.08f)
+                        }
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = monogram,
+                    color = contentTint,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+            }
         }
         if (expanded) {
             Text(

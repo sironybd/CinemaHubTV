@@ -262,12 +262,12 @@ fun YouTubeChannelCard(
 
     val scale by animateFloatAsState(
         targetValue = if (cardFocused) 1.03f else 1f,
-        animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing),
         label = "card_scale"
     )
     val borderColor by animateColorAsState(
         targetValue = if (cardFocused) Color.White.copy(alpha = 0.92f) else Color.White.copy(alpha = 0.08f),
-        animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing),
         label = "card_border"
     )
     val logoRequest = remember(channel.logoUrl, resolvedSize) {
@@ -286,7 +286,7 @@ fun YouTubeChannelCard(
                     else -> 180
                 }
             )
-            .crossfade(160)
+            .crossfade(false)
             .build()
     }
 
@@ -460,7 +460,7 @@ fun YouTubeChannelCard(
                             Box(
                                 modifier = Modifier
                                     .fillMaxHeight()
-                                    .fillMaxWidth(epg.progressFraction)
+                                    .fillMaxWidth(if (epg.progressFraction.isFinite()) epg.progressFraction.coerceIn(0f, 1f) else 0f)
                                     .background(accentColor)
                             )
                         }
@@ -826,7 +826,7 @@ fun ScanProgressBanner(
             Box(
                 modifier = Modifier
                     .fillMaxHeight()
-                    .fillMaxWidth(pct)
+                    .fillMaxWidth(if (pct.isFinite()) pct.coerceIn(0f, 1f) else 0.08f)
                     .background(accent)
             )
         }
