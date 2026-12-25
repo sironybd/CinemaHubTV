@@ -1,5 +1,6 @@
 package com.cinemahub.tv.ui.screens
 
+import android.content.Context
 import android.view.KeyEvent
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
@@ -20,11 +21,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -65,13 +68,18 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import androidx.tv.material3.Text
@@ -85,12 +93,112 @@ import com.cinemahub.tv.ui.theme.CinemaMuted
 import com.cinemahub.tv.ui.theme.CinemaRed
 import com.cinemahub.tv.ui.theme.CinemaText
 import kotlinx.coroutines.delay
+import java.nio.ByteBuffer
 
 private const val STRIP_WINDOW_RADIUS = 16
 
+@OptIn(UnstableApi::class)
+private class ChannelAudioDelayProcessor : BaseAudioProcessor() {
+    @Volatile
+    private var delayMs: Int = 0
+    private var sampleRate: Int = 0
+    private var bytesPerFrame: Int = 0
+    private var ring: ByteArray = ByteArray(0)
+    private var writePos: Int = 0
+
+    fun setDelayMs(ms: Int) {
+        delayMs = ms.coerceIn(0, 2000)
+    }
+
+    override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
+        if (
+            inputAudioFormat.encoding == AudioProcessor.AudioFormat.NOT_SET.encoding ||
+            inputAudioFormat.channelCount <= 0 ||
+            inputAudioFormat.sampleRate <= 0
+        ) {
+            return AudioProcessor.AudioFormat.NOT_SET
+        }
+        if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) {
+            throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
+        }
+        sampleRate = inputAudioFormat.sampleRate
+        bytesPerFrame = inputAudioFormat.bytesPerFrame.takeIf { it > 0 } ?: (inputAudioFormat.channelCount * 2)
+        ring = ByteArray(0)
+        writePos = 0
+        return inputAudioFormat
+    }
+
+    override fun queueInput(inputBuffer: ByteBuffer) {
+        val remaining = inputBuffer.remaining()
+        if (remaining <= 0) return
+
+        val activeDelayMs = delayMs
+        if (activeDelayMs <= 0 || sampleRate <= 0 || bytesPerFrame <= 0) {
+            if (ring.isNotEmpty()) {
+                ring = ByteArray(0)
+                writePos = 0
+            }
+            val out = replaceOutputBuffer(remaining)
+            out.put(inputBuffer)
+            out.flip()
+            return
+        }
+
+        val targetFrames = ((sampleRate.toLong() * activeDelayMs) / 1000L).toInt().coerceAtLeast(1)
+        val targetBytes = targetFrames * bytesPerFrame
+        if (ring.size != targetBytes) {
+            val next = ByteArray(targetBytes)
+            if (ring.isNotEmpty()) {
+                val keep = minOf(ring.size, targetBytes)
+                val alignedKeep = keep - (keep % bytesPerFrame)
+                if (alignedKeep > 0) {
+                    val skip = ring.size - alignedKeep
+                    val src = (writePos + skip) % ring.size
+                    val firstPart = minOf(alignedKeep, ring.size - src)
+                    val dstStart = targetBytes - alignedKeep
+                    System.arraycopy(ring, src, next, dstStart, firstPart)
+                    if (alignedKeep > firstPart) {
+                        System.arraycopy(ring, 0, next, dstStart + firstPart, alignedKeep - firstPart)
+                    }
+                }
+            }
+            ring = next
+            writePos = 0
+        }
+
+        val out = replaceOutputBuffer(remaining)
+        val ringSize = ring.size
+        var left = remaining
+        while (left > 0) {
+            val space = ringSize - writePos
+            val chunk = minOf(left, space)
+            out.put(ring, writePos, chunk)
+            inputBuffer.get(ring, writePos, chunk)
+            writePos += chunk
+            if (writePos >= ringSize) writePos = 0
+            left -= chunk
+        }
+        out.flip()
+    }
+
+    override fun onFlush() {
+        if (ring.isNotEmpty()) ring.fill(0)
+        writePos = 0
+    }
+
+    override fun onReset() {
+        ring = ByteArray(0)
+        writePos = 0
+        sampleRate = 0
+        bytesPerFrame = 0
+    }
+}
+
 private class PlayerHolder {
     var active: ExoPlayer? = null
+    var activeAudioDelay: ChannelAudioDelayProcessor? = null
     var preload: ExoPlayer? = null
+    var preloadAudioDelay: ChannelAudioDelayProcessor? = null
     var preloadListener: Player.Listener? = null
     var token: Int = 0
 }
@@ -150,6 +258,8 @@ fun IptvPlayerScreen(
     showSkipNowButton: Boolean = true,
     showStayHereButton: Boolean = true,
     epgMap: Map<String, List<EpgProgram>>,
+    syncOffsets: Map<String, Int> = emptyMap(),
+    onSetSyncOffset: (String, Int) -> Unit = { _, _ -> },
     incognito: Boolean,
     onToggleFavorite: (String) -> Unit,
     onHideChannel: (String) -> Unit,
@@ -159,6 +269,9 @@ fun IptvPlayerScreen(
     val context = LocalContext.current
     var currentChannel by remember(initialChannel.id) { mutableStateOf(initialChannel) }
     var downStep by remember { mutableIntStateOf(0) } // 0=hidden, 1=menu, 2..4=configured strips
+    var syncPanelOpen by remember { mutableStateOf(false) }
+    var syncStatusMsg by remember { mutableStateOf<String?>(null) }
+    var syncStatusTick by remember { mutableIntStateOf(0) }
     var stripCategory by remember(initialChannel.id) { mutableStateOf(initialChannel.category.trim().ifBlank { "Other" }) }
     var interactionTick by remember { mutableIntStateOf(0) }
     var zapToastVisible by remember { mutableStateOf(false) }
@@ -190,15 +303,32 @@ fun IptvPlayerScreen(
 
     val rootFocus = remember { FocusRequester() }
     val firstControlFocus = remember { FocusRequester() }
+    val syncAutoFocus = remember { FocusRequester() }
     val stripRowState = rememberLazyListState()
 
     val accent = if (incognito) IncognitoAccent else CinemaRed
     val epg = CatalogData.findEpgSnapshot(currentChannel, epgMap)
     val isFav = favoriteIds.contains(currentChannel.id)
+    val currentSyncMs = (syncOffsets[currentChannel.id] ?: 0).coerceIn(-2000, 2000)
 
-    fun createExoPlayer(): ExoPlayer {
-        val renderersFactory = DefaultRenderersFactory(context)
-            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
+    fun showSyncToast(msg: String) {
+        syncStatusMsg = msg
+        syncStatusTick++
+    }
+
+    fun createExoPlayer(audioDelayProcessor: ChannelAudioDelayProcessor): ExoPlayer {
+        val renderersFactory = object : DefaultRenderersFactory(context) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean
+            ): AudioSink {
+                return DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(enableFloatOutput)
+                    .setAudioProcessors(arrayOf<AudioProcessor>(audioDelayProcessor))
+                    .build()
+            }
+        }.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
         return ExoPlayer.Builder(context, renderersFactory).build()
     }
 
@@ -220,10 +350,14 @@ fun IptvPlayerScreen(
 
     val playerHolder = remember { PlayerHolder() }
     var activePlayer by remember {
+        val initProcessor = ChannelAudioDelayProcessor().apply {
+            setDelayMs((syncOffsets[initialChannel.id] ?: 0).coerceIn(0, 2000))
+        }
         mutableStateOf(
-            createExoPlayer().apply {
+            createExoPlayer(initProcessor).apply {
                 playWhenReady = true
                 playerHolder.active = this
+                playerHolder.activeAudioDelay = initProcessor
             }
         )
     }
@@ -238,6 +372,7 @@ fun IptvPlayerScreen(
             runCatching { p.release() }
         }
         playerHolder.preload = null
+        playerHolder.preloadAudioDelay = null
         playerHolder.preloadListener = null
     }
 
@@ -547,6 +682,7 @@ fun IptvPlayerScreen(
         hasRenderedOnce = false
         applyChannelMetadata(channel, keepStep, showToastIfHidden, updateTapeFromJump, sourceMode, sourceCategory)
         val player = playerHolder.active ?: activePlayer
+        playerHolder.activeAudioDelay?.setDelayMs((syncOffsets[channel.id] ?: 0).coerceIn(0, 2000))
         player.setMediaSource(buildMediaSource(channel))
         player.prepare()
         player.volume = 1f
@@ -592,7 +728,10 @@ fun IptvPlayerScreen(
         lastSourceStep = keepStep
         if (keepStep > 0) interactionTick++
 
-        val candidate = runCatching { createExoPlayer() }.getOrNull()
+        val candidateAudioDelay = ChannelAudioDelayProcessor().apply {
+            setDelayMs((syncOffsets[channel.id] ?: 0).coerceIn(0, 2000))
+        }
+        val candidate = runCatching { createExoPlayer(candidateAudioDelay) }.getOrNull()
         if (candidate == null) {
             playDirect(channel, keepStep, showToastIfHidden, updateTapeFromJump, sourceMode, sourceCategory)
             return
@@ -611,6 +750,8 @@ fun IptvPlayerScreen(
                     playerHolder.preload = null
                     playerHolder.preloadListener = null
                     playerHolder.active = candidate
+                    playerHolder.activeAudioDelay = candidateAudioDelay
+                    playerHolder.preloadAudioDelay = null
                     activePlayer = candidate
                     if (oldActive != null && oldActive !== candidate) {
                         runCatching { oldActive.stop() }
@@ -663,6 +804,7 @@ fun IptvPlayerScreen(
         }
 
         playerHolder.preload = candidate
+        playerHolder.preloadAudioDelay = candidateAudioDelay
         playerHolder.preloadListener = listener
         candidate.addListener(listener)
         candidate.setMediaSource(buildMediaSource(channel))
@@ -967,13 +1109,36 @@ fun IptvPlayerScreen(
         }
     }
 
-    // Auto-hide overlays smoothly while playing using user-selected duration (default 10s)
-    LaunchedEffect(downStep, interactionTick, isPlaying, playerError, controlsTimeoutSeconds) {
+    // Auto-hide overlays smoothly while playing using user-selected duration (at least 15s while tuning sync)
+    LaunchedEffect(downStep, interactionTick, isPlaying, playerError, controlsTimeoutSeconds, syncPanelOpen) {
         if (playerError != null || !isPlaying || downStep == 0) return@LaunchedEffect
-        val timeoutMs = controlsTimeoutSeconds.coerceIn(5, 120) * 1000L
+        val baseMs = controlsTimeoutSeconds.coerceIn(5, 120) * 1000L
+        val timeoutMs = if (syncPanelOpen) maxOf(baseMs, 15_000L) else baseMs
         delay(timeoutMs)
         downStep = 0
         runCatching { rootFocus.requestFocus() }
+    }
+
+    // Keep active audio processor offset synchronized with the current channel's saved value
+    LaunchedEffect(currentChannel.id, currentSyncMs, activePlayer) {
+        playerHolder.activeAudioDelay?.setDelayMs(currentSyncMs.coerceAtLeast(0))
+    }
+
+    // Manage focus cleanly when opening or closing the Sync panel
+    LaunchedEffect(downStep, syncPanelOpen) {
+        if (downStep != 1) {
+            if (syncPanelOpen) syncPanelOpen = false
+        } else if (syncPanelOpen) {
+            delay(50)
+            runCatching { syncAutoFocus.requestFocus() }
+        }
+    }
+
+    // Auto-clear sync feedback toast
+    LaunchedEffect(syncStatusTick) {
+        if (syncStatusTick == 0) return@LaunchedEffect
+        delay(2_600L)
+        syncStatusMsg = null
     }
 
     // Brief corner toast when zapping channels in full screen
@@ -1036,6 +1201,11 @@ fun IptvPlayerScreen(
                 when (code) {
                     KeyEvent.KEYCODE_BACK -> {
                         when {
+                            syncPanelOpen -> {
+                                syncPanelOpen = false
+                                interactionTick++
+                                true
+                            }
                             pendingChannel != null -> {
                                 clearPendingSwitch()
                                 true
@@ -1509,6 +1679,179 @@ fun IptvPlayerScreen(
             ) {
                 // Step 1: Fixed Menu Bar
                 if (downStep == 1) {
+                    if (syncPanelOpen) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0xD80D0D14))
+                                .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(12.dp))
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Audio / Video Sync · ${currentChannel.name}",
+                                        color = CinemaText,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = syncStatusMsg ?: if (currentSyncMs < 0) {
+                                            "Saved for this channel. On live streams without DVR, try Auto Sync or Audio +ms."
+                                        } else {
+                                            "This channel only · Audio too early: Audio +ms · Audio late: Video +ms"
+                                        },
+                                        color = CinemaMuted,
+                                        fontSize = 10.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(
+                                            when {
+                                                currentSyncMs > 0 -> Color(0x33F59E0B)
+                                                currentSyncMs < 0 -> Color(0x3338BDF8)
+                                                else -> Color.White.copy(alpha = 0.10f)
+                                            }
+                                        )
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text = when {
+                                            currentSyncMs == 0 -> "Synced (0ms)"
+                                            currentSyncMs > 0 -> "Audio +${currentSyncMs}ms"
+                                            else -> "Video +${kotlin.math.abs(currentSyncMs)}ms"
+                                        },
+                                        color = when {
+                                            currentSyncMs > 0 -> Color(0xFFFCD34D)
+                                            currentSyncMs < 0 -> Color(0xFF7DD3FC)
+                                            else -> Color.White
+                                        },
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                TvActionButton(
+                                    label = "Auto Sync",
+                                    primary = true,
+                                    accent = accent,
+                                    modifier = Modifier.focusRequester(syncAutoFocus),
+                                    onClick = {
+                                        onSetSyncOffset(currentChannel.id, 0)
+                                        playerHolder.activeAudioDelay?.setDelayMs(0)
+                                        runCatching {
+                                            activePlayer.seekToDefaultPosition()
+                                            activePlayer.prepare()
+                                            activePlayer.playWhenReady = true
+                                        }
+                                        showSyncToast("Auto-synced live stream. Fine-tune if still off.")
+                                        interactionTick++
+                                    }
+                                )
+                                TvActionButton(
+                                    label = "Video +200ms",
+                                    onClick = {
+                                        val next = (currentSyncMs - 200).coerceIn(-2000, 2000)
+                                        onSetSyncOffset(currentChannel.id, next)
+                                        playerHolder.activeAudioDelay?.setDelayMs(next.coerceAtLeast(0))
+                                        showSyncToast(
+                                            when {
+                                                next > 0 -> "Audio delayed +${next}ms for this channel."
+                                                next == 0 -> "Reset sync to 0ms for this channel."
+                                                else -> "Saved ${next}ms for this channel. On live TV, try Auto Sync or Audio +ms."
+                                            }
+                                        )
+                                        interactionTick++
+                                    }
+                                )
+                                TvActionButton(
+                                    label = "Video +50ms",
+                                    onClick = {
+                                        val next = (currentSyncMs - 50).coerceIn(-2000, 2000)
+                                        onSetSyncOffset(currentChannel.id, next)
+                                        playerHolder.activeAudioDelay?.setDelayMs(next.coerceAtLeast(0))
+                                        showSyncToast(
+                                            when {
+                                                next > 0 -> "Audio delayed +${next}ms for this channel."
+                                                next == 0 -> "Reset sync to 0ms for this channel."
+                                                else -> "Saved ${next}ms for this channel. On live TV, try Auto Sync or Audio +ms."
+                                            }
+                                        )
+                                        interactionTick++
+                                    }
+                                )
+                                TvActionButton(
+                                    label = "Reset 0ms",
+                                    onClick = {
+                                        onSetSyncOffset(currentChannel.id, 0)
+                                        playerHolder.activeAudioDelay?.setDelayMs(0)
+                                        showSyncToast("Reset sync to 0ms for this channel.")
+                                        interactionTick++
+                                    }
+                                )
+                                TvActionButton(
+                                    label = "Audio +50ms",
+                                    onClick = {
+                                        val next = (currentSyncMs + 50).coerceIn(-2000, 2000)
+                                        onSetSyncOffset(currentChannel.id, next)
+                                        playerHolder.activeAudioDelay?.setDelayMs(next.coerceAtLeast(0))
+                                        showSyncToast(
+                                            when {
+                                                next > 0 -> "Audio delayed +${next}ms for this channel."
+                                                next == 0 -> "Reset sync to 0ms for this channel."
+                                                else -> "Saved ${next}ms for this channel."
+                                            }
+                                        )
+                                        interactionTick++
+                                    }
+                                )
+                                TvActionButton(
+                                    label = "Audio +200ms",
+                                    onClick = {
+                                        val next = (currentSyncMs + 200).coerceIn(-2000, 2000)
+                                        onSetSyncOffset(currentChannel.id, next)
+                                        playerHolder.activeAudioDelay?.setDelayMs(next.coerceAtLeast(0))
+                                        showSyncToast(
+                                            when {
+                                                next > 0 -> "Audio delayed +${next}ms for this channel."
+                                                next == 0 -> "Reset sync to 0ms for this channel."
+                                                else -> "Saved ${next}ms for this channel."
+                                            }
+                                        )
+                                        interactionTick++
+                                    }
+                                )
+                                TvActionButton(
+                                    label = "Done",
+                                    onClick = {
+                                        syncPanelOpen = false
+                                        interactionTick++
+                                        runCatching { firstControlFocus.requestFocus() }
+                                    }
+                                )
+                            }
+                        }
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1543,6 +1886,19 @@ fun IptvPlayerScreen(
                                     interactionTick++
                                 },
                                 modifier = Modifier.focusRequester(firstControlFocus)
+                            )
+                            TvActionButton(
+                                label = when {
+                                    currentSyncMs == 0 -> "Sync"
+                                    currentSyncMs > 0 -> "Aud +${currentSyncMs}ms"
+                                    else -> "Vid +${kotlin.math.abs(currentSyncMs)}ms"
+                                },
+                                primary = syncPanelOpen || currentSyncMs != 0,
+                                accent = accent,
+                                onClick = {
+                                    syncPanelOpen = !syncPanelOpen
+                                    interactionTick++
+                                }
                             )
                             TvActionButton(
                                 label = if (isFav) "Favorited" else "Favorite",

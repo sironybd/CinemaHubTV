@@ -142,6 +142,8 @@ fun HomeIptvScreen(
     var pendingRestoreKeys by remember { mutableStateOf<List<String>>(emptyList()) }
     var restoreTick by remember { mutableIntStateOf(0) }
     var skipNextRestore by remember { mutableStateOf(false) }
+    var wasScanning by remember { mutableStateOf(scanProgress.active) }
+    var scanStopFocused by remember { mutableStateOf(false) }
 
     fun pickNeighborId(orderedIds: List<String>, targetId: String): String? {
         val idx = orderedIds.indexOf(targetId)
@@ -151,6 +153,20 @@ fun HomeIptvScreen(
 
     LaunchedEffect(menuTarget) {
         onLockSidebarFocus(menuTarget != null)
+    }
+
+    LaunchedEffect(scanProgress.active) {
+        if (wasScanning && !scanProgress.active && scanStopFocused) {
+            scanStopFocused = false
+            onLockSidebarFocus(true)
+            androidx.compose.runtime.withFrameNanos { }
+            kotlinx.coroutines.delay(24)
+            runCatching { voiceFallbackFocus.requestFocus() }
+            kotlinx.coroutines.delay(180)
+            onLockSidebarFocus(menuTarget != null)
+        }
+        wasScanning = scanProgress.active
+        if (!scanProgress.active) scanStopFocused = false
     }
 
     LaunchedEffect(restoreTick) {
@@ -391,7 +407,12 @@ fun HomeIptvScreen(
                             label = scanProgress.label,
                             checked = scanProgress.checked,
                             total = scanProgress.total,
-                            onCancel = onCancelScan
+                            onCancel = {
+                                scanStopFocused = true
+                                onLockSidebarFocus(true)
+                                onCancelScan()
+                            },
+                            onCancelFocusChanged = { scanStopFocused = it }
                         )
                     }
                 }

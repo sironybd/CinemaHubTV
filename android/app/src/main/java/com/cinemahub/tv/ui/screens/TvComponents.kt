@@ -781,7 +781,8 @@ fun ScanProgressBanner(
     checked: Int,
     total: Int,
     accent: Color = CinemaRed,
-    onCancel: () -> Unit
+    onCancel: () -> Unit,
+    onCancelFocusChanged: (Boolean) -> Unit = {}
 ) {
     val pct = if (total > 0) (checked.toFloat() / total.toFloat()).coerceIn(0.03f, 1f) else 0.08f
     Column(
@@ -807,7 +808,11 @@ fun ScanProgressBanner(
                     color = CinemaMuted,
                     fontSize = 12.sp
                 )
-                TvActionButton(label = "Stop", onClick = onCancel)
+                TvActionButton(
+                    label = "Stop",
+                    onClick = onCancel,
+                    modifier = Modifier.onFocusChanged { onCancelFocusChanged(it.hasFocus) }
+                )
             }
         }
         Box(

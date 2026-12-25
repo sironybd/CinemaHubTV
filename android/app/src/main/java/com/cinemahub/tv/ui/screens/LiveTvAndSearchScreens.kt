@@ -300,7 +300,8 @@ fun PlaylistsIptvScreen(
     onToggleFavorite: (String) -> Unit,
     onUnhideChannel: (String) -> Unit = {},
     profileLabel: String = "Profile 2",
-    embeddedInProfile: Boolean = false
+    embeddedInProfile: Boolean = false,
+    onLockSidebarFocus: (Boolean) -> Unit = {}
 ) {
     val isInc = scope == PlaylistScope.INCOGNITO
     val accent = if (isInc) IncognitoAccent else CinemaRed
@@ -347,11 +348,14 @@ fun PlaylistsIptvScreen(
     }
 
     val addLinkFocus = remember { FocusRequester() }
+    val scanAllFocus = remember { FocusRequester() }
     val hiddenTabFocus = remember { FocusRequester() }
     val editBtnRequesters = remember { HashMap<String, FocusRequester>() }
     val restoreBtnRequesters = remember { HashMap<String, FocusRequester>() }
     var pendingFocusRequester by remember { mutableStateOf<FocusRequester?>(null) }
     var focusTick by remember { mutableStateOf(0) }
+    var wasScanning by remember { mutableStateOf(scanProgress.active) }
+    var scanStopFocused by remember { mutableStateOf(false) }
 
     fun requestSoon(target: FocusRequester?) {
         val chosen = target ?: addLinkFocus
@@ -371,6 +375,21 @@ fun PlaylistsIptvScreen(
         } else {
             runCatching { addLinkFocus.requestFocus() }
         }
+    }
+
+    LaunchedEffect(scanProgress.active) {
+        if (wasScanning && !scanProgress.active && scanStopFocused) {
+            scanStopFocused = false
+            onLockSidebarFocus(true)
+            androidx.compose.runtime.withFrameNanos { }
+            kotlinx.coroutines.delay(24)
+            val ok = runCatching { scanAllFocus.requestFocus() }.isSuccess
+            if (!ok) runCatching { addLinkFocus.requestFocus() }
+            kotlinx.coroutines.delay(180)
+            onLockSidebarFocus(false)
+        }
+        wasScanning = scanProgress.active
+        if (!scanProgress.active) scanStopFocused = false
     }
 
     LazyColumn(
@@ -416,9 +435,21 @@ fun PlaylistsIptvScreen(
                     )
                     TvActionButton(label = "Import Files", onClick = onPickFile)
                     if (scanProgress.active) {
-                        TvActionButton(label = "Stop", onClick = onCancelScan)
+                        TvActionButton(
+                            label = "Stop",
+                            onClick = {
+                                scanStopFocused = true
+                                onLockSidebarFocus(true)
+                                onCancelScan()
+                            },
+                            modifier = Modifier.onFocusChanged { if (it.hasFocus) scanStopFocused = true }
+                        )
                     } else {
-                        TvActionButton(label = "Scan All", onClick = onScanAll)
+                        TvActionButton(
+                            label = "Scan All",
+                            onClick = onScanAll,
+                            modifier = Modifier.focusRequester(scanAllFocus)
+                        )
                     }
                 }
             }
@@ -431,7 +462,12 @@ fun PlaylistsIptvScreen(
                     checked = scanProgress.checked,
                     total = scanProgress.total,
                     accent = accent,
-                    onCancel = onCancelScan
+                    onCancel = {
+                        scanStopFocused = true
+                        onLockSidebarFocus(true)
+                        onCancelScan()
+                    },
+                    onCancelFocusChanged = { scanStopFocused = it }
                 )
             }
         }
@@ -982,6 +1018,8 @@ fun IncognitoWorkspaceScreen(
     val incCardRequesters = remember { HashMap<String, FocusRequester>() }
     var incPendingRestoreId by remember { mutableStateOf<String?>(null) }
     var incRestoreTick by remember { mutableStateOf(0) }
+    var incWasScanning by remember { mutableStateOf(scanProgress.active) }
+    var incStopFocused by remember { mutableStateOf(false) }
 
     LaunchedEffect(incRestoreTick) {
         if (incRestoreTick == 0) return@LaunchedEffect
@@ -996,6 +1034,20 @@ fun IncognitoWorkspaceScreen(
         }
         kotlinx.coroutines.delay(120)
         onLockSidebarFocus(false)
+    }
+
+    LaunchedEffect(scanProgress.active) {
+        if (incWasScanning && !scanProgress.active && incStopFocused) {
+            incStopFocused = false
+            onLockSidebarFocus(true)
+            androidx.compose.runtime.withFrameNanos { }
+            kotlinx.coroutines.delay(24)
+            runCatching { favChipFocus.requestFocus() }
+            kotlinx.coroutines.delay(180)
+            onLockSidebarFocus(false)
+        }
+        incWasScanning = scanProgress.active
+        if (!scanProgress.active) incStopFocused = false
     }
 
     Column(
@@ -1112,7 +1164,12 @@ fun IncognitoWorkspaceScreen(
                     checked = scanProgress.checked,
                     total = scanProgress.total,
                     accent = IncognitoAccent,
-                    onCancel = onCancelScan
+                    onCancel = {
+                        incStopFocused = true
+                        onLockSidebarFocus(true)
+                        onCancelScan()
+                    },
+                    onCancelFocusChanged = { incStopFocused = it }
                 )
             }
         }
@@ -1241,7 +1298,8 @@ fun IncognitoWorkspaceScreen(
                     onRetestChannel = onRetestChannel,
                     onWatchChannel = onWatchChannel,
                     onToggleFavorite = onToggleFavorite,
-                    onUnhideChannel = onUnhideChannel
+                    onUnhideChannel = onUnhideChannel,
+                    onLockSidebarFocus = onLockSidebarFocus
                 )
             }
             "settings" -> {

@@ -75,6 +75,8 @@ const STORAGE = {
   profile2Name: 'iptv_profile2_name_v1',
   profile2AutoDeleteDays: 'iptv_profile2_autodelete_days_v1',
   profile2LastUsedAt: 'iptv_profile2_last_used_v1',
+  channelSyncOffsets: 'iptv_channel_sync_offsets_v1',
+  incChannelSyncOffsets: 'iptv_inc_channel_sync_offsets_v1',
 };
 
 const IDB_NAME = 'cinemahub_iptv_cache_v1';
@@ -241,6 +243,18 @@ export function useIptvStore() {
   const [watchCounts, setWatchCounts] = useState<Record<string, number>>(() =>
     readJson<Record<string, number>>(STORAGE.watchCounts, {})
   );
+  const [channelSyncOffsets, setChannelSyncOffsets] = useState<Record<string, number>>(() => {
+    const raw = readJson<Record<string, number>>(STORAGE.channelSyncOffsets, {});
+    const clean: Record<string, number> = {};
+    if (raw && typeof raw === 'object') {
+      for (const [k, v] of Object.entries(raw)) {
+        if (typeof v === 'number' && Number.isFinite(v) && Math.round(v) !== 0) {
+          clean[k] = Math.max(-2000, Math.min(2000, Math.round(v)));
+        }
+      }
+    }
+    return clean;
+  });
   const [hiddenIds, setHiddenIds] = useState<string[]>(() =>
     readJson<string[]>(STORAGE.hidden, [])
   );
@@ -399,6 +413,18 @@ export function useIptvStore() {
   const [incWatchCounts, setIncWatchCounts] = useState<Record<string, number>>(() =>
     readJson<Record<string, number>>(STORAGE.incWatchCounts, {})
   );
+  const [incChannelSyncOffsets, setIncChannelSyncOffsets] = useState<Record<string, number>>(() => {
+    const raw = readJson<Record<string, number>>(STORAGE.incChannelSyncOffsets, {});
+    const clean: Record<string, number> = {};
+    if (raw && typeof raw === 'object') {
+      for (const [k, v] of Object.entries(raw)) {
+        if (typeof v === 'number' && Number.isFinite(v) && Math.round(v) !== 0) {
+          clean[k] = Math.max(-2000, Math.min(2000, Math.round(v)));
+        }
+      }
+    }
+    return clean;
+  });
   const [incHiddenIds, setIncHiddenIds] = useState<string[]>(() =>
     readJson<string[]>(STORAGE.incHidden, [])
   );
@@ -560,6 +586,7 @@ export function useIptvStore() {
   useEffect(() => writeJson(STORAGE.favoriteSnapshots, favoriteSnapshots), [favoriteSnapshots]);
   useEffect(() => writeJson(STORAGE.recent, recentIds.slice(0, MAX_RECENT_DISPLAY)), [recentIds]);
   useEffect(() => writeJson(STORAGE.watchCounts, watchCounts), [watchCounts]);
+  useEffect(() => writeJson(STORAGE.channelSyncOffsets, channelSyncOffsets), [channelSyncOffsets]);
   useEffect(() => writeJson(STORAGE.hidden, hiddenIds), [hiddenIds]);
   useEffect(() => writeJson(STORAGE.hiddenSnapshots, hiddenSnapshots), [hiddenSnapshots]);
   useEffect(() => writeJson(STORAGE.languages, selectedLanguages), [selectedLanguages]);
@@ -613,6 +640,7 @@ export function useIptvStore() {
   useEffect(() => writeJson(STORAGE.incFavorites, incFavorites), [incFavorites]);
   useEffect(() => writeJson(STORAGE.incRecent, incRecentIds.slice(0, 40)), [incRecentIds]);
   useEffect(() => writeJson(STORAGE.incWatchCounts, incWatchCounts), [incWatchCounts]);
+  useEffect(() => writeJson(STORAGE.incChannelSyncOffsets, incChannelSyncOffsets), [incChannelSyncOffsets]);
   useEffect(() => writeJson(STORAGE.incHidden, incHiddenIds), [incHiddenIds]);
   useEffect(() => writeJson(STORAGE.incHiddenSnapshots, incHiddenSnapshots), [incHiddenSnapshots]);
   useEffect(() => writeJson(STORAGE.incPin, incPinHash), [incPinHash]);
@@ -974,12 +1002,8 @@ export function useIptvStore() {
     let cancelled = false;
 
     const finishBoot = async () => {
-      const [idbStd, idbInc, idbEpgStd, idbEpgInc] = await Promise.all([
-        idbGet<IptvChannel[]>('channels_std'),
-        idbGet<IptvChannel[]>('channels_inc'),
-        idbGet<EpgMap>('epg_std'),
-        idbGet<EpgMap>('epg_inc'),
-      ]);
+      // Phase 1: Hydrate standard catalog first so Home paints immediately
+      const idbStd = await idbGet<IptvChannel[]>('channels_std');
       if (cancelled) return;
 
       let loadedChannels = channels;
@@ -997,25 +1021,35 @@ export function useIptvStore() {
         }
       }
 
-      if (Array.isArray(idbInc) && idbInc.length > 0) {
-        setIncChannels((prev) => {
-          if (prev.length === 0) return idbInc;
-          if (idbInc.length > prev.length) {
-            const seen = new Set(prev.map((c) => c.id));
-            return [...prev, ...idbInc.filter((c) => !seen.has(c.id))];
-          }
-          return prev;
-        });
-      }
-
-      if (idbEpgStd && Object.keys(idbEpgStd).length > 0) {
-        setEpgMap((prev) => (Object.keys(prev).length === 0 ? idbEpgStd : { ...idbEpgStd, ...prev }));
-      }
-      if (idbEpgInc && Object.keys(idbEpgInc).length > 0) {
-        setIncEpgMap((prev) => (Object.keys(prev).length === 0 ? idbEpgInc : { ...idbEpgInc, ...prev }));
-      }
-
       setIsBootLoading(false);
+
+      // Phase 2: Hydrate EPG and Profile 2 caches lazily in the background
+      void (async () => {
+        const [idbInc, idbEpgStd, idbEpgInc] = await Promise.all([
+          idbGet<IptvChannel[]>('channels_inc'),
+          idbGet<EpgMap>('epg_std'),
+          idbGet<EpgMap>('epg_inc'),
+        ]);
+        if (cancelled) return;
+
+        if (Array.isArray(idbInc) && idbInc.length > 0) {
+          setIncChannels((prev) => {
+            if (prev.length === 0) return idbInc;
+            if (idbInc.length > prev.length) {
+              const seen = new Set(prev.map((c) => c.id));
+              return [...prev, ...idbInc.filter((c) => !seen.has(c.id))];
+            }
+            return prev;
+          });
+        }
+
+        if (idbEpgStd && Object.keys(idbEpgStd).length > 0) {
+          setEpgMap((prev) => (Object.keys(prev).length === 0 ? idbEpgStd : { ...idbEpgStd, ...prev }));
+        }
+        if (idbEpgInc && Object.keys(idbEpgInc).length > 0) {
+          setIncEpgMap((prev) => (Object.keys(prev).length === 0 ? idbEpgInc : { ...idbEpgInc, ...prev }));
+        }
+      })();
 
       const hasEnabled = playlists.some((p) => p.enabled);
       const hasWorkingData = loadedChannels.some((c) => c.status === 'working');
@@ -1031,7 +1065,9 @@ export function useIptvStore() {
         (scanMode === 'every_n_days' && (lastScanAt === 0 || Date.now() - lastScanAt >= intervalMs));
 
       if (shouldScan) {
-        void scanScopePlaylists('standard', playlists);
+        window.setTimeout(() => {
+          if (!cancelled) void scanScopePlaylists('standard', playlists);
+        }, 120);
       }
     };
 
@@ -1566,6 +1602,7 @@ export function useIptvStore() {
     setIncFavoriteSnapshots({});
     setIncRecentIds([]);
     setIncWatchCounts({});
+    setIncChannelSyncOffsets({});
     setIncHiddenIds([]);
     setIncHiddenSnapshots({});
     setIncEpgMap({});
@@ -1573,9 +1610,27 @@ export function useIptvStore() {
     setIncUnlocked(false);
     try {
       localStorage.removeItem(STORAGE.incEpg);
+      localStorage.removeItem(STORAGE.incChannelSyncOffsets);
     } catch {
       // Ignore
     }
+  }, []);
+
+  const setChannelSyncOffset = useCallback((scope: PlaylistScope, channelId: string, offsetMs: number) => {
+    if (!channelId) return;
+    const clamped = Number.isFinite(offsetMs) ? Math.max(-2000, Math.min(2000, Math.round(offsetMs))) : 0;
+    const setter = scope === 'incognito' ? setIncChannelSyncOffsets : setChannelSyncOffsets;
+    setter((prev) => {
+      const next = { ...prev };
+      if (clamped === 0) {
+        if (!(channelId in next)) return prev;
+        delete next[channelId];
+      } else {
+        if (next[channelId] === clamped) return prev;
+        next[channelId] = clamped;
+      }
+      return next;
+    });
   }, []);
 
   const createProfile2 = useCallback((name: string) => {
@@ -1906,6 +1961,7 @@ export function useIptvStore() {
           hidden: hiddenChannels,
           recentIds,
           watchCounts,
+          channelSyncOffsets,
           lastScanAt,
           settings: {
             selectedLanguages,
@@ -1941,6 +1997,7 @@ export function useIptvStore() {
             hidden: incHiddenChannels,
             recentIds: incRecentIds,
             watchCounts: incWatchCounts,
+            channelSyncOffsets: incChannelSyncOffsets,
           },
         },
         null,
@@ -1948,6 +2005,7 @@ export function useIptvStore() {
       );
     },
     [
+      channelSyncOffsets,
       channels,
       customBrandRowsEnabled,
       disabledBrandGroups,
@@ -1956,6 +2014,7 @@ export function useIptvStore() {
       favoriteChannels,
       favorites,
       hiddenChannels,
+      incChannelSyncOffsets,
       incChannels,
       incFavoriteChannels,
       incFavorites,
@@ -2258,6 +2317,15 @@ export function useIptvStore() {
           }
           setWatchCounts(cleanCounts);
         }
+        if (parsed.channelSyncOffsets && typeof parsed.channelSyncOffsets === 'object') {
+          const cleanSync: Record<string, number> = {};
+          for (const [k, v] of Object.entries(parsed.channelSyncOffsets as Record<string, unknown>)) {
+            if (typeof v === 'number' && Number.isFinite(v) && Math.round(v) !== 0) {
+              cleanSync[k] = Math.max(-2000, Math.min(2000, Math.round(v)));
+            }
+          }
+          setChannelSyncOffsets(cleanSync);
+        }
         if (typeof parsed.lastScanAt === 'number' && parsed.lastScanAt > 0) {
           setLastScanAt(parsed.lastScanAt);
         } else if (nextStdChannels.some((c) => c.status === 'working')) {
@@ -2424,6 +2492,15 @@ export function useIptvStore() {
               }
               setIncWatchCounts(cleanCounts);
             }
+            if (rawProfile2.channelSyncOffsets && typeof rawProfile2.channelSyncOffsets === 'object') {
+              const cleanSync: Record<string, number> = {};
+              for (const [k, v] of Object.entries(rawProfile2.channelSyncOffsets as Record<string, unknown>)) {
+                if (typeof v === 'number' && Number.isFinite(v) && Math.round(v) !== 0) {
+                  cleanSync[k] = Math.max(-2000, Math.min(2000, Math.round(v)));
+                }
+              }
+              setIncChannelSyncOffsets(cleanSync);
+            }
           }
         }
 
@@ -2454,6 +2531,7 @@ export function useIptvStore() {
     favoriteChannels,
     recentIds,
     watchCounts,
+    channelSyncOffsets,
     frequentChannels,
     selectedLanguages,
     isAllLanguagesSelected,
@@ -2528,6 +2606,7 @@ export function useIptvStore() {
     incFavoriteChannels,
     incRecentIds,
     incWatchCounts,
+    incChannelSyncOffsets,
     incEpgMap,
     incScanProgress,
     incPinSet: Boolean(incPinHash),
@@ -2553,6 +2632,7 @@ export function useIptvStore() {
     hideChannel,
     unhideChannel,
     restoreAllHidden,
+    setChannelSyncOffset,
     exportBackupData,
     importBackupData,
     toggleLanguage,

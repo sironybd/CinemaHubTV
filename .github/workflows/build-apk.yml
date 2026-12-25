@@ -67,7 +67,18 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Build IPTV Debug APK
+      - name: Set APK version automatically
+        id: version
+        shell: bash
+        run: |
+          APP_VERSION_CODE=$((100 + GITHUB_RUN_NUMBER))
+          APP_VERSION_NAME="2.0.${GITHUB_RUN_NUMBER}"
+          echo "APP_VERSION_CODE=${APP_VERSION_CODE}" >> "$GITHUB_ENV"
+          echo "APP_VERSION_NAME=${APP_VERSION_NAME}" >> "$GITHUB_ENV"
+          echo "version_code=${APP_VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${APP_VERSION_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Build IPTV Android TV APK
         working-directory: android
         shell: bash
         run: |
@@ -86,8 +97,24 @@ jobs:
             exit "$EXIT_CODE"
           fi
 
-      - name: Prepare direct download APK filename
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk IPTV-AndroidTV.apk
+      - name: Prepare APK and release notes
+        shell: bash
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk IPTV-AndroidTV.apk
+          cat >> "$GITHUB_STEP_SUMMARY" <<EOF
+          ### IPTV Android TV APK Summary
+          | Field | Value |
+          | --- | --- |
+          | Version | \`${{ steps.version.outputs.version_name }}\` (code \`${{ steps.version.outputs.version_code }}\`) |
+          | Package ID | \`com.cinemahub.tv.debug\` |
+          EOF
+          cat > release-notes.md <<EOF
+          Installable **IPTV** Android TV APK built automatically from \`android/\` for **Xiaomi TV Box** and **Google TV**.
+
+          - **Version:** \`${{ steps.version.outputs.version_name }}\` (build \`${{ steps.version.outputs.version_code }}\`)
+          - **Direct download:** \`IPTV-AndroidTV.apk\`
+          - **Tip:** If an update shows a conflict warning on your TV, use **Export Data** in Settings, uninstall the older APK, install this version, and **Import Data**.
+          EOF
 
       - name: Upload APK workflow artifact
         uses: actions/upload-artifact@v6
@@ -100,10 +127,7 @@ jobs:
         with:
           tag_name: latest
           name: IPTV Android TV — Latest APK
-          body: |
-            Installable **IPTV** Android TV APK built automatically from `android/` for **Xiaomi TV Box** and **Google TV**.
-
-            Direct download link: `IPTV-AndroidTV.apk`
+          body_path: release-notes.md
           files: IPTV-AndroidTV.apk
           fail_on_unmatched_files: true
           prerelease: false

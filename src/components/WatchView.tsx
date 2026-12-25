@@ -14,6 +14,7 @@ import {
   RotateCw,
   SkipBack,
   SkipForward,
+  SlidersHorizontal,
   Star,
   Tv,
   Volume2,
@@ -68,6 +69,8 @@ interface WatchViewProps {
   showSkipNowButton?: boolean;
   showStayHereButton?: boolean;
   epgMap: EpgMap;
+  syncOffsets?: Record<string, number>;
+  onSetSyncOffset?: (channelId: string, offsetMs: number) => void;
   nowTick: number;
   incognito?: boolean;
   onBack: () => void;
@@ -91,6 +94,8 @@ export function WatchView({
   showSkipNowButton = true,
   showStayHereButton = true,
   epgMap,
+  syncOffsets = {},
+  onSetSyncOffset,
   nowTick,
   incognito = false,
   onBack,
@@ -152,14 +157,192 @@ export function WatchView({
   const [downStep, setDownStep] = useState<0 | 1 | 2 | 3 | 4>(0);
   const [stripCategory, setStripCategory] = useState<string>(channel.category || 'General');
   const [zapToastVisible, setZapToastVisible] = useState(false);
+  const [syncPanelOpen, setSyncPanelOpen] = useState(false);
+  const [syncStatusMsg, setSyncStatusMsg] = useState<string | null>(null);
   const [relatedOpen, setRelatedOpen] = useState(true);
   const [relatedLimit, setRelatedLimit] = useState(16);
   const relatedShelfRef = useRef<HTMLDivElement | null>(null);
   const hideTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const syncStatusTimerRef = useRef<number | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const audioGraphMapRef = useRef<Map<HTMLVideoElement, { source: MediaElementAudioSourceNode; delay: DelayNode }>>(
+    new Map()
+  );
+  const videoDelayCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const videoDelayFramesRef = useRef<Array<{ canvas: HTMLCanvasElement; ts: number }>>([]);
   const overlayTimeoutMs = Math.max(1000, controlsTimeoutSeconds * 1000);
   const overlayTimeoutMsRef = useRef<number>(overlayTimeoutMs);
   overlayTimeoutMsRef.current = overlayTimeoutMs;
+
+  const currentSyncMs = Math.max(-2000, Math.min(2000, Math.round(syncOffsets[channel.id] ?? 0)));
+
+  const showSyncToast = (msg: string) => {
+    setSyncStatusMsg(msg);
+    if (syncStatusTimerRef.current !== null) window.clearTimeout(syncStatusTimerRef.current);
+    syncStatusTimerRef.current = window.setTimeout(() => setSyncStatusMsg(null), 2600);
+  };
+
+  const applyAudioDelayToVideo = (video: HTMLVideoElement | null, delayMs: number) => {
+    if (!video) return;
+    const clampedSec = Math.max(0, Math.min(2, delayMs / 1000));
+    const existing = audioGraphMapRef.current.get(video);
+    // Only create Web Audio graph lazily when delaying audio (>0ms), keeping 0ms channels untouched
+    if (!existing && clampedSec <= 0) return;
+
+    try {
+      const AudioCtor =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtor) return;
+      if (!audioCtxRef.current) {
+        audioCtxRef.current = new AudioCtor();
+      }
+      const ctx = audioCtxRef.current;
+      if (ctx.state === 'suspended') {
+        void ctx.resume().catch(() => {});
+      }
+      let graph = existing;
+      if (!graph) {
+        const source = ctx.createMediaElementSource(video);
+        const delay = ctx.createDelay(2.5);
+        delay.delayTime.value = clampedSec;
+        source.connect(delay);
+        delay.connect(ctx.destination);
+        graph = { source, delay };
+        audioGraphMapRef.current.set(video, graph);
+      } else {
+        graph.delay.delayTime.setTargetAtTime(clampedSec, ctx.currentTime, 0.02);
+      }
+    } catch {
+      if (clampedSec > 0) {
+        showSyncToast('Audio delay blocked by browser CORS policy on this stream.');
+      }
+    }
+  };
+
+  useEffect(() => {
+    const activeVideo = getSlotVideo(activeSlotRef.current);
+    const standbyVideo = getSlotVideo(activeSlotRef.current === 0 ? 1 : 0);
+    applyAudioDelayToVideo(activeVideo, currentSyncMs > 0 ? currentSyncMs : 0);
+    applyAudioDelayToVideo(standbyVideo, 0);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentSyncMs, activeSlot, channel.id]);
+
+  // Clear buffered video delay frames when switching channels or disabling negative delay
+  useEffect(() => {
+    videoDelayFramesRef.current = [];
+    if (currentSyncMs >= 0) {
+      const overlay = videoDelayCanvasRef.current;
+      if (overlay) {
+        const ctx = overlay.getContext('2d');
+        ctx?.clearRect(0, 0, overlay.width, overlay.height);
+      }
+      return;
+    }
+
+    const targetDelayMs = Math.min(2000, Math.abs(currentSyncMs));
+    let rafId = 0;
+    let lastCaptureTs = 0;
+    let failedDraw = false;
+
+    const tick = (now: number) => {
+      const video = getSlotVideo(activeSlotRef.current);
+      const overlay = videoDelayCanvasRef.current;
+      if (video && overlay && video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
+        const maxW = 960;
+        const scale = video.videoWidth > maxW ? maxW / video.videoWidth : 1;
+        const frameW = Math.max(160, Math.round(video.videoWidth * scale));
+        const frameH = Math.max(90, Math.round(video.videoHeight * scale));
+        if (overlay.width !== frameW || overlay.height !== frameH) {
+          overlay.width = frameW;
+          overlay.height = frameH;
+        }
+
+        if (!video.paused && now - lastCaptureTs >= 40) {
+          lastCaptureTs = now;
+          try {
+            const snap = document.createElement('canvas');
+            snap.width = frameW;
+            snap.height = frameH;
+            const snapCtx = snap.getContext('2d');
+            if (snapCtx) {
+              snapCtx.drawImage(video, 0, 0, frameW, frameH);
+              videoDelayFramesRef.current.push({ canvas: snap, ts: now });
+            }
+          } catch {
+            if (!failedDraw) {
+              failedDraw = true;
+              showSyncToast('Video delay unavailable for this protected stream.');
+            }
+          }
+        }
+
+        const frames = videoDelayFramesRef.current;
+        let chosen = frames[0];
+        while (frames.length > 1 && now - frames[1].ts >= targetDelayMs) {
+          frames.shift();
+          chosen = frames[0];
+        }
+        // Keep queue bounded tightly to targetDelayMs + 600ms
+        while (frames.length > 65 || (frames.length > 2 && now - frames[0].ts > targetDelayMs + 600)) {
+          frames.shift();
+          chosen = frames[0];
+        }
+
+        const outCtx = overlay.getContext('2d');
+        if (outCtx && chosen) {
+          outCtx.clearRect(0, 0, overlay.width, overlay.height);
+          outCtx.drawImage(chosen.canvas, 0, 0, overlay.width, overlay.height);
+        }
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      videoDelayFramesRef.current = [];
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentSyncMs, activeSlot, channel.id]);
+
+  useEffect(() => {
+    if (downStep === 0) setSyncPanelOpen(false);
+  }, [downStep]);
+
+  const handleAdjustSync = (nextMs: number) => {
+    const clamped = Math.max(-2000, Math.min(2000, Math.round(nextMs)));
+    onSetSyncOffset?.(channel.id, clamped);
+    bumpControlsTimer(false, Math.max(overlayTimeoutMsRef.current, 15000));
+    if (clamped === 0) showSyncToast('Reset sync to 0ms for this channel.');
+    else if (clamped > 0) showSyncToast(`Audio delayed +${clamped}ms for this channel.`);
+    else showSyncToast(`Video delayed +${Math.abs(clamped)}ms for this channel.`);
+  };
+
+  const handleAutoSync = () => {
+    onSetSyncOffset?.(channel.id, 0);
+    videoDelayFramesRef.current = [];
+    applyAudioDelayToVideo(getActiveVideo(), 0);
+    const hls = getSlotHls(activeSlotRef.current);
+    const video = getActiveVideo();
+    try {
+      if (hls && typeof hls.liveSyncPosition === 'number' && Number.isFinite(hls.liveSyncPosition) && hls.liveSyncPosition > 0 && video) {
+        video.currentTime = hls.liveSyncPosition;
+        hls.startLoad();
+      } else if (video && video.seekable && video.seekable.length > 0) {
+        const edge = video.seekable.end(video.seekable.length - 1);
+        if (Number.isFinite(edge) && edge > 0) {
+          video.currentTime = Math.max(0, edge - 1);
+        }
+      }
+      if (video) void video.play().catch(() => {});
+    } catch {
+      // Ignore seek restrictions on non-seekable live streams
+    }
+    bumpControlsTimer(false, Math.max(overlayTimeoutMsRef.current, 15000));
+    showSyncToast('Auto-synced live stream. Fine-tune below if still off.');
+  };
 
   useEffect(() => {
     mutedRef.current = muted;
@@ -531,9 +714,16 @@ export function WatchView({
     return () => {
       if (hideTimerRef.current !== null) window.clearTimeout(hideTimerRef.current);
       if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+      if (syncStatusTimerRef.current !== null) window.clearTimeout(syncStatusTimerRef.current);
       clearPreloadTimer();
+      videoDelayFramesRef.current = [];
       teardownSlot(0);
       teardownSlot(1);
+      if (audioCtxRef.current) {
+        void audioCtxRef.current.close().catch(() => {});
+        audioCtxRef.current = null;
+      }
+      audioGraphMapRef.current.clear();
     };
   }, []);
 
@@ -988,7 +1178,8 @@ export function WatchView({
     const onKey = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       if (e.key === 'Escape' && !document.fullscreenElement) {
-        if (downStep > 0) setDownStep(0);
+        if (syncPanelOpen) setSyncPanelOpen(false);
+        else if (downStep > 0) setDownStep(0);
         else onBack();
       } else if (e.key === ' ' && getActiveVideo()) {
         e.preventDefault();
@@ -1075,6 +1266,7 @@ export function WatchView({
     step3Mode,
     step4Mode,
     stripCategory,
+    syncPanelOpen,
   ]);
 
   const togglePlay = () => {
@@ -1145,7 +1337,7 @@ export function WatchView({
             ref={playerBoxRef}
             onMouseMove={() => bumpControlsTimer(true)}
             onMouseLeave={() => {
-              if (downStep === 1) setDownStep(0);
+              if (downStep === 1 && !syncPanelOpen) setDownStep(0);
             }}
             className="group relative aspect-video w-full overflow-hidden rounded-xl bg-black ring-1 ring-white/10"
           >
@@ -1209,6 +1401,13 @@ export function WatchView({
                 />
               );
             })}
+
+            {currentSyncMs < 0 && (
+              <canvas
+                ref={videoDelayCanvasRef}
+                className="pointer-events-none absolute inset-0 z-[11] h-full w-full object-contain"
+              />
+            )}
 
             {/* Center loading spinner only on initial load / no active channel */}
             {buffering && !errorMsg && !pendingSwitch && (
@@ -1439,7 +1638,7 @@ export function WatchView({
 
             {/* 4-Step Bottom Overlay: 1=Menu | 2=Recent | 3=Category | 4=All Channels */}
             <div
-              className={`absolute inset-x-0 bottom-0 z-10 flex max-h-[50%] flex-col justify-end bg-gradient-to-t from-black/78 via-black/52 to-transparent px-4 pb-3 pt-10 backdrop-blur-[2px] transition-all duration-200 ease-out ${
+              className={`absolute inset-x-0 bottom-0 z-20 flex max-h-[65%] flex-col justify-end bg-gradient-to-t from-black/82 via-black/58 to-transparent px-4 pb-3 pt-10 backdrop-blur-[2px] transition-all duration-200 ease-out ${
                 downStep > 0
                   ? 'translate-y-0 opacity-100'
                   : 'pointer-events-none translate-y-2 opacity-0'
@@ -1448,6 +1647,94 @@ export function WatchView({
               {/* Step 1: Compact Menu Bar */}
               {downStep === 1 && (
                 <>
+                  {syncPanelOpen && (
+                    <div className="mb-3 rounded-xl border border-white/15 bg-black/80 p-3 shadow-2xl backdrop-blur-md">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="truncate text-xs font-bold text-white">
+                            Audio / Video Sync · {channel.name}
+                          </p>
+                          <p className="text-[11px] text-white/70">
+                            This channel only · Saved automatically
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span
+                            className={`rounded-md px-2 py-0.5 text-[11px] font-bold tabular-nums ${
+                              currentSyncMs === 0
+                                ? 'bg-white/10 text-white/85'
+                                : currentSyncMs > 0
+                                ? 'bg-amber-500/20 text-amber-300'
+                                : 'bg-sky-500/20 text-sky-300'
+                            }`}
+                          >
+                            {currentSyncMs === 0
+                              ? 'Synced (0ms)'
+                              : currentSyncMs > 0
+                              ? `Audio +${currentSyncMs}ms`
+                              : `Video +${Math.abs(currentSyncMs)}ms`}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setSyncPanelOpen(false)}
+                            aria-label="Close sync panel"
+                            className="rounded-md p-1 text-white/75 hover:bg-white/15 hover:text-white"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                      <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={handleAutoSync}
+                          className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold text-white transition-colors ${accentClass} hover:opacity-90`}
+                        >
+                          Auto Sync
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleAdjustSync(currentSyncMs - 200)}
+                          className="rounded-lg bg-white/10 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-white/20"
+                        >
+                          Video +200ms
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleAdjustSync(currentSyncMs - 50)}
+                          className="rounded-lg bg-white/10 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-white/20"
+                        >
+                          Video +50ms
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleAdjustSync(0)}
+                          className="rounded-lg bg-white/10 px-2.5 py-1.5 text-xs font-semibold text-white/90 hover:bg-white/20"
+                        >
+                          Reset 0ms
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleAdjustSync(currentSyncMs + 50)}
+                          className="rounded-lg bg-white/10 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-white/20"
+                        >
+                          Audio +50ms
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleAdjustSync(currentSyncMs + 200)}
+                          className="rounded-lg bg-white/10 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-white/20"
+                        >
+                          Audio +200ms
+                        </button>
+                      </div>
+                      <p className="mt-2 text-[10px] text-white/60">
+                        {syncStatusMsg ??
+                          'Audio too early: use Audio +ms · Audio behind video: use Video +ms'}
+                      </p>
+                    </div>
+                  )}
+
                   {epg && (
                     <div className="mb-2.5 h-[3px] w-full overflow-hidden rounded-full bg-white/25">
                       <div className={`h-full ${accentClass}`} style={{ width: `${epg.progressPct}%` }} />
@@ -1534,6 +1821,31 @@ export function WatchView({
                           <span className="hidden sm:inline">Hide</span>
                         </button>
                       )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSyncPanelOpen((prev) => !prev);
+                          bumpControlsTimer(false, Math.max(overlayTimeoutMsRef.current, 15000));
+                        }}
+                        aria-label="Audio and video sync"
+                        title="Per-channel audio/video sync"
+                        className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-semibold transition-colors focus-visible:bg-[#f1f1f1] focus-visible:text-[#0f0f0f] focus-visible:outline-none ${
+                          syncPanelOpen || currentSyncMs !== 0
+                            ? incognito
+                              ? 'bg-indigo-500/35 text-indigo-200 hover:bg-indigo-500/50'
+                              : 'bg-[#e50914]/35 text-red-200 hover:bg-[#e50914]/50'
+                            : 'text-white/85 hover:bg-[#f1f1f1] hover:text-[#0f0f0f]'
+                        }`}
+                      >
+                        <SlidersHorizontal className="h-3.5 w-3.5" />
+                        <span className="hidden sm:inline tabular-nums">
+                          {currentSyncMs === 0
+                            ? 'Sync'
+                            : currentSyncMs > 0
+                            ? `Audio +${currentSyncMs}ms`
+                            : `Video +${Math.abs(currentSyncMs)}ms`}
+                        </span>
+                      </button>
                       <button
                         type="button"
                         onClick={() => setReloadNonce((n) => n + 1)}

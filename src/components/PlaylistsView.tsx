@@ -70,11 +70,27 @@ export function PlaylistsView({
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const addLinkBtnRef = useRef<HTMLButtonElement | null>(null);
+  const scanAllBtnRef = useRef<HTMLButtonElement | null>(null);
   const hiddenTabBtnRef = useRef<HTMLButtonElement | null>(null);
   const editBtnRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const restoreBtnRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const [pendingFocusKey, setPendingFocusKey] = useState<string | null>(null);
   const [focusTick, setFocusTick] = useState(0);
+  const prevScanActiveRef = useRef(scanProgress.active);
+  const stopFocusedRef = useRef(false);
+
+  useEffect(() => {
+    const wasActive = prevScanActiveRef.current;
+    prevScanActiveRef.current = scanProgress.active;
+    if (wasActive && !scanProgress.active && stopFocusedRef.current) {
+      stopFocusedRef.current = false;
+      window.requestAnimationFrame(() => {
+        if (scanAllBtnRef.current) scanAllBtnRef.current.focus();
+        else addLinkBtnRef.current?.focus();
+      });
+    }
+    if (!scanProgress.active) stopFocusedRef.current = false;
+  }, [scanProgress.active]);
 
   const [addMode, setAddMode] = useState<'url' | 'file' | null>(null);
   const [newName, setNewName] = useState('');
@@ -353,9 +369,22 @@ export function PlaylistsView({
             }}
           />
           {scanProgress.active ? (
-            <TvActionButton label="Stop" onClick={onCancelScan} />
+            <TvActionButton
+              label="Stop"
+              onClick={() => {
+                stopFocusedRef.current = true;
+                onCancelScan();
+              }}
+              onFocus={() => {
+                stopFocusedRef.current = true;
+              }}
+            />
           ) : (
-            <TvActionButton label="Scan All" onClick={() => onScanPlaylist()} />
+            <TvActionButton
+              ref={scanAllBtnRef}
+              label="Scan All"
+              onClick={() => onScanPlaylist()}
+            />
           )}
           {!incognito && onResetDefaults && (
             <TvActionButton label="Reset Defaults" onClick={onResetDefaults} />
@@ -369,7 +398,13 @@ export function PlaylistsView({
           checked={scanProgress.checked}
           total={scanProgress.total}
           accent={accent}
-          onCancel={onCancelScan}
+          onCancel={() => {
+            stopFocusedRef.current = true;
+            onCancelScan();
+          }}
+          onCancelFocusChange={(f) => {
+            stopFocusedRef.current = f;
+          }}
         />
       )}
 

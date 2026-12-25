@@ -15,6 +15,8 @@ interface TvActionButtonProps {
   leadingIcon?: ReactNode;
   className?: string;
   dataFocusKey?: string;
+  onFocus?: () => void;
+  onBlur?: () => void;
 }
 
 export const TvActionButton = forwardRef<HTMLButtonElement, TvActionButtonProps>(function TvActionButton(
@@ -31,6 +33,8 @@ export const TvActionButton = forwardRef<HTMLButtonElement, TvActionButtonProps>
     leadingIcon,
     className = '',
     dataFocusKey,
+    onFocus,
+    onBlur,
   },
   ref
 ) {
@@ -59,6 +63,8 @@ export const TvActionButton = forwardRef<HTMLButtonElement, TvActionButtonProps>
       title={title}
       data-focus-key={dataFocusKey}
       onClick={onClick}
+      onFocus={onFocus}
+      onBlur={onBlur}
       className={`inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border outline-none transition-all duration-150 ease-out hover:z-10 hover:scale-[1.03] hover:border-white hover:bg-[#f1f1f1] hover:font-bold hover:text-[#0f0f0f] focus-visible:z-10 focus-visible:scale-[1.03] focus-visible:border-white focus-visible:bg-[#f1f1f1] focus-visible:font-bold focus-visible:text-[#0f0f0f] disabled:pointer-events-none disabled:opacity-50 ${padClass} ${baseClass} ${className}`}
     >
       {leadingIcon && <span className="shrink-0">{leadingIcon}</span>}
@@ -475,6 +481,7 @@ interface ScanProgressBannerProps {
   total: number;
   accent?: 'red' | 'indigo';
   onCancel: () => void;
+  onCancelFocusChange?: (focused: boolean) => void;
 }
 
 export function ScanProgressBanner({
@@ -483,6 +490,7 @@ export function ScanProgressBanner({
   total,
   accent = 'red',
   onCancel,
+  onCancelFocusChange,
 }: ScanProgressBannerProps) {
   const pct = total > 0 ? Math.max(3, Math.min(100, (checked / total) * 100)) : 8;
   return (
@@ -493,7 +501,13 @@ export function ScanProgressBanner({
           <span className="text-xs text-[#b4b4be] tabular-nums">
             {checked} / {total}
           </span>
-          <TvActionButton label="Stop" compact onClick={onCancel} />
+          <TvActionButton
+            label="Stop"
+            compact
+            onClick={onCancel}
+            onFocus={() => onCancelFocusChange?.(true)}
+            onBlur={() => onCancelFocusChange?.(false)}
+          />
         </div>
       </div>
       <div className="mt-2 h-1 overflow-hidden rounded-full bg-white/12">

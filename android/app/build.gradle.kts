@@ -4,6 +4,13 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val resolvedVersionCode = (findProperty("appVersionCode") as? String)?.toIntOrNull()
+    ?: System.getenv("APP_VERSION_CODE")?.toIntOrNull()
+    ?: 2
+val resolvedVersionName = (findProperty("appVersionName") as? String)?.takeIf { it.isNotBlank() }
+    ?: System.getenv("APP_VERSION_NAME")?.takeIf { it.isNotBlank() }
+    ?: "2.0.0"
+
 android {
     namespace = "com.cinemahub.tv"
     compileSdk = 34
@@ -12,13 +19,14 @@ android {
         applicationId = "com.cinemahub.tv"
         minSdk = 23
         targetSdk = 34
-        versionCode = 2
-        versionName = "2.0.0"
+        versionCode = resolvedVersionCode
+        versionName = resolvedVersionName
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            isShrinkResources = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

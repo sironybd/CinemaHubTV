@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChannelCard } from './ChannelCard';
 import { PlaylistsView } from './PlaylistsView';
 import {
@@ -113,6 +113,23 @@ export function IncognitoView({
     orderedIds: string[];
   } | null>(null);
 
+  const prevScanActiveRef = useRef(scanProgress.active);
+  const stopFocusedRef = useRef(false);
+  const incHeaderRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const wasActive = prevScanActiveRef.current;
+    prevScanActiveRef.current = scanProgress.active;
+    if (wasActive && !scanProgress.active && stopFocusedRef.current) {
+      stopFocusedRef.current = false;
+      window.requestAnimationFrame(() => {
+        const firstBtn = incHeaderRef.current?.querySelector<HTMLButtonElement>('button:not([disabled])');
+        firstBtn?.focus();
+      });
+    }
+    if (!scanProgress.active) stopFocusedRef.current = false;
+  }, [scanProgress.active]);
+
   useEffect(() => {
     setNameInput(profileName);
   }, [profileName]);
@@ -210,7 +227,7 @@ export function IncognitoView({
   return (
     <div className="min-h-screen bg-[#0b0b12]">
       {/* Unified top bar: profile info on left, navigation tabs & profile actions organized cleanly on top */}
-      <div className="pl-6 pr-7 pt-3.5 pb-1">
+      <div ref={incHeaderRef} className="pl-6 pr-7 pt-3.5 pb-1">
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#818cf8]/30 bg-[#13131b] px-4 py-2.5">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
@@ -292,7 +309,13 @@ export function IncognitoView({
               checked={scanProgress.checked}
               total={scanProgress.total}
               accent="indigo"
-              onCancel={onCancelScan}
+              onCancel={() => {
+                stopFocusedRef.current = true;
+                onCancelScan();
+              }}
+              onCancelFocusChange={(f) => {
+                stopFocusedRef.current = f;
+              }}
             />
           </div>
         )}

@@ -75,6 +75,8 @@ export default function App() {
   const menuActionHandledRef = useRef(false);
   const backExitAtRef = useRef(0);
   const backExitTimerRef = useRef<number | null>(null);
+  const prevScanActiveRef = useRef(false);
+  const scanStopFocusedRef = useRef(false);
 
   useEffect(() => {
     if (!sidebarExpanded) setSidebarMoreOpen(false);
@@ -349,6 +351,24 @@ export default function App() {
     },
     []
   );
+
+  useEffect(() => {
+    const wasActive = prevScanActiveRef.current;
+    prevScanActiveRef.current = store.scanProgress.active;
+    if (wasActive && !store.scanProgress.active) {
+      const stopWasFocused = scanStopFocusedRef.current;
+      scanStopFocusedRef.current = false;
+      const activeEl = document.activeElement as HTMLElement | null;
+      const lostFocus =
+        stopWasFocused ||
+        !activeEl ||
+        activeEl === document.body ||
+        Boolean(railRef.current?.contains(activeEl));
+      if (nav === 'home' && lostFocus) {
+        scheduleFocusByKey('home_voice');
+      }
+    }
+  }, [nav, scheduleFocusByKey, store.scanProgress.active]);
 
   const pickNeighborId = (ids: string[], targetId: string): string | null => {
     const idx = ids.indexOf(targetId);
@@ -742,6 +762,8 @@ export default function App() {
           showSkipNowButton={store.showSkipNowButton}
           showStayHereButton={store.showStayHereButton}
           epgMap={activeWatch.scope === 'incognito' ? store.incEpgMap : store.epgMap}
+          syncOffsets={activeWatch.scope === 'incognito' ? store.incChannelSyncOffsets : store.channelSyncOffsets}
+          onSetSyncOffset={(chId, offsetMs) => store.setChannelSyncOffset(activeWatch.scope, chId, offsetMs)}
           nowTick={store.nowTick}
           incognito={activeWatch.scope === 'incognito'}
           onBack={() => setActiveWatch(null)}
@@ -842,7 +864,14 @@ export default function App() {
                   label={store.scanProgress.label}
                   checked={store.scanProgress.checked}
                   total={store.scanProgress.total}
-                  onCancel={() => store.cancelScan('standard')}
+                  onCancel={() => {
+                    scanStopFocusedRef.current = true;
+                    sidebarFocusGuardRef.current = true;
+                    store.cancelScan('standard');
+                  }}
+                  onCancelFocusChange={(f) => {
+                    scanStopFocusedRef.current = f;
+                  }}
                 />
               )}
             </header>

@@ -5,7 +5,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -193,9 +195,10 @@ class MediaServerClient {
     suspend fun probeChannelsBatch(
         channels: List<IptvChannel>,
         concurrency: Int = 14,
-        onResult: (ProbeResult) -> Unit
+        onResult: suspend (ProbeResult) -> Unit
     ) = withContext(Dispatchers.IO) {
         val semaphore = Semaphore(concurrency)
+        val callbackMutex = Mutex()
         val uniqueByUrl = LinkedHashMap<String, IptvChannel>()
         for (ch in channels) {
             if (!uniqueByUrl.containsKey(ch.streamUrl)) {
@@ -208,7 +211,9 @@ class MediaServerClient {
                 async {
                     semaphore.withPermit {
                         val res = probeSingleUrl(ch.streamUrl, ch.httpReferrer, ch.userAgent)
-                        onResult(res)
+                        callbackMutex.withLock {
+                            onResult(res)
+                        }
                     }
                 }
             }.awaitAll()

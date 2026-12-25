@@ -85,9 +85,11 @@ import com.cinemahub.tv.ui.theme.CinemaMuted
 import com.cinemahub.tv.ui.theme.CinemaRail
 import com.cinemahub.tv.ui.theme.CinemaRed
 import com.cinemahub.tv.ui.theme.CinemaText
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun CinemaHubApp(
@@ -126,6 +128,7 @@ fun CinemaHubApp(
     var sidebarExpanded by remember { mutableStateOf(false) }
     var sidebarMoreOpen by remember { mutableStateOf(false) }
     var sidebarFocusGuard by remember { mutableStateOf(false) }
+    var lastScanEndedAt by remember { mutableLongStateOf(0L) }
     var activeSidebarFilter by remember { mutableStateOf<Triple<String, String, String>?>(null) }
     var nowTick by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var backupStatusMsg by remember { mutableStateOf<String?>(null) }
@@ -141,6 +144,7 @@ fun CinemaHubApp(
     var favoriteSnapshots by remember { mutableStateOf<Map<String, IptvChannel>>(emptyMap()) }
     var recentIds by remember { mutableStateOf<List<String>>(emptyList()) }
     var watchCounts by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    var channelSyncOffsets by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var hiddenIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var hiddenSnapshots by remember { mutableStateOf<Map<String, IptvChannel>>(emptyMap()) }
     var selectedLanguages by remember { mutableStateOf(CatalogData.DEFAULT_SELECTED_LANGUAGES) }
@@ -158,6 +162,7 @@ fun CinemaHubApp(
     var incHiddenIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var incHiddenSnapshots by remember { mutableStateOf<Map<String, IptvChannel>>(emptyMap()) }
     var incWatchCounts by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    var incChannelSyncOffsets by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var incEpgMap by remember { mutableStateOf<Map<String, List<EpgProgram>>>(emptyMap()) }
     var incScanProgress by remember { mutableStateOf(ScanProgress()) }
     var incPinHash by remember { mutableStateOf<String?>(null) }
@@ -290,7 +295,9 @@ fun CinemaHubApp(
                     presentIds.add(favId)
                 }
             }
-            var merged = CatalogData.dedupeChannels(baseMerged + preservedFavs, activeFavs).first
+            var merged = withContext(Dispatchers.Default) {
+                CatalogData.dedupeChannels(baseMerged + preservedFavs, activeFavs).first
+            }
             if (targetScope == PlaylistScope.INCOGNITO) {
                 incChannels = merged
                 incPlaylists = recomputeCounts(updatedPls, merged)
@@ -309,6 +316,9 @@ fun CinemaHubApp(
             var checked = 0
             var workingFound = 0
             var lastSavedWorking = 0
+            var lastEmitChecked = 0
+            var lastEmitAt = 0L
+            var emittedFirst = false
             val results = HashMap<String, Pair<ChannelStatus, Pair<Long?, String?>>>()
 
             setProg(ScanProgress(active = true, label = "Checking streams...", checked = 0, total = totalUnique))
@@ -319,56 +329,72 @@ fun CinemaHubApp(
                     checked++
                     if (res.status == ChannelStatus.WORKING) workingFound++
 
-                    // Update UI in small chunks and remove duplicates keeping the fastest working copy
-                    if (checked % 6 == 0 || checked == totalUnique) {
-                        val now = System.currentTimeMillis()
-                        val updated = merged.map { ch ->
-                            val r = results[ch.streamUrl]
-                            if (r != null) ch.copy(
-                                status = r.first,
-                                latencyMs = r.second.first,
-                                statusReason = r.second.second,
-                                lastCheckedAt = now
-                            ) else ch
+                    val now = System.currentTimeMillis()
+                    val shouldEmitFirst = !emittedFirst && (workingFound >= 8 || checked >= 12)
+                    val shouldEmitBatch = (checked - lastEmitChecked >= 24) || (now - lastEmitAt >= 450L)
+                    if (shouldEmitFirst || shouldEmitBatch || checked == totalUnique) {
+                        emittedFirst = true
+                        lastEmitChecked = checked
+                        lastEmitAt = now
+                        val resultsSnap = HashMap(results)
+                        val baseList = merged
+                        val curPls = withContext(Dispatchers.Main) {
+                            if (targetScope == PlaylistScope.INCOGNITO) incPlaylists else playlists
                         }
-                        val (deduped, removed) = CatalogData.dedupeChannels(updated, activeFavs)
-                        merged = deduped
-                        if (targetScope == PlaylistScope.INCOGNITO) {
-                            incChannels = merged
-                            incPlaylists = recomputeCounts(incPlaylists, merged)
-                        } else {
-                            channels = merged
-                            playlists = recomputeCounts(playlists, merged)
-                        }
-                        if (workingFound > 0 && (lastSavedWorking == 0 || workingFound - lastSavedWorking >= 40)) {
-                            lastSavedWorking = workingFound
-                            val latestF = if (targetScope == PlaylistScope.INCOGNITO) incFavoriteIds else favoriteIds
-                            val snapshotList = merged
-                            scope.launch {
-                                prefsRepo.saveCachedChannels(targetScope, snapshotList, latestF)
+                        val (deduped, removed, updatedPlsNext) = withContext(Dispatchers.Default) {
+                            val updated = baseList.map { ch ->
+                                val r = resultsSnap[ch.streamUrl]
+                                if (r != null) ch.copy(
+                                    status = r.first,
+                                    latencyMs = r.second.first,
+                                    statusReason = r.second.second,
+                                    lastCheckedAt = now
+                                ) else ch
                             }
+                            val (u, rem) = CatalogData.dedupeChannels(updated, activeFavs)
+                            Triple(u, rem, recomputeCounts(curPls, u))
                         }
+                        merged = deduped
                         val label = if (removed > 0) {
                             "Checking streams… $workingFound working · $removed duplicates removed"
                         } else {
                             "Checking streams… $workingFound working"
                         }
-                        setProg(
-                            ScanProgress(
-                                active = true,
-                                label = label,
-                                checked = checked,
-                                total = totalUnique,
-                                workingFound = workingFound
-                            )
+                        val progNext = ScanProgress(
+                            active = true,
+                            label = label,
+                            checked = checked,
+                            total = totalUnique,
+                            workingFound = workingFound
                         )
+                        val shouldSave = workingFound > 0 && (lastSavedWorking == 0 || workingFound - lastSavedWorking >= 60)
+                        if (shouldSave) lastSavedWorking = workingFound
+                        withContext(Dispatchers.Main) {
+                            if (targetScope == PlaylistScope.INCOGNITO) {
+                                incChannels = deduped
+                                incPlaylists = updatedPlsNext
+                            } else {
+                                channels = deduped
+                                playlists = updatedPlsNext
+                            }
+                            setProg(progNext)
+                            if (shouldSave) {
+                                val latestF = if (targetScope == PlaylistScope.INCOGNITO) incFavoriteIds else favoriteIds
+                                val latestR = if (targetScope == PlaylistScope.INCOGNITO) emptyList() else recentIds
+                                scope.launch {
+                                    prefsRepo.saveCachedChannels(targetScope, deduped, latestF, latestR)
+                                }
+                            }
+                        }
                     }
                 }
             } finally {
                 // Always persist partial/completed working channels so interrupted scans don't lose progress
+                lastScanEndedAt = System.currentTimeMillis()
                 if (merged.isNotEmpty()) {
                     val latestF = if (targetScope == PlaylistScope.INCOGNITO) incFavoriteIds else favoriteIds
-                    prefsRepo.saveCachedChannels(targetScope, merged, latestF)
+                    val latestR = if (targetScope == PlaylistScope.INCOGNITO) emptyList() else recentIds
+                    prefsRepo.saveCachedChannels(targetScope, merged, latestF, latestR)
                     if (targetScope == PlaylistScope.STANDARD && onlyIds == null && merged.any { it.status == ChannelStatus.WORKING }) {
                         val now = System.currentTimeMillis()
                         lastScanAt = now
@@ -400,6 +426,33 @@ fun CinemaHubApp(
         }
 
         if (targetScope == PlaylistScope.INCOGNITO) incScanJob = job else stdScanJob = job
+    }
+
+    fun cancelActiveScan(targetScope: PlaylistScope) {
+        lastScanEndedAt = System.currentTimeMillis()
+        sidebarFocusGuard = true
+        if (targetScope == PlaylistScope.INCOGNITO) {
+            incScanJob?.cancel()
+            incScanProgress = ScanProgress()
+            if (incChannels.isNotEmpty()) {
+                val chSnap = incChannels
+                val favSnap = incFavoriteIds
+                scope.launch { prefsRepo.saveCachedChannels(PlaylistScope.INCOGNITO, chSnap, favSnap) }
+            }
+        } else {
+            stdScanJob?.cancel()
+            scanProgress = ScanProgress()
+            if (channels.isNotEmpty()) {
+                val chSnap = channels
+                val favSnap = favoriteIds
+                val recSnap = recentIds
+                scope.launch { prefsRepo.saveCachedChannels(PlaylistScope.STANDARD, chSnap, favSnap, recSnap) }
+            }
+        }
+        scope.launch {
+            delay(240)
+            sidebarFocusGuard = false
+        }
     }
 
     fun handleAddUrl(targetScope: PlaylistScope, name: String, rawUrlsText: String, epgUrl: String) {
@@ -613,6 +666,7 @@ fun CinemaHubApp(
         incHiddenIds = emptySet()
         incHiddenSnapshots = emptyMap()
         incWatchCounts = emptyMap()
+        incChannelSyncOffsets = emptyMap()
         incEpgMap = emptyMap()
         incPinHash = null
         incUnlocked = false
@@ -630,9 +684,12 @@ fun CinemaHubApp(
         scope.launch { prefsRepo.saveProfile2LastUsedAt(now) }
     }
 
-    // Fast single-pass startup load (1 DataStore read + parallel cached file reads)
+    // Home-first 3-phase progressive startup:
+    // Phase 1 paints Home immediately from settings + compact preview/favorites
+    // Phase 2 loads the full standard channel catalog in background
+    // Phase 3 lazily loads Profile 2 data so it never slows down launch
     LaunchedEffect(Unit) {
-        val boot = prefsRepo.loadAllStartupData()
+        val boot = prefsRepo.loadFastBootData()
         scanMode = boot.scanMode
         scanIntervalDays = boot.scanIntervalDays
         lastScanAt = boot.lastScanAt
@@ -659,16 +716,60 @@ fun CinemaHubApp(
         favoriteSnapshots = boot.favoriteSnapshots
         recentIds = boot.recentIds
         watchCounts = boot.watchCounts
+        channelSyncOffsets = boot.channelSyncOffsets
         hiddenIds = boot.hiddenIds
         hiddenSnapshots = boot.hiddenSnapshots
         selectedLanguages = boot.selectedLanguages
 
-        val initialStd = boot.cachedStdChannels.ifEmpty { boot.fileStdChannels }
-        if (initialStd.isNotEmpty()) {
-            channels = initialStd
-            playlists = recomputeCounts(boot.playlists, initialStd)
+        // Immediate Home paint from compact preview (or saved favorite snapshots on first upgrade)
+        val fastPreview = if (boot.homePreviewChannels.isNotEmpty()) {
+            boot.homePreviewChannels
+        } else {
+            boot.favoriteSnapshots.values.toList()
         }
-        // Backfill missing favorite or hidden snapshots from loaded channels once at startup
+        if (fastPreview.isNotEmpty()) {
+            channels = fastPreview
+            playlists = recomputeCounts(boot.playlists, fastPreview)
+        }
+
+        profile2Enabled = boot.profile2Enabled
+        profile2Name = boot.profile2Name
+        profile2AutoDeleteDays = boot.profile2AutoDeleteDays
+        profile2LastUsedAt = boot.profile2LastUsedAt
+
+        val expired = profile2Enabled &&
+            profile2AutoDeleteDays > 0 &&
+            profile2LastUsedAt > 0L &&
+            (System.currentTimeMillis() - profile2LastUsedAt) >= profile2AutoDeleteDays * 86_400_000L
+
+        if (expired) {
+            deleteProfile2()
+        } else {
+            incPlaylists = boot.incPlaylists
+            incFavoriteIds = boot.incFavoriteIds
+            incFavoriteSnapshots = boot.incFavoriteSnapshots
+            incHiddenIds = boot.incHiddenIds
+            incHiddenSnapshots = boot.incHiddenSnapshots
+            incWatchCounts = boot.incWatchCounts
+            incChannelSyncOffsets = boot.incChannelSyncOffsets
+            incPinHash = boot.incPinHash
+        }
+
+        // Flip bootLoaded immediately so Home renders without waiting for 4,000-channel JSON parsing
+        bootLoaded = true
+
+        // Phase 2: Load full cached standard catalog & file playlists in background
+        val fullStdCached = prefsRepo.loadCachedChannels(PlaylistScope.STANDARD)
+        val fullStd = fullStdCached.ifEmpty { prefsRepo.loadFileChannels(PlaylistScope.STANDARD) }
+        if (fullStd.isNotEmpty() && !scanProgress.active) {
+            val updatedPls = withContext(Dispatchers.Default) {
+                recomputeCounts(boot.playlists, fullStd)
+            }
+            channels = fullStd
+            playlists = updatedPls
+        }
+
+        // Backfill missing favorite or hidden snapshots from loaded catalog once
         if (channels.isNotEmpty()) {
             if (favoriteIds.isNotEmpty()) {
                 val nextFavSnaps = HashMap(favoriteSnapshots)
@@ -700,35 +801,6 @@ fun CinemaHubApp(
             }
         }
 
-        profile2Enabled = boot.profile2Enabled
-        profile2Name = boot.profile2Name
-        profile2AutoDeleteDays = boot.profile2AutoDeleteDays
-        profile2LastUsedAt = boot.profile2LastUsedAt
-
-        val expired = profile2Enabled &&
-            profile2AutoDeleteDays > 0 &&
-            profile2LastUsedAt > 0L &&
-            (System.currentTimeMillis() - profile2LastUsedAt) >= profile2AutoDeleteDays * 86_400_000L
-
-        if (expired) {
-            deleteProfile2()
-        } else {
-            incPlaylists = boot.incPlaylists
-            incFavoriteIds = boot.incFavoriteIds
-            incFavoriteSnapshots = boot.incFavoriteSnapshots
-            incHiddenIds = boot.incHiddenIds
-            incHiddenSnapshots = boot.incHiddenSnapshots
-            incWatchCounts = boot.incWatchCounts
-            incPinHash = boot.incPinHash
-            val initialInc = boot.cachedIncChannels.ifEmpty { boot.fileIncChannels }
-            if (initialInc.isNotEmpty()) {
-                incChannels = initialInc
-                incPlaylists = recomputeCounts(boot.incPlaylists, initialInc)
-            }
-        }
-
-        bootLoaded = true
-
         val hasWorkingData = channels.any { it.status == ChannelStatus.WORKING }
         if (hasWorkingData && lastScanAt == 0L) {
             val now = System.currentTimeMillis()
@@ -744,6 +816,23 @@ fun CinemaHubApp(
         )
         if (shouldScan) {
             startScan(PlaylistScope.STANDARD)
+        }
+
+        // Phase 3: Lazily hydrate Profile 2 catalog in background so it's ready without slowing Home
+        if (!expired && (boot.profile2Enabled || boot.incPlaylists.isNotEmpty())) {
+            scope.launch(Dispatchers.IO) {
+                val incCached = prefsRepo.loadCachedChannels(PlaylistScope.INCOGNITO)
+                val fullInc = incCached.ifEmpty { prefsRepo.loadFileChannels(PlaylistScope.INCOGNITO) }
+                if (fullInc.isNotEmpty()) {
+                    val incPlsUpdated = recomputeCounts(boot.incPlaylists, fullInc)
+                    withContext(Dispatchers.Main) {
+                        if (!incScanProgress.active && incChannels.isEmpty()) {
+                            incChannels = fullInc
+                            incPlaylists = incPlsUpdated
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1033,6 +1122,21 @@ fun CinemaHubApp(
             showSkipNowButton = showSkipNowButton,
             showStayHereButton = showStayHereButton,
             epgMap = if (wScope == PlaylistScope.INCOGNITO) incEpgMap else epgMap,
+            syncOffsets = if (wScope == PlaylistScope.INCOGNITO) incChannelSyncOffsets else channelSyncOffsets,
+            onSetSyncOffset = { chId, offsetMs ->
+                val clamped = offsetMs.coerceIn(-2000, 2000)
+                if (wScope == PlaylistScope.INCOGNITO) {
+                    val next = HashMap(incChannelSyncOffsets)
+                    if (clamped == 0) next.remove(chId) else next[chId] = clamped
+                    incChannelSyncOffsets = next
+                    scope.launch { prefsRepo.saveChannelSyncOffsets(PlaylistScope.INCOGNITO, next) }
+                } else {
+                    val next = HashMap(channelSyncOffsets)
+                    if (clamped == 0) next.remove(chId) else next[chId] = clamped
+                    channelSyncOffsets = next
+                    scope.launch { prefsRepo.saveChannelSyncOffsets(PlaylistScope.STANDARD, next) }
+                }
+            },
             incognito = wScope == PlaylistScope.INCOGNITO,
             onToggleFavorite = { toggleFav(wScope, it) },
             onHideChannel = { hideChannel(wScope, it) },
@@ -1159,15 +1263,7 @@ fun CinemaHubApp(
                         watchCounts = next
                         scope.launch { prefsRepo.saveWatchCounts(PlaylistScope.STANDARD, next) }
                     },
-                    onCancelScan = {
-                        stdScanJob?.cancel()
-                        scanProgress = ScanProgress()
-                        if (channels.isNotEmpty()) {
-                            val chSnap = channels
-                            val favSnap = favoriteIds
-                            scope.launch { prefsRepo.saveCachedChannels(PlaylistScope.STANDARD, chSnap, favSnap) }
-                        }
-                    },
+                    onCancelScan = { cancelActiveScan(PlaylistScope.STANDARD) },
                     onOpenFavorites = { nav = NavSection.FAVORITES },
                     onOpenPlaylists = { nav = NavSection.PLAYLISTS },
                     onOpenSettings = { nav = NavSection.SETTINGS },
@@ -1225,15 +1321,7 @@ fun CinemaHubApp(
                     },
                     onScanAll = { startScan(PlaylistScope.STANDARD) },
                     onScanOne = { startScan(PlaylistScope.STANDARD, onlyIds = setOf(it)) },
-                    onCancelScan = {
-                        stdScanJob?.cancel()
-                        scanProgress = ScanProgress()
-                        if (channels.isNotEmpty()) {
-                            val chSnap = channels
-                            val favSnap = favoriteIds
-                            scope.launch { prefsRepo.saveCachedChannels(PlaylistScope.STANDARD, chSnap, favSnap) }
-                        }
-                    },
+                    onCancelScan = { cancelActiveScan(PlaylistScope.STANDARD) },
                     onRetestChannel = { ch ->
                         scope.launch {
                             val r = serverClient.probeSingleUrl(ch.streamUrl, ch.httpReferrer, ch.userAgent)
@@ -1308,6 +1396,7 @@ fun CinemaHubApp(
                         incHiddenIds = emptySet()
                         incHiddenSnapshots = emptyMap()
                         incWatchCounts = emptyMap()
+                        incChannelSyncOffsets = emptyMap()
                         incEpgMap = emptyMap()
                         incPinHash = null
                         incUnlocked = false
@@ -1355,15 +1444,7 @@ fun CinemaHubApp(
                     },
                     onScanAll = { startScan(PlaylistScope.INCOGNITO) },
                     onScanOne = { startScan(PlaylistScope.INCOGNITO, onlyIds = setOf(it)) },
-                    onCancelScan = {
-                        incScanJob?.cancel()
-                        incScanProgress = ScanProgress()
-                        if (incChannels.isNotEmpty()) {
-                            val chSnap = incChannels
-                            val favSnap = incFavoriteIds
-                            scope.launch { prefsRepo.saveCachedChannels(PlaylistScope.INCOGNITO, chSnap, favSnap) }
-                        }
-                    },
+                    onCancelScan = { cancelActiveScan(PlaylistScope.INCOGNITO) },
                     onRetestChannel = { ch ->
                         scope.launch {
                             val r = serverClient.probeSingleUrl(ch.streamUrl, ch.httpReferrer, ch.userAgent)
@@ -1598,7 +1679,9 @@ fun CinemaHubApp(
                             incFavoriteIds = incFavoriteIds,
                             incFavorites = incFavSnap,
                             incHidden = incHidSnap,
-                            incWatchCounts = incWatchCounts
+                            incWatchCounts = incWatchCounts,
+                            channelSyncOffsets = channelSyncOffsets,
+                            incChannelSyncOffsets = incChannelSyncOffsets
                         )
                         onExportBackupFile(json) { ok, msg ->
                             if (ok) {
@@ -1714,6 +1797,9 @@ fun CinemaHubApp(
                             parsed.watchCounts?.let {
                                 watchCounts = it
                             }
+                            parsed.channelSyncOffsets?.let {
+                                channelSyncOffsets = it
+                            }
                             if ((parsed.lastScanAt ?: 0L) > 0L) {
                                 lastScanAt = parsed.lastScanAt!!
                             } else if (nextChannels.any { it.status == ChannelStatus.WORKING }) {
@@ -1772,6 +1858,7 @@ fun CinemaHubApp(
                                 incFavoriteIds = incFavPair.first
                                 incFavoriteSnapshots = incFavPair.second
                                 incWatchCounts = p2.watchCounts
+                                p2.channelSyncOffsets?.let { incChannelSyncOffsets = it }
                             }
 
                             scope.launch {
@@ -1786,6 +1873,7 @@ fun CinemaHubApp(
                                 prefsRepo.saveFavoriteSnapshots(PlaylistScope.STANDARD, favoriteSnapshots)
                                 prefsRepo.saveRecent(PlaylistScope.STANDARD, recentIds)
                                 prefsRepo.saveWatchCounts(PlaylistScope.STANDARD, watchCounts)
+                                prefsRepo.saveChannelSyncOffsets(PlaylistScope.STANDARD, channelSyncOffsets)
                                 if (lastScanAt > 0L) prefsRepo.saveLastScanAt(lastScanAt)
 
                                 prefsRepo.saveSelectedLanguages(selectedLanguages)
@@ -1825,6 +1913,7 @@ fun CinemaHubApp(
                                     prefsRepo.saveFavorites(PlaylistScope.INCOGNITO, incFavoriteIds)
                                     prefsRepo.saveFavoriteSnapshots(PlaylistScope.INCOGNITO, incFavoriteSnapshots)
                                     prefsRepo.saveWatchCounts(PlaylistScope.INCOGNITO, incWatchCounts)
+                                    prefsRepo.saveChannelSyncOffsets(PlaylistScope.INCOGNITO, incChannelSyncOffsets)
                                 }
                             }
 
@@ -1902,6 +1991,12 @@ fun CinemaHubApp(
                 .background(if (inIncognito) Color(0xFF0E0E17) else CinemaRail)
                 .focusProperties { canFocus = !sidebarFocusGuard }
                 .onFocusChanged {
+                    if (it.hasFocus && lastScanEndedAt > 0L && (System.currentTimeMillis() - lastScanEndedAt) < 450L) {
+                        sidebarExpanded = false
+                        sidebarMoreOpen = false
+                        focusManager.moveFocus(FocusDirection.Right)
+                        return@onFocusChanged
+                    }
                     sidebarExpanded = it.hasFocus
                     if (!it.hasFocus) sidebarMoreOpen = false
                 }
