@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import {
   MAX_RECENT_DISPLAY,
+  type BrandGroup,
   buildDisplayCategories,
   formatTimeRange,
   getChannelColor,
@@ -55,12 +56,14 @@ function stepModeTitle(mode: PlayerStepMode | 'menu'): string {
 interface WatchViewProps {
   channel: IptvChannel;
   queue: IptvChannel[];
+  brandGroups?: BrandGroup[];
   recentIds?: string[];
   watchCounts?: Record<string, number>;
   favorites: Set<string>;
   step2Mode?: PlayerStep2Mode;
   step3Mode?: PlayerStepMode;
   step4Mode?: PlayerStepMode;
+  controlsTimeoutSeconds?: number;
   errorSkipSeconds?: number;
   showSkipNowButton?: boolean;
   showStayHereButton?: boolean;
@@ -76,12 +79,14 @@ interface WatchViewProps {
 export function WatchView({
   channel,
   queue,
+  brandGroups = [],
   recentIds = [],
   watchCounts = {},
   favorites,
   step2Mode = 'recent',
   step3Mode = 'category',
   step4Mode = 'all',
+  controlsTimeoutSeconds = 10,
   errorSkipSeconds = 3,
   showSkipNowButton = true,
   showStayHereButton = true,
@@ -152,6 +157,9 @@ export function WatchView({
   const relatedShelfRef = useRef<HTMLDivElement | null>(null);
   const hideTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const overlayTimeoutMs = Math.max(1000, controlsTimeoutSeconds * 1000);
+  const overlayTimeoutMsRef = useRef<number>(overlayTimeoutMs);
+  overlayTimeoutMsRef.current = overlayTimeoutMs;
 
   useEffect(() => {
     mutedRef.current = muted;
@@ -171,13 +179,21 @@ export function WatchView({
     [channel, queue]
   );
 
-  // Group channels contiguously by effective category (>10 channels, else "Other")
-  const { groupedByCategory, categoryNames, orderedByCategory, channelById, categoryMap } = useMemo(() => {
-    const { categories: orderedCats, categoryMap: catMap } = buildDisplayCategories(queue);
+  // Group channels contiguously by effective category (enabled Brand Groups + categories >10 channels, else "Other")
+  const {
+    groupedByCategory,
+    categoryNames,
+    orderedByCategory,
+    channelById,
+    categoryMap,
+    brandByChannelId,
+  } = useMemo(() => {
+    const { categories: orderedCats, categoryMap: catMap, brandByChannelId: brandMap } =
+      buildDisplayCategories(queue, brandGroups);
     const map = new Map<string, IptvChannel[]>();
     for (const cat of orderedCats) map.set(cat, []);
     for (const c of queue) {
-      const cat = getDisplayCategory(c, catMap);
+      const cat = getDisplayCategory(c, catMap, brandMap);
       const arr = map.get(cat);
       if (arr) arr.push(c);
       else map.set(cat, [c]);
@@ -191,8 +207,16 @@ export function WatchView({
       orderedByCategory: ordered,
       channelById: byId,
       categoryMap: catMap,
+      brandByChannelId: brandMap,
     };
-  }, [queue]);
+  }, [queue, brandGroups]);
+
+  const currentEffectiveCategory = getDisplayCategory(channel, categoryMap, brandByChannelId);
+  const currentCategoryChannels = groupedByCategory.get(currentEffectiveCategory) ?? [channel];
+  const inCategoryIdx = Math.max(
+    0,
+    currentCategoryChannels.findIndex((c) => c.id === channel.id)
+  );
 
   // Session tape for Recent mode: strictly capped to 10 recently watched channels (no full-catalog padding)
   const [sessionTape, setSessionTape] = useState<string[]>(() => {
@@ -360,14 +384,14 @@ export function WatchView({
     if (switchInfo) {
       setDownStep(switchInfo.step);
       if (modeForStep(switchInfo.step) !== 'category') {
-        setStripCategory(getDisplayCategory(channel, categoryMap));
+        setStripCategory(getDisplayCategory(channel, categoryMap, brandByChannelId));
       }
       if (switchInfo.step === 0) showZapToast();
     } else {
-      setStripCategory(getDisplayCategory(channel, categoryMap));
+      setStripCategory(getDisplayCategory(channel, categoryMap, brandByChannelId));
       setDownStep(0);
     }
-  }, [channel.id, channel.category, categoryMap]);
+  }, [channel.id, channel.category, categoryMap, brandByChannelId]);
 
   const prevScrollMetaRef = useRef<{ mode: string; idx: number }>({ mode: '', idx: -1 });
   useEffect(() => {
@@ -389,7 +413,7 @@ export function WatchView({
   const bumpControlsTimer = (forceShow = true, customMs?: number) => {
     if (forceShow) setDownStep((prev) => (prev === 0 ? 1 : prev));
     if (hideTimerRef.current !== null) window.clearTimeout(hideTimerRef.current);
-    const ms = customMs ?? 5500;
+    const ms = customMs ?? overlayTimeoutMsRef.current;
     hideTimerRef.current = window.setTimeout(() => {
       setDownStep(0);
     }, ms);
@@ -596,7 +620,13 @@ export function WatchView({
     const idx = orderedByCategory.findIndex((c) => c.id === from.id);
     const base = idx >= 0 ? idx : activeAllIdx;
     const next = orderedByCategory[(base + dir + orderedByCategory.length) % orderedByCategory.length];
-    return next ? { channel: next, nextCategory: catName, fromTape: false } : undefined;
+    return next
+      ? {
+          channel: next,
+          nextCategory: getDisplayCategory(next, categoryMap, brandByChannelId),
+          fromTape: false,
+        }
+      : undefined;
   };
 
   const errorContext = resolveErrorContext();
@@ -661,7 +691,7 @@ export function WatchView({
       cancelPendingSwitch();
       if (resolvedMode === 'category') setStripCategory(resolvedCategory);
       keepStepOnSwitchRef.current = { step, fromTape };
-      if (step > 0) bumpControlsTimer(false, 8500);
+      if (step > 0) bumpControlsTimer(false);
       onSelectChannel(target);
       return;
     }
@@ -670,7 +700,7 @@ export function WatchView({
     clearPreloadTimer();
     const standby: 0 | 1 = activeSlotRef.current === 0 ? 1 : 0;
 
-    if (step > 0) bumpControlsTimer(false, 9500);
+    if (step > 0) bumpControlsTimer(false);
     setPendingSwitch({
       channel: target,
       dir,
@@ -754,7 +784,7 @@ export function WatchView({
     lastSourceRef.current = { mode: nextMode, category: nextCat, step: keepStep };
     skipEffectForChannelIdRef.current = target.id;
     keepStepOnSwitchRef.current = { step: keepStep, fromTape };
-    if (keepStep > 0) bumpControlsTimer(false, 8500);
+    if (keepStep > 0) bumpControlsTimer(false);
     onSelectChannel(target);
   };
 
@@ -777,7 +807,16 @@ export function WatchView({
     const cur = baseIdx >= 0 ? baseIdx : activeAllIdx;
     const nextIdx = (cur + delta + orderedByCategory.length) % orderedByCategory.length;
     const target = orderedByCategory[nextIdx];
-    if (target) switchChannelKeepStep(target, step, false, dir, 'all', stripCategory);
+    if (target) {
+      switchChannelKeepStep(
+        target,
+        step,
+        false,
+        dir,
+        'all',
+        getDisplayCategory(target, categoryMap, brandByChannelId)
+      );
+    }
   };
 
   const stepInActiveStrip = (delta: number) => {
@@ -795,7 +834,19 @@ export function WatchView({
       const anchorIdx = categoryChannels.findIndex((c) => c.id === anchor.id);
       const base = anchorIdx >= 0 ? anchorIdx : activeStripIdx;
       if (delta < 0) {
-        if (base <= 0) return;
+        if (base <= 0) {
+          if (categoryNames.length > 1) {
+            const catPos = Math.max(0, categoryNames.indexOf(stripCategory));
+            const prevCat = categoryNames[(catPos - 1 + categoryNames.length) % categoryNames.length];
+            const prevList = groupedByCategory.get(prevCat) ?? [];
+            const prevTarget = prevList[prevList.length - 1];
+            if (prevTarget) {
+              setStripCategory(prevCat);
+              switchChannelKeepStep(prevTarget, downStep, false, -1, 'category', prevCat);
+            }
+          }
+          return;
+        }
         const target = categoryChannels[base - 1];
         if (target) switchChannelKeepStep(target, downStep, false, -1, 'category', stripCategory);
       } else {
@@ -884,7 +935,7 @@ export function WatchView({
           step: ctx.step,
         };
         keepStepOnSwitchRef.current = { step: ctx.step, fromTape: nextInfo.fromTape };
-        if (ctx.step > 0) bumpControlsTimer(false, 8500);
+        if (ctx.step > 0) bumpControlsTimer(false);
         onSelectChannel(nextInfo.channel);
       }
     }
@@ -962,7 +1013,7 @@ export function WatchView({
           const next = pos > 0 ? enabledSteps[pos - 1] : 0;
           setDownStep(next);
           setPendingSwitch((prev) => (prev ? { ...prev, step: next } : prev));
-          if (next > 0) bumpControlsTimer(false, 8500);
+          if (next > 0) bumpControlsTimer(false);
         }
       } else if (e.key === 'ArrowDown') {
         e.preventDefault();
@@ -970,27 +1021,33 @@ export function WatchView({
         if (downStep === 0) {
           setDownStep(1);
           setPendingSwitch((prev) => (prev ? { ...prev, step: 1 } : prev));
-          bumpControlsTimer(false, 6000);
+          bumpControlsTimer(false);
         } else {
           const pos = enabledSteps.indexOf(downStep);
           if (pos >= 0 && pos < enabledSteps.length - 1) {
             const next = enabledSteps[pos + 1];
             if (modeForStep(next) === 'category') {
-              setStripCategory(getDisplayCategory(channel, categoryMap));
+              setStripCategory(getDisplayCategory(channel, categoryMap, brandByChannelId));
             }
             setDownStep(next);
             setPendingSwitch((prev) => (prev ? { ...prev, step: next } : prev));
-            bumpControlsTimer(false, 8500);
           }
+          bumpControlsTimer(false);
         }
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
         if (downStep === 0) zapAll(-1, 0);
-        else if (downStep >= 2) stepInActiveStrip(-1);
+        else if (downStep >= 2) {
+          bumpControlsTimer(false);
+          stepInActiveStrip(-1);
+        }
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
         if (downStep === 0) zapAll(1, 0);
-        else if (downStep >= 2) stepInActiveStrip(1);
+        else if (downStep >= 2) {
+          bumpControlsTimer(false);
+          stepInActiveStrip(1);
+        }
       }
     };
     window.addEventListener('keydown', onKey);
@@ -1070,7 +1127,7 @@ export function WatchView({
         <button
           type="button"
           onClick={onBack}
-          className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg px-3 py-1.5 text-sm font-medium text-[#d4d4dc] transition-colors hover:bg-white/10 hover:text-white"
+          className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg bg-[#24242c] px-3.5 py-2 text-xs font-semibold text-[#f5f5f7] transition-all hover:scale-[1.03] hover:bg-[#f1f1f1] hover:text-[#0f0f0f] focus-visible:scale-[1.03] focus-visible:bg-[#f1f1f1] focus-visible:text-[#0f0f0f] focus-visible:outline-none"
         >
           <ArrowLeft className="h-4 w-4" />
           Back to channels
@@ -1086,7 +1143,7 @@ export function WatchView({
         <div className="min-w-0">
           <div
             ref={playerBoxRef}
-            onMouseMove={() => bumpControlsTimer(true, downStep >= 2 ? 8500 : 5000)}
+            onMouseMove={() => bumpControlsTimer(true)}
             onMouseLeave={() => {
               if (downStep === 1) setDownStep(0);
             }}
@@ -1138,7 +1195,13 @@ export function WatchView({
                       clearPreloadTimer();
                       teardownSlot(slot);
                       setPendingSwitch((prev) =>
-                        prev ? { ...prev, error: msg, countdown: 3 } : prev
+                        prev
+                          ? {
+                              ...prev,
+                              error: msg,
+                              countdown: errorSkipSeconds > 0 ? errorSkipSeconds : null,
+                            }
+                          : prev
                       );
                     }
                   }}
@@ -1367,7 +1430,8 @@ export function WatchView({
                 <div className="min-w-0">
                   <p className="truncate text-sm font-bold text-white">{channel.name}</p>
                   <p className="truncate text-[11px] text-[#b4b4be] tabular-nums">
-                    {channel.category} · {activeAllIdx + 1}/{orderedByCategory.length}
+                    {currentEffectiveCategory} · {inCategoryIdx + 1}/{currentCategoryChannels.length} · All{' '}
+                    {activeAllIdx + 1}/{orderedByCategory.length}
                   </p>
                 </div>
               </div>
@@ -1375,7 +1439,7 @@ export function WatchView({
 
             {/* 4-Step Bottom Overlay: 1=Menu | 2=Recent | 3=Category | 4=All Channels */}
             <div
-              className={`absolute inset-x-0 bottom-0 z-10 flex max-h-[50%] flex-col justify-end bg-gradient-to-t from-black/95 via-black/82 to-transparent px-4 pb-3 pt-10 transition-all duration-200 ease-out ${
+              className={`absolute inset-x-0 bottom-0 z-10 flex max-h-[50%] flex-col justify-end bg-gradient-to-t from-black/78 via-black/52 to-transparent px-4 pb-3 pt-10 backdrop-blur-[2px] transition-all duration-200 ease-out ${
                 downStep > 0
                   ? 'translate-y-0 opacity-100'
                   : 'pointer-events-none translate-y-2 opacity-0'
@@ -1396,7 +1460,7 @@ export function WatchView({
                         type="button"
                         onClick={togglePlay}
                         aria-label={playing ? 'Pause' : 'Play'}
-                        className="rounded-lg p-1.5 text-white hover:bg-white/15"
+                        className="rounded-lg p-1.5 text-white transition-colors hover:bg-[#f1f1f1] hover:text-[#0f0f0f] focus-visible:bg-[#f1f1f1] focus-visible:text-[#0f0f0f] focus-visible:outline-none"
                       >
                         {playing ? <Pause className="h-5 w-5" /> : <Play className="h-5 w-5 fill-current" />}
                       </button>
@@ -1405,7 +1469,7 @@ export function WatchView({
                           type="button"
                           onClick={() => switchChannelKeepStep(prevChannel, 1, false, -1)}
                           aria-label="Previous channel"
-                          className="rounded-lg p-1.5 text-white/85 hover:bg-white/15 hover:text-white"
+                          className="rounded-lg p-1.5 text-white/85 transition-colors hover:bg-[#f1f1f1] hover:text-[#0f0f0f] focus-visible:bg-[#f1f1f1] focus-visible:text-[#0f0f0f] focus-visible:outline-none"
                         >
                           <SkipBack className="h-4 w-4" />
                         </button>
@@ -1415,7 +1479,7 @@ export function WatchView({
                           type="button"
                           onClick={() => switchChannelKeepStep(nextChannel, 1, false, 1)}
                           aria-label="Next channel"
-                          className="rounded-lg p-1.5 text-white/85 hover:bg-white/15 hover:text-white"
+                          className="rounded-lg p-1.5 text-white/85 transition-colors hover:bg-[#f1f1f1] hover:text-[#0f0f0f] focus-visible:bg-[#f1f1f1] focus-visible:text-[#0f0f0f] focus-visible:outline-none"
                         >
                           <SkipForward className="h-4 w-4" />
                         </button>
@@ -1424,7 +1488,7 @@ export function WatchView({
                         type="button"
                         onClick={toggleMute}
                         aria-label={muted ? 'Unmute' : 'Mute'}
-                        className="rounded-lg p-1.5 text-white/85 hover:bg-white/15 hover:text-white"
+                        className="rounded-lg p-1.5 text-white/85 transition-colors hover:bg-[#f1f1f1] hover:text-[#0f0f0f] focus-visible:bg-[#f1f1f1] focus-visible:text-[#0f0f0f] focus-visible:outline-none"
                       >
                         {muted || volume === 0 ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
                       </button>
@@ -1449,10 +1513,10 @@ export function WatchView({
                         onClick={() => onToggleFavorite(channel.id)}
                         aria-label={favorites.has(channel.id) ? 'Remove from favorites' : 'Add to favorites'}
                         title={favorites.has(channel.id) ? 'Favorited' : 'Favorite'}
-                        className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-semibold transition-colors ${
+                        className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-semibold transition-colors focus-visible:bg-[#f1f1f1] focus-visible:text-[#0f0f0f] focus-visible:outline-none ${
                           favorites.has(channel.id)
                             ? 'bg-amber-500/25 text-amber-300 hover:bg-amber-500/35'
-                            : 'text-white/85 hover:bg-white/15 hover:text-white'
+                            : 'text-white/85 hover:bg-[#f1f1f1] hover:text-[#0f0f0f]'
                         }`}
                       >
                         <Star className={`h-3.5 w-3.5 ${favorites.has(channel.id) ? 'fill-amber-400 text-amber-400' : ''}`} />
@@ -1462,19 +1526,19 @@ export function WatchView({
                         <button
                           type="button"
                           onClick={() => onHideChannel(channel.id)}
-                          aria-label="Not favorite"
-                          title="Not favorite (hide and play next)"
-                          className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-semibold text-white/85 transition-colors hover:bg-red-500/25 hover:text-red-100"
+                          aria-label="Hide channel"
+                          title="Hide channel and play next"
+                          className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-semibold text-white/85 transition-colors hover:bg-[#f1f1f1] hover:text-[#0f0f0f] focus-visible:bg-[#f1f1f1] focus-visible:text-[#0f0f0f] focus-visible:outline-none"
                         >
                           <EyeOff className="h-3.5 w-3.5" />
-                          <span className="hidden sm:inline">Not fav</span>
+                          <span className="hidden sm:inline">Hide</span>
                         </button>
                       )}
                       <button
                         type="button"
                         onClick={() => setReloadNonce((n) => n + 1)}
                         aria-label="Reload stream"
-                        className="rounded-lg p-1.5 text-white/85 hover:bg-white/15 hover:text-white"
+                        className="rounded-lg p-1.5 text-white/85 transition-colors hover:bg-[#f1f1f1] hover:text-[#0f0f0f] focus-visible:bg-[#f1f1f1] focus-visible:text-[#0f0f0f] focus-visible:outline-none"
                       >
                         <RotateCw className="h-4 w-4" />
                       </button>
@@ -1482,7 +1546,7 @@ export function WatchView({
                         type="button"
                         onClick={toggleFullscreen}
                         aria-label={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
-                        className="rounded-lg p-1.5 text-white/85 hover:bg-white/15 hover:text-white"
+                        className="rounded-lg p-1.5 text-white/85 transition-colors hover:bg-[#f1f1f1] hover:text-[#0f0f0f] focus-visible:bg-[#f1f1f1] focus-visible:text-[#0f0f0f] focus-visible:outline-none"
                       >
                         {isFullscreen ? <Minimize className="h-4 w-4" /> : <Maximize className="h-4 w-4" />}
                       </button>
@@ -1504,12 +1568,14 @@ export function WatchView({
                         ? 'Favorite Channels'
                         : activeMode === 'category'
                         ? `Category · ${stripCategory}`
-                        : `All Channels · ${channel.category}`}
+                        : `All Channels · ${currentEffectiveCategory} (${inCategoryIdx + 1}/${currentCategoryChannels.length})`}
                     </span>
                     <span className="shrink-0 pl-2 text-[#b4b4be] tabular-nums">
                       {activeStripIdx + 1}/{activeStripChannels.length} ·{' '}
                       {activeMode === 'category'
-                        ? `${activeStripIdx === 0 ? 'At first' : '← prev'} · → next / next cat`
+                        ? categoryNames.length > 1
+                          ? '← prev cat · → next cat'
+                          : '← prev · → next'
                         : activeMode === 'recent'
                         ? '← prev · → next'
                         : '← / → switch'}
@@ -1548,7 +1614,7 @@ export function WatchView({
                             : null
                           : isRunning
                           ? 'PLAYING'
-                          : item.category;
+                          : getDisplayCategory(item, categoryMap, brandByChannelId);
                       return (
                         <button
                           key={`${activeMode}-${item.id}`}
@@ -1559,16 +1625,28 @@ export function WatchView({
                               item,
                               downStep,
                               activeMode === 'recent',
-                              idx < activeStripIdx ? -1 : 1
+                              idx < activeStripIdx ? -1 : 1,
+                              activeMode === 'recent' ||
+                                activeMode === 'frequent' ||
+                                activeMode === 'favorite' ||
+                                activeMode === 'category' ||
+                                activeMode === 'all'
+                                ? activeMode
+                                : 'all',
+                              activeMode === 'all'
+                                ? getDisplayCategory(item, categoryMap, brandByChannelId)
+                                : stripCategory
                             )
                           }
-                          className={`flex w-36 shrink-0 flex-col gap-1 text-left transition-all duration-200 ease-out ${
-                            isRunning ? 'scale-[1.03]' : 'opacity-85 hover:opacity-100'
+                          className={`group/strip flex w-36 shrink-0 flex-col gap-1 text-left transition-all duration-200 ease-out focus:outline-none ${
+                            isRunning ? 'scale-[1.03]' : 'opacity-85 hover:opacity-100 focus-visible:opacity-100'
                           }`}
                         >
                           <div
-                            className={`relative flex h-16 w-full items-center justify-center overflow-hidden rounded-lg bg-[#141418] ${
-                              isRunning ? 'ring-2 ring-white' : 'ring-1 ring-white/15'
+                            className={`relative flex h-16 w-full items-center justify-center overflow-hidden rounded-lg bg-[#141418] transition-all ${
+                              isRunning
+                                ? 'ring-2 ring-white'
+                                : 'ring-1 ring-white/15 group-hover/strip:ring-white/60 group-focus-visible/strip:ring-2 group-focus-visible/strip:ring-white'
                             }`}
                             style={{
                               backgroundImage: `radial-gradient(circle, ${getChannelColor(item.name)}44 0%, #111115 80%)`,
@@ -1619,11 +1697,11 @@ export function WatchView({
                       type="button"
                       onClick={() => {
                         if (modeForStep(stepNum) === 'category') {
-                          setStripCategory(getDisplayCategory(channel, categoryMap));
+                          setStripCategory(getDisplayCategory(channel, categoryMap, brandByChannelId));
                         }
                         setDownStep(stepNum);
                         setPendingSwitch((prev) => (prev ? { ...prev, step: stepNum } : prev));
-                        bumpControlsTimer(false, stepNum === 1 ? 6000 : 8500);
+                        bumpControlsTimer(false);
                       }}
                       className={`inline-flex items-center gap-1.5 rounded px-1.5 py-0.5 text-[10px] transition-colors ${
                         active ? 'font-bold text-white' : 'font-medium text-[#9b9ba8] hover:text-white'
@@ -1693,7 +1771,7 @@ export function WatchView({
                   className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-white/10 px-3.5 py-2 text-xs font-medium text-[#d4d4dc] transition-colors hover:bg-red-500/20 hover:text-red-200"
                 >
                   <EyeOff className="h-3.5 w-3.5" />
-                  Not favorite
+                  Hide channel
                 </button>
               )}
             </div>

@@ -1,5 +1,5 @@
-import { useRef, useState } from 'react';
-import { EyeOff, Play, Star, Trash2, X } from 'lucide-react';
+import { useRef, useState, type KeyboardEvent } from 'react';
+import { MoreVertical } from 'lucide-react';
 import {
   formatTimeRange,
   getChannelColor,
@@ -16,13 +16,18 @@ interface ChannelCardProps {
   size?: ThumbnailSize;
   incognito?: boolean;
   subtitleExtra?: string;
-  removeTitle?: string;
-  onRemove?: () => void;
-  onHide?: () => void;
+  focusKey?: string;
   onWatch: (channel: IptvChannel) => void;
+  onOpenMenu?: (channel: IptvChannel) => void;
   onToggleFavorite: (channelId: string) => void;
 }
 
+/**
+ * Clean YouTube-TV style channel card matching APK YouTubeChannelCard:
+ * - Single focus stop per card with crisp 2.5px white frame & 1.03x scale on focus/hover
+ * - Passive ★ badge only when favorited, LIVE/LAN/OFF badge top-right, live EPG bar bottom
+ * - Enter / Click watches; Hold OK / Enter / ContextMenu / Right-click opens ChannelActionDialog
+ */
 export function ChannelCard({
   channel,
   isFavorite,
@@ -31,33 +36,30 @@ export function ChannelCard({
   size = 'medium',
   incognito = false,
   subtitleExtra,
-  removeTitle = 'Remove from list',
-  onRemove,
-  onHide,
+  focusKey,
   onWatch,
+  onOpenMenu,
   onToggleFavorite,
 }: ChannelCardProps) {
   const [logoFailed, setLogoFailed] = useState(false);
-  const [menuOpen, setMenuOpen] = useState(false);
   const holdTimerRef = useRef<number | null>(null);
   const didHoldRef = useRef(false);
-  const menuOpenedAtRef = useRef(0);
-
-  const openMenu = () => {
-    menuOpenedAtRef.current = Date.now();
-    setMenuOpen(true);
-  };
-
-  const canActInMenu = () => Date.now() - menuOpenedAtRef.current > 380;
+  const keyHoldFiredRef = useRef(false);
 
   const bgColor = getChannelColor(`${channel.name}:${channel.category}`);
   const initials = getChannelInitials(channel.name);
   const epg = getChannelEpgSnapshot(channel, epgMap, nowTick);
   const showLogo = Boolean(channel.logoUrl) && !logoFailed;
   const compact = size === 'small';
+  const large = size === 'large';
 
-  const accentBarClass = incognito ? 'bg-indigo-400' : 'bg-[#e50914]';
-  const liveTagClass = incognito ? 'bg-indigo-600/95 text-white' : 'bg-[#e50914] text-white';
+  const accentBarClass = incognito ? 'bg-[#818cf8]' : 'bg-[#e50914]';
+  const liveTagClass = incognito ? 'bg-[#818cf8] text-[#0f0f0f]' : 'bg-[#e50914] text-white';
+
+  const triggerMenu = () => {
+    if (onOpenMenu) onOpenMenu(channel);
+    else onToggleFavorite(channel.id);
+  };
 
   const clearHoldTimer = () => {
     if (holdTimerRef.current !== null) {
@@ -66,13 +68,14 @@ export function ChannelCard({
     }
   };
 
-  const handlePointerDown = () => {
+  const handlePointerDown = (e: React.PointerEvent) => {
+    if (e.button !== 0) return;
     didHoldRef.current = false;
     clearHoldTimer();
     holdTimerRef.current = window.setTimeout(() => {
       didHoldRef.current = true;
-      openMenu();
-    }, 500);
+      triggerMenu();
+    }, 480);
   };
 
   const handlePointerEnd = () => {
@@ -87,30 +90,85 @@ export function ChannelCard({
     onWatch(channel);
   };
 
+  const handleKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+      e.preventDefault();
+      e.stopPropagation();
+      triggerMenu();
+      return;
+    }
+    if (e.key === 'Enter' || e.key === ' ') {
+      if (e.repeat) {
+        e.preventDefault();
+        if (!keyHoldFiredRef.current) {
+          keyHoldFiredRef.current = true;
+          triggerMenu();
+        }
+        return;
+      }
+      if (e.key === ' ') e.preventDefault();
+    }
+  };
+
+  const handleKeyUp = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      if (keyHoldFiredRef.current) {
+        e.preventDefault();
+        keyHoldFiredRef.current = false;
+        return;
+      }
+      if (e.key === ' ') {
+        e.preventDefault();
+        onWatch(channel);
+      }
+    }
+  };
+
+  const tagText =
+    channel.status === 'working'
+      ? 'LIVE'
+      : channel.status === 'restricted'
+      ? 'LAN'
+      : channel.status === 'offline'
+      ? 'OFF'
+      : 'TV';
+
+  const tagClass =
+    channel.status === 'working'
+      ? liveTagClass
+      : channel.status === 'restricted'
+      ? 'bg-amber-600 text-white'
+      : 'bg-black/80 text-white/80';
+
   return (
     <article
-      className={`group flex flex-col ${compact ? 'gap-2' : 'gap-2.5'}`}
+      role="button"
+      tabIndex={0}
+      data-focus-key={focusKey}
+      aria-label={`${channel.name} — ${channel.playlistName} ${channel.category}`}
+      onClick={handleClick}
+      onPointerDown={handlePointerDown}
+      onPointerUp={handlePointerEnd}
+      onPointerCancel={handlePointerEnd}
+      onPointerLeave={handlePointerEnd}
+      onKeyDown={handleKeyDown}
+      onKeyUp={handleKeyUp}
       onContextMenu={(e) => {
         e.preventDefault();
-        openMenu();
+        triggerMenu();
       }}
+      className="group relative flex w-full cursor-pointer flex-col text-left outline-none transition-transform duration-180 ease-out hover:z-10 hover:scale-[1.03] focus-visible:z-10 focus-visible:scale-[1.03]"
     >
-      {/* Clean 16:9 YouTube-style thumbnail — long-press or right-click for Favorite / Remove / Hide menu */}
-      <button
-        type="button"
-        onClick={handleClick}
-        onPointerDown={handlePointerDown}
-        onPointerUp={handlePointerEnd}
-        onPointerCancel={handlePointerEnd}
-        onPointerLeave={handlePointerEnd}
-        className={`relative aspect-video w-full overflow-hidden bg-[#141418] text-left outline-none ring-1 ring-white/8 transition-all duration-200 ease-out hover:scale-[1.02] hover:ring-2 hover:ring-white/70 focus-visible:scale-[1.02] focus-visible:ring-2 focus-visible:ring-white ${
-          compact ? 'rounded-lg' : 'rounded-xl'
+      {/* 16:9 Thumbnail with APK white 2.5px focus/hover frame (zero layout shift) */}
+      <div
+        className={`relative aspect-video w-full overflow-hidden bg-[#141418] border border-white/8 transition-colors duration-180 group-hover:border-[2.5px] group-hover:border-white/95 group-focus-visible:border-[2.5px] group-focus-visible:border-white/95 ${
+          compact ? 'rounded-[10px]' : large ? 'rounded-[14px]' : 'rounded-[12px]'
         }`}
         style={{
-          backgroundImage: `radial-gradient(circle at 50% 35%, ${bgColor}55 0%, #111115 72%)`,
+          backgroundImage: `radial-gradient(circle at 50% 40%, ${bgColor}66 0%, #141418 76%)`,
         }}
       >
-        <div className={`flex h-full w-full items-center justify-center ${compact ? 'p-4' : 'p-6'}`}>
+        <div className="flex h-full w-full items-center justify-center p-3">
           {showLogo ? (
             <img
               src={channel.logoUrl}
@@ -119,12 +177,12 @@ export function ChannelCard({
               decoding="async"
               referrerPolicy="no-referrer"
               onError={() => setLogoFailed(true)}
-              className="max-h-[62%] max-w-[70%] object-contain drop-shadow-[0_4px_18px_rgba(0,0,0,0.65)] transition-transform duration-200 ease-out group-hover:scale-[1.03]"
+              className="max-h-[62%] max-w-[68%] object-contain drop-shadow-[0_4px_16px_rgba(0,0,0,0.65)]"
             />
           ) : (
             <span
-              className={`font-display font-bold tracking-tight text-white/90 select-none ${
-                compact ? 'text-xl' : 'text-3xl'
+              className={`font-display font-bold tracking-tight text-white/92 select-none ${
+                compact ? 'text-[18px]' : large ? 'text-[28px]' : 'text-[24px]'
               }`}
             >
               {initials}
@@ -132,75 +190,45 @@ export function ChannelCard({
           )}
         </div>
 
-        {/* Subtle play affordance on hover */}
-        <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/0 transition-colors duration-200 ease-out group-hover:bg-black/24">
-          <div
-            className={`flex scale-95 items-center justify-center rounded-full bg-black/75 text-white opacity-0 transition-all duration-200 ease-out group-hover:scale-100 group-hover:opacity-100 ${
-              compact ? 'h-9 w-9' : 'h-11 w-11'
-            }`}
-          >
-            <Play className={`ml-0.5 fill-current ${compact ? 'h-4 w-4' : 'h-5 w-5'}`} />
-          </div>
-        </div>
-
-        {/* Passive star indicator only when favorited (no visible button clutter) */}
+        {/* Passive ★ badge top-left ONLY when favorited */}
         {isFavorite && (
           <span
-            className="absolute left-1.5 top-1.5 flex items-center rounded bg-black/70 px-1.5 py-0.5 text-[10px] font-bold text-amber-400"
+            className="pointer-events-none absolute left-1.5 top-1.5 rounded bg-black/72 px-1.5 py-0.5 text-[10px] font-bold text-amber-400"
             aria-label="Favorite"
           >
             ★
           </span>
         )}
 
-        {/* LIVE badge */}
+        {/* Top-right LIVE / LAN / OFF badge */}
         <span
-          className={`absolute right-1.5 rounded px-1.5 py-0.5 font-semibold tracking-wider uppercase ${
-            epg ? 'bottom-2.5' : 'bottom-1.5'
-          } ${compact ? 'text-[9px]' : 'text-[10px]'} ${
-            channel.status === 'working'
-              ? liveTagClass
-              : channel.status === 'restricted'
-              ? 'bg-amber-600/90 text-white'
-              : 'bg-black/80 text-white/75'
-          }`}
+          className={`pointer-events-none absolute right-1.5 top-1.5 rounded px-1.5 py-0.5 font-bold uppercase tracking-wide ${
+            compact ? 'text-[8px]' : large ? 'text-[10px]' : 'text-[9px]'
+          } ${tagClass}`}
         >
-          {channel.status === 'working'
-            ? 'LIVE'
-            : channel.status === 'restricted'
-            ? 'LAN'
-            : channel.status === 'offline'
-            ? 'OFFLINE'
-            : 'TV'}
+          {tagText}
         </span>
 
-        {/* Live running show overlay directly on thumbnail when real XMLTV schedule exists */}
+        {/* Live XMLTV show title & progress bar */}
         {epg && (
-          <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/65 to-transparent px-2 pb-1.5 pt-4">
-            <p className={`truncate font-medium text-white ${compact ? 'text-[10px]' : 'text-[11px]'}`}>
-              {epg.now.title}
-              <span className="ml-1 font-normal text-white/75 tabular-nums">
-                · {formatTimeRange(epg.now.startMs, epg.now.stopMs)}
-              </span>
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/65 to-transparent px-2 pb-1.5 pt-3">
+            <p className={`truncate font-medium text-white ${compact ? 'text-[9px]' : large ? 'text-[11px]' : 'text-[10px]'}`}>
+              {epg.now.title} · {formatTimeRange(epg.now.startMs, epg.now.stopMs)}
             </p>
-            <div className="mt-1 h-[3px] w-full overflow-hidden rounded-full bg-white/25">
-              <div
-                className={`h-full ${accentBarClass}`}
-                style={{ width: `${epg.progressPct}%` }}
-              />
+            <div className="mt-[3px] h-[3px] w-full overflow-hidden rounded-full bg-white/25">
+              <div className={`h-full ${accentBarClass}`} style={{ width: `${epg.progressPct}%` }} />
             </div>
           </div>
         )}
-      </button>
+      </div>
 
-      {/* Clean bottom metadata row (no favorite/remove buttons) */}
-      <div className={`flex items-start px-0.5 ${compact ? 'gap-2' : 'gap-3'}`}>
+      {/* Bottom YouTube-TV metadata row */}
+      <div className={`flex items-start px-0.5 ${compact ? 'mt-1.5 gap-1.5' : large ? 'mt-2.5 gap-2.5' : 'mt-2 gap-2'}`}>
         {!compact && (
-          <button
-            type="button"
-            onClick={() => onWatch(channel)}
-            aria-label={`Watch ${channel.name}`}
-            className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full text-xs font-bold text-white ring-1 ring-white/10"
+          <div
+            className={`flex shrink-0 items-center justify-center overflow-hidden rounded-full font-bold text-white ${
+              large ? 'h-8 w-8 text-[11px]' : 'h-7 w-7 text-[10px]'
+            }`}
             style={{ backgroundColor: bgColor }}
           >
             {showLogo ? (
@@ -210,27 +238,23 @@ export function ChannelCard({
                 loading="lazy"
                 decoding="async"
                 referrerPolicy="no-referrer"
-                className="h-full w-full bg-[#18181c] object-contain p-1"
+                className="h-full w-full bg-[#18181c] object-contain p-0.5"
               />
             ) : (
               initials
             )}
-          </button>
+          </div>
         )}
 
         <div className="min-w-0 flex-1">
-          <button
-            type="button"
-            onClick={() => onWatch(channel)}
-            className={`block w-full truncate text-left font-semibold leading-snug text-[#f5f5f7] transition-colors hover:text-white ${
-              compact ? 'text-[13px]' : 'text-[15px]'
+          <p
+            className={`truncate leading-tight text-[#f5f5f7] group-hover:font-bold group-hover:text-white group-focus-visible:font-bold group-focus-visible:text-white ${
+              compact ? 'text-xs font-semibold' : large ? 'text-[15.5px] font-semibold' : 'text-[14px] font-semibold'
             }`}
-            title={`${channel.name} — Hold or right-click for options`}
           >
             {channel.name}
-          </button>
-
-          <p className={`mt-0.5 truncate leading-snug text-[#a6a6b2] ${compact ? 'text-[11px]' : 'text-[12.5px]'}`}>
+          </p>
+          <p className={`mt-0.5 truncate text-[#b4b4be] ${compact ? 'text-[10px]' : large ? 'text-[12px]' : 'text-[11px]'}`}>
             {channel.playlistName} · {channel.category}
             {channel.latencyMs !== null && channel.status === 'working' && (
               <span className="tabular-nums"> · {channel.latencyMs}ms</span>
@@ -238,111 +262,24 @@ export function ChannelCard({
             {subtitleExtra && <span className="tabular-nums"> · {subtitleExtra}</span>}
           </p>
         </div>
-      </div>
 
-      {/* Hold / Right-click Action Menu Modal */}
-      {menuOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
-          onClick={() => {
-            if (canActInMenu()) setMenuOpen(false);
-          }}
-        >
-          <div
-            className="w-full max-w-sm rounded-2xl bg-[#16161e] p-5 shadow-2xl ring-1 ring-white/20"
-            onClick={(e) => e.stopPropagation()}
+        {/* Non-tabbable hover affordance for mouse/trackpad users */}
+        {onOpenMenu && (
+          <button
+            type="button"
+            tabIndex={-1}
+            title="Channel options (or Hold OK / Right-click)"
+            aria-label={`Options for ${channel.name}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              triggerMenu();
+            }}
+            className="mt-0.5 shrink-0 rounded p-1 text-[#b4b4be] opacity-0 transition-opacity hover:bg-white/12 hover:text-white group-hover:opacity-100"
           >
-            <div className="mb-4 flex items-start justify-between gap-3">
-              <div className="min-w-0">
-                <h3 className="truncate text-base font-bold text-white">{channel.name}</h3>
-                <p className="truncate text-xs text-[#9b9ba8]">
-                  {channel.playlistName} · {channel.category}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  if (canActInMenu()) setMenuOpen(false);
-                }}
-                aria-label="Close menu"
-                className="rounded-lg p-1 text-[#9b9ba8] hover:bg-white/10 hover:text-white"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="flex flex-col gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  if (!canActInMenu()) return;
-                  setMenuOpen(false);
-                  onWatch(channel);
-                }}
-                className={`flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold text-white transition-all hover:opacity-95 ${
-                  incognito ? 'bg-indigo-500 shadow-[0_0_16px_rgba(99,102,241,0.45)]' : 'bg-[#e50914] shadow-[0_0_16px_rgba(229,9,20,0.45)]'
-                }`}
-              >
-                <Play className="h-4 w-4 fill-current" />
-                Play Now
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  if (!canActInMenu()) return;
-                  onToggleFavorite(channel.id);
-                  setMenuOpen(false);
-                }}
-                className="flex items-center justify-center gap-2 rounded-xl bg-white/10 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-white/16"
-              >
-                <Star className={`h-4 w-4 ${isFavorite ? 'fill-amber-400 text-amber-400' : ''}`} />
-                {isFavorite ? 'Remove from Favorites' : 'Move to Favorites'}
-              </button>
-
-              {onRemove && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!canActInMenu()) return;
-                    onRemove();
-                    setMenuOpen(false);
-                  }}
-                  className="flex items-center justify-center gap-2 rounded-xl bg-white/10 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-red-500/25 hover:text-red-100"
-                >
-                  <Trash2 className="h-4 w-4" />
-                  {removeTitle}
-                </button>
-              )}
-
-              {onHide && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!canActInMenu()) return;
-                    onHide();
-                    setMenuOpen(false);
-                  }}
-                  className="flex items-center justify-center gap-2 rounded-xl bg-white/10 px-4 py-2.5 text-sm font-semibold text-[#d4d4dc] transition-colors hover:bg-red-500/25 hover:text-red-100"
-                >
-                  <EyeOff className="h-4 w-4" />
-                  Not favorite (Hide channel)
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={() => {
-                  if (canActInMenu()) setMenuOpen(false);
-                }}
-                className="rounded-xl px-4 py-2 text-xs font-medium text-[#9b9ba8] hover:bg-white/6 hover:text-white"
-              >
-                Cancel
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+            <MoreVertical className="h-3.5 w-3.5" />
+          </button>
+        )}
+      </div>
     </article>
   );
 }

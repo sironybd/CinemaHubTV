@@ -73,6 +73,7 @@ fun TvActionButton(
     modifier: Modifier = Modifier,
     primary: Boolean = false,
     compact: Boolean = false,
+    translucent: Boolean = false,
     accent: Color = CinemaRed,
     iconTint: Color? = null,
     leadingIcon: (@Composable (Color) -> Unit)? = null
@@ -88,6 +89,7 @@ fun TvActionButton(
         targetValue = when {
             focused -> Color(0xFFF1F1F1)
             primary -> accent
+            translucent -> Color.White.copy(alpha = 0.12f)
             else -> Color(0xFF24242C)
         },
         animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
@@ -230,6 +232,7 @@ fun YouTubeChannelCard(
     isFavorite: Boolean,
     epg: EpgSnapshot?,
     small: Boolean = false,
+    size: String = if (small) "small" else "medium",
     incognito: Boolean = false,
     subtitleExtra: String? = null,
     onRemove: (() -> Unit)? = null,
@@ -242,12 +245,20 @@ fun YouTubeChannelCard(
     var cardFocused by remember { mutableStateOf(false) }
     var longPressTriggered by remember { mutableStateOf(false) }
 
+    val resolvedSize = if (size == "small" || small) "small" else if (size == "large") "large" else "medium"
+    val isSmall = resolvedSize == "small"
+    val isLarge = resolvedSize == "large"
+
     val seedColor = remember(channel.name, channel.category) {
         Color(CatalogData.colorFor("${channel.name}:${channel.category}"))
     }
     val initials = remember(channel.name) { CatalogData.initialsFor(channel.name) }
     val accentColor = if (incognito) IncognitoAccent else CinemaRed
-    val cornerRadius = if (small) 10.dp else 12.dp
+    val cornerRadius = when {
+        isSmall -> 10.dp
+        isLarge -> 14.dp
+        else -> 12.dp
+    }
 
     val scale by animateFloatAsState(
         targetValue = if (cardFocused) 1.03f else 1f,
@@ -259,11 +270,22 @@ fun YouTubeChannelCard(
         animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing),
         label = "card_border"
     )
-    val logoRequest = remember(channel.logoUrl, small) {
+    val logoRequest = remember(channel.logoUrl, resolvedSize) {
         if (channel.logoUrl.isNullOrBlank()) null
         else ImageRequest.Builder(context)
             .data(channel.logoUrl)
-            .size(if (small) 220 else 320, if (small) 124 else 180)
+            .size(
+                when {
+                    isSmall -> 220
+                    isLarge -> 420
+                    else -> 320
+                },
+                when {
+                    isSmall -> 124
+                    isLarge -> 236
+                    else -> 180
+                }
+            )
             .crossfade(160)
             .build()
     }
@@ -341,7 +363,11 @@ fun YouTubeChannelCard(
                     Text(
                         text = initials,
                         color = Color.White.copy(alpha = 0.92f),
-                        fontSize = if (small) 18.sp else 24.sp,
+                        fontSize = when {
+                            isSmall -> 18.sp
+                            isLarge -> 28.sp
+                            else -> 24.sp
+                        },
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.align(Alignment.Center)
                     )
@@ -360,7 +386,7 @@ fun YouTubeChannelCard(
                         Text(
                             text = "★",
                             color = Color(0xFFFBBF24),
-                            fontSize = if (small) 9.sp else 10.sp,
+                            fontSize = if (isSmall) 9.sp else 10.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -389,7 +415,11 @@ fun YouTubeChannelCard(
                     Text(
                         text = tagText,
                         color = Color.White,
-                        fontSize = if (small) 8.sp else 9.sp,
+                        fontSize = when {
+                            isSmall -> 8.sp
+                            isLarge -> 10.sp
+                            else -> 9.sp
+                        },
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -410,7 +440,11 @@ fun YouTubeChannelCard(
                         Text(
                             text = "${epg.now.title} · ${CatalogData.formatTimeRange(epg.now.startMs, epg.now.stopMs)}",
                             color = Color.White,
-                            fontSize = if (small) 9.sp else 10.sp,
+                            fontSize = when {
+                                isSmall -> 9.sp
+                                isLarge -> 11.sp
+                                else -> 10.sp
+                            },
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -438,14 +472,22 @@ fun YouTubeChannelCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = if (small) 5.dp else 8.dp, start = 3.dp, end = 3.dp),
+                .padding(
+                    top = when {
+                        isSmall -> 5.dp
+                        isLarge -> 10.dp
+                        else -> 8.dp
+                    },
+                    start = 3.dp,
+                    end = 3.dp
+                ),
             verticalAlignment = Alignment.Top,
-            horizontalArrangement = Arrangement.spacedBy(if (small) 6.dp else 8.dp)
+            horizontalArrangement = Arrangement.spacedBy(if (isSmall) 6.dp else if (isLarge) 10.dp else 8.dp)
         ) {
-            if (!small) {
+            if (!isSmall) {
                 Box(
                     modifier = Modifier
-                        .size(28.dp)
+                        .size(if (isLarge) 32.dp else 28.dp)
                         .clip(CircleShape)
                         .background(seedColor),
                     contentAlignment = Alignment.Center
@@ -453,7 +495,7 @@ fun YouTubeChannelCard(
                     Text(
                         text = initials,
                         color = Color.White,
-                        fontSize = 10.sp,
+                        fontSize = if (isLarge) 11.sp else 10.sp,
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -463,7 +505,11 @@ fun YouTubeChannelCard(
                 Text(
                     text = channel.name,
                     color = if (cardFocused) Color.White else CinemaText,
-                    fontSize = if (small) 12.sp else 14.sp,
+                    fontSize = when {
+                        isSmall -> 12.sp
+                        isLarge -> 15.5.sp
+                        else -> 14.sp
+                    },
                     fontWeight = if (cardFocused) FontWeight.Bold else FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -482,7 +528,11 @@ fun YouTubeChannelCard(
                 Text(
                     text = meta,
                     color = CinemaMuted,
-                    fontSize = if (small) 10.sp else 11.sp,
+                    fontSize = when {
+                        isSmall -> 10.sp
+                        isLarge -> 12.sp
+                        else -> 11.sp
+                    },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -522,7 +572,7 @@ fun ChannelActionDialog(
         modifier = Modifier
             .fillMaxSize()
             .zIndex(50f)
-            .background(Color(0xB8000000))
+            .background(Color(0x38000000))
             .onPreviewKeyEvent { keyEvent ->
                 val native = keyEvent.nativeKeyEvent
                 val isOk = native.keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
@@ -558,8 +608,8 @@ fun ChannelActionDialog(
             modifier = Modifier
                 .width(360.dp)
                 .clip(RoundedCornerShape(16.dp))
-                .background(Color(0xFF16161E))
-                .border(1.5.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(16.dp))
+                .background(Color(0x85191414))
+                .border(1.5.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(16.dp))
                 .clickable(enabled = false, onClick = {})
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -595,6 +645,7 @@ fun ChannelActionDialog(
             )
             TvActionButton(
                 label = if (isFavorite) "Remove from Favorites" else "Move to Favorites",
+                translucent = true,
                 iconTint = if (isFavorite) Color(0xFFFBBF24) else Color.White,
                 leadingIcon = { tint -> StarVectorIcon(filled = isFavorite, color = tint) },
                 onClick = {
@@ -607,6 +658,7 @@ fun ChannelActionDialog(
             if (onRemoveRecent != null) {
                 TvActionButton(
                     label = "Remove from Recently Watched",
+                    translucent = true,
                     onClick = {
                         if (!acceptClicks) return@TvActionButton
                         onRemoveRecent()
@@ -618,6 +670,7 @@ fun ChannelActionDialog(
             if (onRemoveFrequent != null) {
                 TvActionButton(
                     label = "Remove from Frequently Watched",
+                    translucent = true,
                     onClick = {
                         if (!acceptClicks) return@TvActionButton
                         onRemoveFrequent()
@@ -628,7 +681,8 @@ fun ChannelActionDialog(
             }
             if (onHide != null) {
                 TvActionButton(
-                    label = "Not Favorite (Hide Channel)",
+                    label = "Hide Channel",
+                    translucent = true,
                     leadingIcon = { tint -> EyeOffVectorIcon(color = tint) },
                     onClick = {
                         if (!acceptClicks) return@TvActionButton
@@ -640,6 +694,7 @@ fun ChannelActionDialog(
             }
             TvActionButton(
                 label = "Cancel",
+                translucent = true,
                 onClick = { if (acceptClicks) onDismiss() },
                 modifier = Modifier.fillMaxWidth()
             )

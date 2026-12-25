@@ -1,16 +1,14 @@
-import { useEffect, useMemo, useState } from 'react';
-import {
-  Clock,
-  Lock,
-  LogOut,
-  Search,
-  ShieldCheck,
-  Star,
-  Trash2,
-  User,
-} from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ChannelCard } from './ChannelCard';
 import { PlaylistsView } from './PlaylistsView';
+import {
+  ChannelActionDialog,
+  EmptyNoticeCard,
+  ScanProgressBanner,
+  TvActionButton,
+  TvFilterChip,
+  TvTextField,
+} from './TvControls';
 import type { AutoDeleteDays, EpgMap, IptvChannel, IptvPlaylist, ScanProgress, ThumbnailSize } from '../types/iptv';
 
 interface IncognitoViewProps {
@@ -37,8 +35,9 @@ interface IncognitoViewProps {
   onRenameProfile: (name: string) => void;
   onSetAutoDeleteDays: (days: AutoDeleteDays) => void;
   onDeleteProfile: () => void;
-  onAddUrl: (payload: { name: string; url: string; epgUrl?: string }) => Promise<{ ok: boolean; error?: string }>;
+  onAddUrl: (payload: { name: string; url: string; epgUrl?: string }) => Promise<{ ok: boolean; error?: string; addedCount?: number; skippedCount?: number }>;
   onAddFile: (payload: { name: string; fileName: string; rawText: string; epgUrl?: string }) => Promise<{ ok: boolean; error?: string; count?: number }>;
+  onAddFiles?: (items: Array<{ name: string; fileName: string; rawText: string; epgUrl?: string }>) => Promise<{ ok: boolean; error?: string; count?: number; filesAdded?: number; failedFiles?: string[] }>;
   onUpdatePlaylist: (id: string, patch: { name?: string; url?: string; epgUrl?: string; enabled?: boolean }) => void;
   onDeletePlaylist: (id: string) => void;
   onScanPlaylist: (id?: string) => void;
@@ -53,11 +52,11 @@ type ProfileTab = 'home' | 'favorites' | 'playlists' | 'settings';
 
 const AUTO_DELETE_OPTIONS: Array<{ value: AutoDeleteDays; label: string }> = [
   { value: 0, label: 'Off' },
-  { value: 7, label: '7 days' },
-  { value: 14, label: '14 days' },
-  { value: 30, label: '30 days' },
-  { value: 60, label: '60 days' },
-  { value: 90, label: '90 days' },
+  { value: 7, label: '7d' },
+  { value: 14, label: '14d' },
+  { value: 30, label: '30d' },
+  { value: 60, label: '60d' },
+  { value: 90, label: '90d' },
 ];
 
 export function IncognitoView({
@@ -86,6 +85,7 @@ export function IncognitoView({
   onDeleteProfile,
   onAddUrl,
   onAddFile,
+  onAddFiles,
   onUpdatePlaylist,
   onDeletePlaylist,
   onScanPlaylist,
@@ -107,6 +107,12 @@ export function IncognitoView({
   const [confirmClear, setConfirmClear] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
+  const [menuTarget, setMenuTarget] = useState<{
+    channel: IptvChannel;
+    source: 'working' | 'fav';
+    orderedIds: string[];
+  } | null>(null);
+
   useEffect(() => {
     setNameInput(profileName);
   }, [profileName]);
@@ -122,194 +128,189 @@ export function IncognitoView({
     );
   }, [query, workingChannels]);
 
+  const scheduleFocusByKey = useCallback((focusKey: string | null, fallbackKey?: string) => {
+    const attempt = () => {
+      const tryFocus = (k: string | null | undefined) => {
+        if (!k) return false;
+        const el = document.querySelector<HTMLElement>(`[data-focus-key="${CSS.escape(k)}"]`);
+        if (el) {
+          el.focus();
+          return true;
+        }
+        return false;
+      };
+      if (!tryFocus(focusKey)) {
+        tryFocus(fallbackKey);
+      }
+    };
+    window.requestAnimationFrame(() => attempt());
+    window.setTimeout(attempt, 45);
+  }, []);
+
+  const pickNeighborId = (ids: string[], targetId: string): string | null => {
+    const idx = ids.indexOf(targetId);
+    if (idx < 0) return ids[0] ?? null;
+    return ids[idx + 1] ?? ids[idx - 1] ?? null;
+  };
+
   const gridClass =
     thumbnailSize === 'small'
-      ? 'grid grid-cols-2 gap-x-3 gap-y-4 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6'
-      : 'grid grid-cols-1 gap-x-4 gap-y-6 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4';
+      ? 'grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4'
+      : thumbnailSize === 'large'
+      ? 'grid grid-cols-1 gap-5 sm:grid-cols-2'
+      : 'grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3';
 
   const daysUntilAutoDelete =
     autoDeleteDays > 0 && lastUsedAt > 0
       ? Math.max(0, Math.ceil((lastUsedAt + autoDeleteDays * 86_400_000 - nowTick) / 86_400_000))
       : null;
 
-  // PIN gate shown ONLY if the user configured an optional PIN for this profile
+  // PIN gate matching APK IncognitoWorkspaceScreen
   if (pinSet && !unlocked) {
     return (
-      <div className="mx-auto flex max-w-md flex-col items-center rounded-2xl bg-[#13131b] p-8 text-center ring-1 ring-indigo-400/20">
-        <div className="flex h-12 w-12 items-center justify-center rounded-full bg-indigo-500/20 text-indigo-300">
-          <Lock className="h-6 w-6" />
+      <div className="flex min-h-[75vh] items-center justify-center p-8">
+        <div className="flex w-full max-w-md flex-col items-center gap-3 rounded-[14px] border border-[#818cf8]/30 bg-[#13131b] p-7 text-center">
+          <h1 className="font-display text-xl font-bold text-[#f5f5f7]">{profileName} Locked</h1>
+          <p className="text-xs text-[#b4b4be]">
+            Enter your PIN to open this separate profile.
+          </p>
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setPinError('');
+              const ok = await onVerifyPin(pinInput);
+              if (!ok) {
+                setPinError('Incorrect PIN.');
+                setPinInput('');
+              } else {
+                setPinInput('');
+              }
+            }}
+            className="mt-1 flex w-full flex-col gap-3"
+          >
+            <TvTextField
+              value={pinInput}
+              onValueChange={setPinInput}
+              placeholder="Enter PIN"
+              type="password"
+              accent="indigo"
+              className="w-full"
+            />
+            {pinError && <p className="text-xs text-red-300">{pinError}</p>}
+            <div className="flex items-center justify-center gap-2.5">
+              <TvActionButton type="submit" label="Unlock" primary accent="indigo" />
+              <TvActionButton label="Back" onClick={onExit} />
+            </div>
+          </form>
         </div>
-        <h1 className="font-display mt-4 text-xl font-bold text-white">{profileName} Locked</h1>
-        <p className="mt-1 text-sm text-[#a6a6b2]">
-          Enter your PIN to open this separate profile.
-        </p>
-
-        <form
-          onSubmit={async (e) => {
-            e.preventDefault();
-            setPinError('');
-            const ok = await onVerifyPin(pinInput);
-            if (!ok) {
-              setPinError('Incorrect PIN. Try again.');
-              setPinInput('');
-            }
-          }}
-          className="mt-6 flex w-full flex-col gap-3"
-        >
-          <input
-            type="password"
-            inputMode="numeric"
-            autoFocus
-            value={pinInput}
-            onChange={(e) => setPinInput(e.target.value)}
-            placeholder="Enter PIN"
-            className="w-full rounded-lg bg-[#0a0a10] px-4 py-2.5 text-center text-base tracking-widest text-white outline-none ring-1 ring-white/15 focus:ring-indigo-400"
-          />
-          {pinError && <p className="text-xs text-red-300">{pinError}</p>}
-          <div className="flex items-center justify-center gap-2">
-            <button
-              type="submit"
-              className="rounded-lg bg-indigo-500 px-5 py-2 text-sm font-semibold text-white hover:bg-indigo-400"
-            >
-              Unlock
-            </button>
-            <button
-              type="button"
-              onClick={onExit}
-              className="rounded-lg bg-white/10 px-4 py-2 text-sm text-[#d4d4dc] hover:bg-white/15"
-            >
-              Back
-            </button>
-          </div>
-        </form>
       </div>
     );
   }
 
   return (
-    <div className="space-y-5">
-      {/* Separate profile header bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[#13131b] px-4 py-3 ring-1 ring-indigo-400/25">
-        <div className="flex items-center gap-3">
-          <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-indigo-500/20 text-indigo-300">
-            <User className="h-5 w-5" />
-          </div>
-          <div>
-            <h1 className="font-display text-base font-bold text-white">{profileName}</h1>
-            <p className="text-xs text-[#a6a6b2]">
-              Separate profile · Kept apart from your main Home, Favorites, and search
-              {daysUntilAutoDelete !== null && ` · Auto-deletes in ${daysUntilAutoDelete}d if unused`}
+    <div className="min-h-screen bg-[#0b0b12]">
+      {/* Unified top bar: profile info on left, navigation tabs & profile actions organized cleanly on top */}
+      <div className="pl-6 pr-7 pt-3.5 pb-1">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#818cf8]/30 bg-[#13131b] px-4 py-2.5">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <h1 className="font-display text-base font-bold text-[#f5f5f7]">{profileName}</h1>
+              <span className="rounded bg-[#818cf8]/15 px-2 py-0.5 text-[10px] font-semibold text-[#a5b4fc]">
+                Separate
+              </span>
+            </div>
+            <p className="text-[11px] text-[#b4b4be]">
+              Kept apart from Home &amp; search
+              {daysUntilAutoDelete !== null && ` · Auto-deletes in ${daysUntilAutoDelete}d`}
             </p>
           </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <TvFilterChip
+                label={`Working (${workingChannels.length})`}
+                selected={tab === 'home'}
+                accent="indigo"
+                onClick={() => setTab('home')}
+              />
+              <TvFilterChip
+                label={`Favorites (${favoriteChannels.length})`}
+                selected={tab === 'favorites'}
+                accent="indigo"
+                dataFocusKey="inc_tab_fav"
+                onClick={() => setTab('favorites')}
+              />
+              <TvFilterChip
+                label={`Playlists (${playlists.length})`}
+                selected={tab === 'playlists'}
+                accent="indigo"
+                onClick={() => setTab('playlists')}
+              />
+              <TvFilterChip
+                label="Profile Settings"
+                selected={tab === 'settings'}
+                accent="indigo"
+                onClick={() => setTab('settings')}
+              />
+            </div>
+
+            <div className="mx-0.5 hidden h-5 w-px bg-white/15 sm:block" />
+
+            <div className="flex items-center gap-1.5">
+              {pinSet && <TvActionButton label="Lock" compact onClick={onLock} />}
+              <TvActionButton
+                label="Switch to Main"
+                primary
+                compact
+                accent="indigo"
+                onClick={onExit}
+              />
+            </div>
+          </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          {pinSet && (
-            <button
-              type="button"
-              onClick={onLock}
-              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-white/10 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/15"
-            >
-              <Lock className="h-3.5 w-3.5" />
-              Lock
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={onExit}
-            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-indigo-500 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-400"
-          >
-            <LogOut className="h-3.5 w-3.5" />
-            Switch to Main
-          </button>
-        </div>
-      </div>
-
-      {/* Sub-navigation */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10">
-        <nav className="flex items-center gap-5 overflow-x-auto">
-          {(
-            [
-              { key: 'home', label: `Working (${workingChannels.length})` },
-              { key: 'favorites', label: `Favorites (${favoriteChannels.length})` },
-              { key: 'playlists', label: `Playlists (${playlists.length})` },
-              { key: 'settings', label: 'Profile Settings' },
-            ] as Array<{ key: ProfileTab; label: string }>
-          ).map((item) => (
-            <button
-              key={item.key}
-              type="button"
-              onClick={() => setTab(item.key)}
-              className={`whitespace-nowrap border-b-2 pb-2.5 text-sm font-medium tabular-nums transition-colors ${
-                tab === item.key
-                  ? 'border-indigo-400 text-white'
-                  : 'border-transparent text-[#9b9ba8] hover:text-white'
-              }`}
-            >
-              {item.label}
-            </button>
-          ))}
-        </nav>
-
-        {tab === 'home' && (
-          <div className="relative mb-2 w-full sm:w-64">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#9b9ba8]" />
-            <input
-              type="search"
+        {tab === 'home' && workingChannels.length > 0 && (
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs font-medium text-[#b4b4be] tabular-nums">
+              {filteredWorking.length} working channel{filteredWorking.length === 1 ? '' : 's'}
+            </p>
+            <TvTextField
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
+              onValueChange={setQuery}
               placeholder={`Search ${profileName}...`}
-              className="w-full rounded-lg bg-[#13131b] py-1.5 pl-8 pr-3 text-xs text-white outline-none ring-1 ring-white/10 focus:ring-indigo-400"
+              type="search"
+              accent="indigo"
+              className="w-full sm:w-64"
+            />
+          </div>
+        )}
+
+        {scanProgress.active && tab !== 'playlists' && (
+          <div className="mt-2.5">
+            <ScanProgressBanner
+              label={scanProgress.label}
+              checked={scanProgress.checked}
+              total={scanProgress.total}
+              accent="indigo"
+              onCancel={onCancelScan}
             />
           </div>
         )}
       </div>
 
-      {scanProgress.active && (
-        <div className="rounded-lg bg-[#13131b] px-4 py-2.5 ring-1 ring-indigo-400/20">
-          <div className="flex items-center justify-between text-xs text-[#d4d4dc]">
-            <span>{scanProgress.label}</span>
-            <span className="tabular-nums">
-              {scanProgress.checked} / {scanProgress.total}
-            </span>
-          </div>
-          <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-white/10">
-            <div
-              className="h-full bg-indigo-400 transition-all"
-              style={{
-                width: `${scanProgress.total > 0 ? (scanProgress.checked / scanProgress.total) * 100 : 8}%`,
-              }}
-            />
-          </div>
-        </div>
-      )}
-
       {tab === 'home' && (
-        <>
+        <div className="pl-6 pr-7 py-3.5">
           {filteredWorking.length === 0 ? (
-            <div className="rounded-xl bg-[#13131b] px-6 py-12 text-center ring-1 ring-white/5">
-              <User className="mx-auto h-8 w-8 text-indigo-300/60" />
-              <p className="mt-3 text-sm font-semibold text-white">
-                {playlists.length === 0
-                  ? `No playlists in ${profileName} yet`
-                  : `No working channels found in ${profileName}`}
-              </p>
-              <p className="mt-1 text-xs text-[#9b9ba8]">
-                {playlists.length === 0
-                  ? 'Add an M3U link or upload a local playlist file inside the Playlists tab.'
-                  : 'Check the Playlists tab to inspect offline streams or rescan your links.'}
-              </p>
-              <button
-                type="button"
-                onClick={() => setTab('playlists')}
-                className="mt-4 rounded-lg bg-indigo-500 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-400"
-              >
-                Manage playlists
-              </button>
-            </div>
+            <EmptyNoticeCard
+              title={`No working channels in ${profileName}`}
+              message={`Add an M3U link or import a file inside ${profileName} Playlists.`}
+              actionLabel="Open Playlists"
+              accent="indigo"
+              onAction={() => setTab('playlists')}
+            />
           ) : (
             <div className={gridClass}>
-              {filteredWorking.map((ch) => (
+              {filteredWorking.slice(0, 48).map((ch) => (
                 <ChannelCard
                   key={ch.id}
                   channel={ch}
@@ -318,25 +319,31 @@ export function IncognitoView({
                   nowTick={nowTick}
                   size={thumbnailSize}
                   incognito
+                  focusKey={`inc_home_${ch.id}`}
                   onWatch={onWatchChannel}
                   onToggleFavorite={onToggleFavorite}
+                  onOpenMenu={(target) =>
+                    setMenuTarget({
+                      channel: target,
+                      source: 'working',
+                      orderedIds: filteredWorking.slice(0, 48).map((c) => c.id),
+                    })
+                  }
                 />
               ))}
             </div>
           )}
-        </>
+        </div>
       )}
 
       {tab === 'favorites' && (
-        <>
+        <div className="pl-6 pr-7 py-3.5">
           {favoriteChannels.length === 0 ? (
-            <div className="rounded-xl bg-[#13131b] px-6 py-12 text-center ring-1 ring-white/5">
-              <Star className="mx-auto h-8 w-8 text-white/30" />
-              <p className="mt-3 text-sm font-semibold text-white">No favorites in {profileName} yet</p>
-              <p className="mt-1 text-xs text-[#9b9ba8]">
-                Star any channel inside {profileName} to keep it pinned here.
-              </p>
-            </div>
+            <EmptyNoticeCard
+              title={`No favorites in ${profileName} yet`}
+              message={`Hold OK or right-click channels inside ${profileName} to pin them here.`}
+              accent="indigo"
+            />
           ) : (
             <div className={gridClass}>
               {favoriteChannels.map((ch) => (
@@ -348,19 +355,28 @@ export function IncognitoView({
                   nowTick={nowTick}
                   size={thumbnailSize}
                   incognito
+                  focusKey={`inc_fav_${ch.id}`}
                   onWatch={onWatchChannel}
                   onToggleFavorite={onToggleFavorite}
+                  onOpenMenu={(target) =>
+                    setMenuTarget({
+                      channel: target,
+                      source: 'fav',
+                      orderedIds: favoriteChannels.map((c) => c.id),
+                    })
+                  }
                 />
               ))}
             </div>
           )}
-        </>
+        </div>
       )}
 
       {tab === 'playlists' && (
         <PlaylistsView
           scope="incognito"
           profileLabel={profileName}
+          embeddedInProfile
           playlists={playlists}
           channels={channels}
           hiddenChannels={hiddenChannels}
@@ -368,6 +384,7 @@ export function IncognitoView({
           scanProgress={scanProgress}
           onAddUrl={onAddUrl}
           onAddFile={onAddFile}
+          onAddFiles={onAddFiles}
           onUpdatePlaylist={onUpdatePlaylist}
           onDeletePlaylist={onDeletePlaylist}
           onScanPlaylist={onScanPlaylist}
@@ -380,16 +397,9 @@ export function IncognitoView({
       )}
 
       {tab === 'settings' && (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          {/* Rename Profile */}
-          <div className="space-y-3 rounded-xl bg-[#13131b] p-5 ring-1 ring-white/5">
-            <div className="flex items-center gap-2 text-white">
-              <User className="h-5 w-5 text-indigo-300" />
-              <h2 className="text-sm font-semibold">Profile name</h2>
-            </div>
-            <p className="text-xs leading-relaxed text-[#a6a6b2]">
-              Change the label shown in the sidebar and header for this profile.
-            </p>
+        <div className="space-y-3 pl-6 pr-7 py-4">
+          <div className="space-y-2.5 rounded-xl border border-white/8 bg-[#13131b] p-4">
+            <h2 className="text-[15px] font-semibold text-[#f5f5f7]">Profile Name</h2>
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -399,33 +409,21 @@ export function IncognitoView({
               }}
               className="flex flex-wrap items-center gap-2"
             >
-              <input
-                type="text"
+              <TvTextField
                 value={nameInput}
-                onChange={(e) => setNameInput(e.target.value)}
+                onValueChange={setNameInput}
                 placeholder="Profile 2"
                 maxLength={28}
-                className="min-w-0 flex-1 rounded-lg bg-[#0a0a10] px-3 py-2 text-sm text-white outline-none ring-1 ring-white/10 focus:ring-indigo-400"
+                accent="indigo"
+                className="min-w-0 flex-1"
               />
-              <button
-                type="submit"
-                className="whitespace-nowrap rounded-lg bg-indigo-500 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-400"
-              >
-                Save name
-              </button>
+              <TvActionButton type="submit" label="Save Name" primary accent="indigo" />
             </form>
             {nameSavedMsg && <p className="text-xs text-indigo-300">{nameSavedMsg}</p>}
           </div>
 
-          {/* Optional PIN Lock */}
-          <div className="space-y-3 rounded-xl bg-[#13131b] p-5 ring-1 ring-white/5">
-            <div className="flex items-center gap-2 text-white">
-              <ShieldCheck className="h-5 w-5 text-indigo-300" />
-              <h2 className="text-sm font-semibold">Optional PIN lock</h2>
-            </div>
-            <p className="text-xs leading-relaxed text-[#a6a6b2]">
-              Protect this profile with a local PIN stored as a SHA-256 hash on this device.
-            </p>
+          <div className="space-y-2.5 rounded-xl border border-white/8 bg-[#13131b] p-4">
+            <h2 className="text-[15px] font-semibold text-[#f5f5f7]">Optional PIN Lock</h2>
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
@@ -437,139 +435,125 @@ export function IncognitoView({
                 setNewPin('');
                 setPinSavedMsg('PIN updated.');
               }}
-              className="flex flex-wrap items-center gap-2"
+              className="space-y-2.5"
             >
-              <input
-                type="password"
+              <TvTextField
                 value={newPin}
-                onChange={(e) => setNewPin(e.target.value)}
-                placeholder={pinSet ? 'Enter new PIN' : 'Create PIN (min 4 chars)'}
-                className="min-w-0 flex-1 rounded-lg bg-[#0a0a10] px-3 py-2 text-sm text-white outline-none ring-1 ring-white/10 focus:ring-indigo-400"
+                onValueChange={setNewPin}
+                placeholder="Enter 4+ digit PIN"
+                type="password"
+                accent="indigo"
+                className="w-full"
               />
-              <button
-                type="submit"
-                className="whitespace-nowrap rounded-lg bg-indigo-500 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-400"
-              >
-                {pinSet ? 'Update PIN' : 'Set PIN'}
-              </button>
-              {pinSet && (
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await onSetPin(null);
-                    setPinSavedMsg('PIN removed.');
-                  }}
-                  className="whitespace-nowrap rounded-lg bg-white/10 px-3 py-2 text-xs text-[#d4d4dc] hover:bg-white/15"
-                >
-                  Remove PIN
-                </button>
-              )}
+              <div className="flex flex-wrap items-center gap-2">
+                <TvActionButton
+                  type="submit"
+                  label={pinSet ? 'Update PIN' : 'Set PIN'}
+                  primary
+                  accent="indigo"
+                />
+                {pinSet && (
+                  <TvActionButton
+                    label="Remove PIN"
+                    onClick={async () => {
+                      await onSetPin(null);
+                      setPinSavedMsg('PIN removed.');
+                    }}
+                  />
+                )}
+              </div>
             </form>
             {pinSavedMsg && <p className="text-xs text-indigo-300">{pinSavedMsg}</p>}
           </div>
 
-          {/* Auto-delete after inactivity */}
-          <div className="space-y-3 rounded-xl bg-[#13131b] p-5 ring-1 ring-white/5 md:col-span-2">
-            <div className="flex items-center gap-2 text-white">
-              <Clock className="h-5 w-5 text-indigo-300" />
-              <h2 className="text-sm font-semibold">Auto-delete when unused</h2>
-            </div>
-            <p className="text-xs leading-relaxed text-[#a6a6b2]">
-              Automatically remove {profileName} and all of its playlists, channels, favorites, and PIN if you do not open it for the selected number of days.
+          <div className="space-y-2.5 rounded-xl border border-white/8 bg-[#13131b] p-4">
+            <h2 className="text-[15px] font-semibold text-[#f5f5f7]">Auto-delete if unused</h2>
+            <p className="text-xs text-[#b4b4be]">
+              Automatically removes {profileName} and all its data if not opened for the chosen number of days.
             </p>
             <div className="flex flex-wrap gap-2">
-              {AUTO_DELETE_OPTIONS.map((opt) => {
-                const active = autoDeleteDays === opt.value;
-                return (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    onClick={() => onSetAutoDeleteDays(opt.value)}
-                    className={`whitespace-nowrap rounded-lg px-3.5 py-2 text-xs font-semibold ring-1 transition-colors ${
-                      active
-                        ? 'bg-indigo-500 text-white ring-indigo-500'
-                        : 'bg-[#0a0a10] text-[#d4d4dc] ring-white/10 hover:bg-white/8'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                );
-              })}
+              {AUTO_DELETE_OPTIONS.map((opt) => (
+                <TvActionButton
+                  key={opt.value}
+                  label={opt.label}
+                  primary={autoDeleteDays === opt.value}
+                  accent="indigo"
+                  compact
+                  onClick={() => onSetAutoDeleteDays(opt.value)}
+                />
+              ))}
             </div>
           </div>
 
-          {/* Easy clear or delete profile */}
-          <div className="space-y-3 rounded-xl bg-[#13131b] p-5 ring-1 ring-white/5 md:col-span-2">
-            <div className="flex items-center gap-2 text-white">
-              <Trash2 className="h-5 w-5 text-red-300" />
-              <h2 className="text-sm font-semibold">Clear or delete profile</h2>
-            </div>
-            <p className="text-xs leading-relaxed text-[#a6a6b2]">
-              Clear keeps the empty profile, while Delete removes {profileName} completely from the sidebar and erases all its data. Your main profile stays untouched.
+          <div className="space-y-2.5 rounded-xl border border-white/8 bg-[#13131b] p-4">
+            <h2 className="text-[15px] font-semibold text-[#f5f5f7]">Clear or Delete Profile</h2>
+            <p className="text-xs text-[#b4b4be]">
+              Clear erases playlists and favorites; Delete removes {profileName} completely from the sidebar.
             </p>
-            <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2">
               {confirmClear ? (
                 <>
-                  <button
-                    type="button"
+                  <TvActionButton
+                    label="Confirm Clear"
+                    primary
+                    accent="amber"
                     onClick={() => {
-                      onClearAll();
                       setConfirmClear(false);
+                      onClearAll();
                     }}
-                    className="rounded-lg bg-amber-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-amber-500"
-                  >
-                    Confirm clear data
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmClear(false)}
-                    className="rounded-lg bg-white/10 px-3 py-2 text-xs text-[#d4d4dc] hover:bg-white/15"
-                  >
-                    Cancel
-                  </button>
+                  />
+                  <TvActionButton label="Cancel" onClick={() => setConfirmClear(false)} />
                 </>
               ) : (
-                <button
-                  type="button"
-                  onClick={() => setConfirmClear(true)}
-                  className="rounded-lg bg-white/10 px-3.5 py-2 text-xs font-semibold text-white hover:bg-white/16"
-                >
-                  Clear playlists &amp; history
-                </button>
+                <TvActionButton label="Clear Data" onClick={() => setConfirmClear(true)} />
               )}
 
               {confirmDelete ? (
                 <>
-                  <button
-                    type="button"
+                  <TvActionButton
+                    label="Confirm Delete"
+                    primary
+                    accent="danger"
                     onClick={() => {
                       setConfirmDelete(false);
                       onDeleteProfile();
                     }}
-                    className="rounded-lg bg-red-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-red-500"
-                  >
-                    Confirm delete {profileName}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmDelete(false)}
-                    className="rounded-lg bg-white/10 px-3 py-2 text-xs text-[#d4d4dc] hover:bg-white/15"
-                  >
-                    Cancel
-                  </button>
+                  />
+                  <TvActionButton label="Cancel" onClick={() => setConfirmDelete(false)} />
                 </>
               ) : (
-                <button
-                  type="button"
+                <TvActionButton
+                  label={`Delete ${profileName}`}
+                  primary
+                  accent="danger"
                   onClick={() => setConfirmDelete(true)}
-                  className="rounded-lg bg-red-500/15 px-3.5 py-2 text-xs font-semibold text-red-300 ring-1 ring-red-500/30 hover:bg-red-500/25"
-                >
-                  Delete {profileName}
-                </button>
+                />
               )}
             </div>
           </div>
         </div>
+      )}
+
+      {menuTarget && (
+        <ChannelActionDialog
+          channel={menuTarget.channel}
+          isFavorite={favorites.has(menuTarget.channel.id)}
+          accent="indigo"
+          onPlay={() => onWatchChannel(menuTarget.channel)}
+          onToggleFavorite={() => {
+            const ch = menuTarget.channel;
+            const wasFav = favorites.has(ch.id);
+            onToggleFavorite(ch.id);
+            const prefix = menuTarget.source === 'fav' ? 'inc_fav_' : 'inc_home_';
+            if (menuTarget.source === 'fav' && wasFav) {
+              const next = pickNeighborId(menuTarget.orderedIds, ch.id);
+              scheduleFocusByKey(next ? `${prefix}${next}` : null, 'inc_tab_fav');
+            } else {
+              scheduleFocusByKey(`${prefix}${ch.id}`, 'inc_tab_fav');
+            }
+          }}
+          onDismiss={() => setMenuTarget(null)}
+        />
       )}
     </div>
   );

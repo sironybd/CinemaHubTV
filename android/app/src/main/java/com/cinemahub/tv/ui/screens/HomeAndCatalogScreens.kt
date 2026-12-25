@@ -86,6 +86,11 @@ fun HomeIptvScreen(
     showCategoryRows: Boolean = true,
     customBrandRowsEnabled: Boolean = true,
     disabledBrandGroups: Set<String> = emptySet(),
+    activeFilterType: String? = null,
+    activeFilterKey: String? = null,
+    activeFilterLabel: String? = null,
+    onClearSidebarFilter: () -> Unit = {},
+    onLockSidebarFocus: (Boolean) -> Unit = {},
     searchQuery: String = "",
     onSearchQueryChange: (String) -> Unit = {},
     onVoiceSearch: () -> Unit = {},
@@ -102,21 +107,38 @@ fun HomeIptvScreen(
     onRescanAll: () -> Unit
 ) {
     val isSmall = thumbnailSize == "small"
-    val colCount = if (isSmall) 4 else 3
-    val spacing = if (isSmall) 12.dp else 16.dp
-    val cardWidth = if (isSmall) 202.dp else 248.dp
-    val searchPageSize = if (isSmall) 24 else 18
+    val isLarge = thumbnailSize == "large"
+    val colCount = when {
+        isSmall -> 4
+        isLarge -> 2
+        else -> 3
+    }
+    val spacing = when {
+        isSmall -> 12.dp
+        isLarge -> 20.dp
+        else -> 16.dp
+    }
+    val cardWidth = when {
+        isSmall -> 202.dp
+        isLarge -> 324.dp
+        else -> 248.dp
+    }
+    val searchPageSize = when {
+        isSmall -> 24
+        isLarge -> 12
+        else -> 18
+    }
 
     val searchFocusRequester = remember { FocusRequester() }
     val voiceFallbackFocus = remember { FocusRequester() }
     val cardRequesters = remember { HashMap<String, FocusRequester>() }
     fun requesterFor(key: String): FocusRequester = cardRequesters.getOrPut(key) { FocusRequester() }
 
-    var searchVisibleLimit by remember(selectedCategory, maxLatencyMs, isSmall, searchQuery) {
+    var searchVisibleLimit by remember(selectedCategory, maxLatencyMs, thumbnailSize, searchQuery) {
         mutableIntStateOf(searchPageSize)
     }
     var menuTarget by remember { mutableStateOf<Triple<IptvChannel, String, Pair<String, List<String>>>?>(null) }
-    var pendingRestoreKey by remember { mutableStateOf<String?>(null) }
+    var pendingRestoreKeys by remember { mutableStateOf<List<String>>(emptyList()) }
     var restoreTick by remember { mutableIntStateOf(0) }
     var skipNextRestore by remember { mutableStateOf(false) }
 
@@ -126,28 +148,33 @@ fun HomeIptvScreen(
         return orderedIds.getOrNull(idx + 1) ?: orderedIds.getOrNull(idx - 1)
     }
 
-    fun scheduleRestore(shelfKey: String, candidateId: String?) {
-        val key = if (candidateId != null) "${shelfKey}_$candidateId" else null
-        if (key != null) {
-            cardRequesters[key]?.let { req -> runCatching { req.requestFocus() } }
-        }
-        pendingRestoreKey = key
-        restoreTick++
+    LaunchedEffect(menuTarget) {
+        onLockSidebarFocus(menuTarget != null)
     }
 
     LaunchedEffect(restoreTick) {
         if (restoreTick == 0) return@LaunchedEffect
-        val key = pendingRestoreKey
-        pendingRestoreKey = null
-        kotlinx.coroutines.delay(32)
-        val req = if (key != null) cardRequesters[key] else null
-        val restored = req != null && runCatching { req.requestFocus() }.isSuccess
+        val keys = pendingRestoreKeys
+        pendingRestoreKeys = emptyList()
+        onLockSidebarFocus(true)
+        androidx.compose.runtime.withFrameNanos { }
+        kotlinx.coroutines.delay(24)
+        var restored = false
+        for (key in keys) {
+            val req = cardRequesters[key]
+            if (req != null && runCatching { req.requestFocus() }.isSuccess) {
+                restored = true
+                break
+            }
+        }
         if (!restored) {
             runCatching { voiceFallbackFocus.requestFocus() }
         }
+        kotlinx.coroutines.delay(140)
+        onLockSidebarFocus(menuTarget != null)
     }
 
-    val (displayCategories, categoryMap) = remember(workingChannels) {
+    val (displayCategories, categoryMap, _) = remember(workingChannels) {
         CatalogData.buildDisplayCategories(workingChannels)
     }
     val channelsByCategory = remember(workingChannels, categoryMap) {
@@ -198,6 +225,93 @@ fun HomeIptvScreen(
     val visibleBrandGroups = remember(brandGroups, customBrandRowsEnabled, disabledBrandGroups) {
         if (!customBrandRowsEnabled) emptyList()
         else brandGroups.filterNot { disabledBrandGroups.contains(it.key) }
+    }
+
+    val orderedShelves = remember(
+        activeCategory, showFavoritesRow, favoriteChannels,
+        showFrequentRow, frequentChannels, showRecentRow, cappedRecent,
+        visibleBrandGroups, showCategoryRows, visibleCategoryNames, channelsByCategory
+    ) {
+        val out = ArrayList<Pair<String, List<String>>>()
+        if (activeCategory == "All") {
+            if (showFavoritesRow && favoriteChannels.isNotEmpty()) {
+                out.add("fav" to favoriteChannels.map { it.id })
+            }
+            if (showFrequentRow && frequentChannels.isNotEmpty()) {
+                out.add("freq" to frequentChannels.map { it.id })
+            }
+            if (showRecentRow && cappedRecent.isNotEmpty()) {
+                out.add("recent" to cappedRecent.map { it.id })
+            }
+            for (g in visibleBrandGroups) {
+                if (g.channels.isNotEmpty()) {
+                    out.add("brand_${g.key}" to g.channels.map { it.id })
+                }
+            }
+        }
+        if (showCategoryRows) {
+            for (cat in visibleCategoryNames) {
+                val ids = channelsByCategory[cat].orEmpty().map { it.id }
+                if (ids.isNotEmpty()) out.add("cat_$cat" to ids)
+            }
+        }
+        out
+    }
+
+    fun scheduleRestore(shelfKey: String, removedOrTargetId: String?, shelfIds: List<String>, removing: Boolean) {
+        onLockSidebarFocus(true)
+        val candidates = ArrayList<String>()
+        if (removedOrTargetId != null) {
+            if (!removing) {
+                candidates.add("${shelfKey}_$removedOrTargetId")
+            } else {
+                val neighbor = pickNeighborId(shelfIds, removedOrTargetId)
+                if (neighbor != null) {
+                    candidates.add("${shelfKey}_$neighbor")
+                } else {
+                    val shelfIdx = orderedShelves.indexOfFirst { it.first == shelfKey }
+                    if (shelfIdx >= 0) {
+                        for (i in (shelfIdx + 1) until orderedShelves.size) {
+                            val nextId = orderedShelves[i].second.firstOrNull { it != removedOrTargetId }
+                            if (nextId != null) {
+                                candidates.add("${orderedShelves[i].first}_$nextId")
+                                break
+                            }
+                        }
+                        for (i in (shelfIdx - 1) downTo 0) {
+                            val prevId = orderedShelves[i].second.firstOrNull { it != removedOrTargetId }
+                            if (prevId != null) {
+                                candidates.add("${orderedShelves[i].first}_$prevId")
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for (c in candidates) {
+            if (cardRequesters[c]?.let { runCatching { it.requestFocus() }.isSuccess } == true) {
+                break
+            }
+        }
+        pendingRestoreKeys = candidates
+        restoreTick++
+    }
+
+    val pinnedFilteredChannels = remember(activeFilterType, activeFilterKey, workingChannels, brandGroups) {
+        when (activeFilterType) {
+            "brand" -> {
+                val matchGroup = brandGroups.firstOrNull { it.key.equals(activeFilterKey, ignoreCase = true) }
+                matchGroup?.channels ?: emptyList()
+            }
+            "cat" -> {
+                val targetKey = (activeFilterKey ?: "").trim().lowercase().ifBlank { "other" }
+                workingChannels.filter {
+                    it.category.trim().lowercase().ifBlank { "other" } == targetKey
+                }
+            }
+            else -> emptyList()
+        }
     }
 
     val anyPersonalRowVisible = activeCategory == "All" && (
@@ -323,6 +437,7 @@ fun HomeIptvScreen(
                                     isFavorite = favoriteIds.contains(ch.id),
                                     epg = epg,
                                     small = isSmall,
+                                    size = thumbnailSize,
                                     onWatch = { onWatchChannel(ch) },
                                     onToggleFavorite = { onToggleFavorite(ch.id) },
                                     onLongPress = {
@@ -353,6 +468,84 @@ fun HomeIptvScreen(
                         }
                     }
                 }
+            } else if (activeFilterType != null && activeFilterKey != null) {
+                item(key = "pinned_filter_header") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 24.dp, end = 28.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text(
+                                text = activeFilterLabel ?: activeFilterKey,
+                                color = CinemaText,
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "${pinnedFilteredChannels.size} channel(s) · Selected from sidebar",
+                                color = CinemaMuted,
+                                fontSize = 12.sp
+                            )
+                        }
+                        TvActionButton(
+                            label = "Show All Home",
+                            compact = true,
+                            onClick = onClearSidebarFilter
+                        )
+                    }
+                }
+
+                if (pinnedFilteredChannels.isEmpty()) {
+                    item(key = "pinned_filter_empty") {
+                        Box(modifier = Modifier.padding(start = 24.dp, end = 28.dp)) {
+                            EmptyNoticeCard(
+                                title = "No live channels in ${activeFilterLabel ?: activeFilterKey}",
+                                message = "Check Languages or Categories in Settings, or return to all Home channels.",
+                                actionLabel = "Show All Home",
+                                onAction = onClearSidebarFilter
+                            )
+                        }
+                    }
+                } else {
+                    val pinnedRows = pinnedFilteredChannels.chunked(colCount)
+                    val pinnedIds = pinnedFilteredChannels.map { it.id }
+                    items(pinnedRows.size, key = { idx -> "prow_$idx" }) { rowIdx ->
+                        val rowItems = pinnedRows[rowIdx]
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 24.dp, end = 28.dp, top = 2.dp, bottom = 4.dp)
+                                .focusGroup(),
+                            horizontalArrangement = Arrangement.spacedBy(spacing)
+                        ) {
+                            rowItems.forEach { ch ->
+                                val epg = remember(ch.id, epgMap, nowTick) { CatalogData.findEpgSnapshot(ch, epgMap, nowTick) }
+                                YouTubeChannelCard(
+                                    channel = ch,
+                                    isFavorite = favoriteIds.contains(ch.id),
+                                    epg = epg,
+                                    small = isSmall,
+                                    size = thumbnailSize,
+                                    onWatch = { onWatchChannel(ch) },
+                                    onToggleFavorite = { onToggleFavorite(ch.id) },
+                                    onLongPress = {
+                                        skipNextRestore = false
+                                        menuTarget = Triple(ch, "working", "pinned" to pinnedIds)
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .focusRequester(requesterFor("pinned_${ch.id}"))
+                                )
+                            }
+                            repeat((colCount - rowItems.size).coerceAtLeast(0)) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
             } else {
                 // 1. Favorites horizontal shelf (ON/OFF in Settings)
                 if (activeCategory == "All" && showFavoritesRow && favoriteChannels.isNotEmpty()) {
@@ -365,6 +558,7 @@ fun HomeIptvScreen(
                             epgMap = epgMap,
                             nowTick = nowTick,
                             small = isSmall,
+                            size = thumbnailSize,
                             cardWidth = cardWidth,
                             spacing = spacing,
                             actionLabel = if (favoriteChannels.size > HOME_ROW_INITIAL) "View All (${favoriteChannels.size})" else null,
@@ -392,6 +586,7 @@ fun HomeIptvScreen(
                             epgMap = epgMap,
                             nowTick = nowTick,
                             small = isSmall,
+                            size = thumbnailSize,
                             cardWidth = cardWidth,
                             spacing = spacing,
                             subtitleExtraFor = { ch ->
@@ -421,6 +616,7 @@ fun HomeIptvScreen(
                             epgMap = epgMap,
                             nowTick = nowTick,
                             small = isSmall,
+                            size = thumbnailSize,
                             cardWidth = cardWidth,
                             spacing = spacing,
                             initialLimit = CatalogData.MAX_RECENT_DISPLAY,
@@ -447,6 +643,7 @@ fun HomeIptvScreen(
                             epgMap = epgMap,
                             nowTick = nowTick,
                             small = isSmall,
+                            size = thumbnailSize,
                             cardWidth = cardWidth,
                             spacing = spacing,
                             onWatchChannel = onWatchChannel,
@@ -473,6 +670,7 @@ fun HomeIptvScreen(
                                 epgMap = epgMap,
                                 nowTick = nowTick,
                                 small = isSmall,
+                                size = thumbnailSize,
                                 cardWidth = cardWidth,
                                 spacing = spacing,
                                 onWatchChannel = onWatchChannel,
@@ -566,33 +764,30 @@ fun HomeIptvScreen(
                 },
                 onToggleFavorite = {
                     actionHandled = true
+                    val removingFromFav = source == "fav" && isFavNow
+                    scheduleRestore(shelfKey, ch.id, shelfIds, removing = removingFromFav)
                     onToggleFavorite(ch.id)
-                    if (source == "fav" && isFavNow) {
-                        scheduleRestore(shelfKey, pickNeighborId(shelfIds, ch.id))
-                    } else {
-                        scheduleRestore(shelfKey, ch.id)
-                    }
                 },
                 onRemoveRecent = if (source == "recent") ({
                     actionHandled = true
+                    scheduleRestore(shelfKey, ch.id, shelfIds, removing = true)
                     onRemoveRecent(ch.id)
-                    scheduleRestore(shelfKey, pickNeighborId(shelfIds, ch.id))
                 }) else null,
                 onRemoveFrequent = if (source == "frequent") ({
                     actionHandled = true
+                    scheduleRestore(shelfKey, ch.id, shelfIds, removing = true)
                     onRemoveFrequent(ch.id)
-                    scheduleRestore(shelfKey, pickNeighborId(shelfIds, ch.id))
                 }) else null,
                 onHide = {
                     actionHandled = true
+                    scheduleRestore(shelfKey, ch.id, shelfIds, removing = true)
                     onHideChannel(ch.id)
-                    scheduleRestore(shelfKey, pickNeighborId(shelfIds, ch.id))
                 },
                 onDismiss = {
-                    menuTarget = null
                     if (!actionHandled && !skipNextRestore) {
-                        scheduleRestore(shelfKey, ch.id)
+                        scheduleRestore(shelfKey, ch.id, shelfIds, removing = false)
                     }
+                    menuTarget = null
                 }
             )
         }
@@ -609,6 +804,7 @@ private fun HorizontalChannelShelf(
     epgMap: Map<String, List<EpgProgram>>,
     nowTick: Long,
     small: Boolean,
+    size: String = if (small) "small" else "medium",
     cardWidth: Dp,
     spacing: Dp,
     initialLimit: Int = HOME_ROW_INITIAL,
@@ -699,6 +895,7 @@ private fun HorizontalChannelShelf(
                     isFavorite = favoriteIds.contains(ch.id),
                     epg = epg,
                     small = small,
+                    size = size,
                     subtitleExtra = subtitleExtraFor?.invoke(ch),
                     onWatch = { onWatchChannel(ch) },
                     onToggleFavorite = { onToggleFavorite(ch.id) },
@@ -716,7 +913,7 @@ private fun HorizontalChannelShelf(
                 item(key = "${shelfKey}_more") {
                     LoadMoreShelfCard(
                         width = cardWidth,
-                        small = small,
+                        cornerRadius = if (size == "small") 10.dp else if (size == "large") 14.dp else 12.dp,
                         nextBatch = nextBatch,
                         remaining = remaining,
                         onClick = { limit = (limit + stepSize).coerceAtMost(channels.size) }
@@ -730,13 +927,12 @@ private fun HorizontalChannelShelf(
 @Composable
 private fun LoadMoreShelfCard(
     width: Dp,
-    small: Boolean,
+    cornerRadius: Dp,
     nextBatch: Int,
     remaining: Int,
     onClick: () -> Unit
 ) {
     var focused by remember { mutableStateOf(false) }
-    val cornerRadius = if (small) 10.dp else 12.dp
 
     Box(
         modifier = Modifier
@@ -787,13 +983,23 @@ fun FavoritesIptvScreen(
     thumbnailSize: String,
     epgMap: Map<String, List<EpgProgram>>,
     nowTick: Long,
+    onLockSidebarFocus: (Boolean) -> Unit = {},
     onWatchChannel: (IptvChannel) -> Unit,
     onToggleFavorite: (String) -> Unit,
     onHideChannel: (String) -> Unit = {}
 ) {
     val isSmall = thumbnailSize == "small"
-    val colCount = if (isSmall) 4 else 3
-    val spacing = if (isSmall) 12.dp else 16.dp
+    val isLarge = thumbnailSize == "large"
+    val colCount = when {
+        isSmall -> 4
+        isLarge -> 2
+        else -> 3
+    }
+    val spacing = when {
+        isSmall -> 12.dp
+        isLarge -> 20.dp
+        else -> 16.dp
+    }
     val cardRequesters = remember { HashMap<String, FocusRequester>() }
     val emptyFallbackFocus = remember { FocusRequester() }
     fun requesterFor(id: String): FocusRequester = cardRequesters.getOrPut(id) { FocusRequester() }
@@ -809,7 +1015,12 @@ fun FavoritesIptvScreen(
         return ids.getOrNull(idx + 1) ?: ids.getOrNull(idx - 1)
     }
 
+    LaunchedEffect(menuTarget) {
+        onLockSidebarFocus(menuTarget != null)
+    }
+
     fun scheduleFavRestore(targetId: String?) {
+        onLockSidebarFocus(true)
         if (targetId != null) {
             cardRequesters[targetId]?.let { req -> runCatching { req.requestFocus() } }
         }
@@ -821,12 +1032,16 @@ fun FavoritesIptvScreen(
         if (restoreTick == 0) return@LaunchedEffect
         val targetId = pendingRestoreId
         pendingRestoreId = null
-        kotlinx.coroutines.delay(32)
+        onLockSidebarFocus(true)
+        androidx.compose.runtime.withFrameNanos { }
+        kotlinx.coroutines.delay(24)
         val req = if (targetId != null) cardRequesters[targetId] else null
         val restored = req != null && runCatching { req.requestFocus() }.isSuccess
         if (!restored) {
             runCatching { emptyFallbackFocus.requestFocus() }
         }
+        kotlinx.coroutines.delay(140)
+        onLockSidebarFocus(menuTarget != null)
     }
 
     Box(
@@ -872,6 +1087,7 @@ fun FavoritesIptvScreen(
                         isFavorite = true,
                         epg = CatalogData.findEpgSnapshot(ch, epgMap, nowTick),
                         small = isSmall,
+                        size = thumbnailSize,
                         onWatch = { onWatchChannel(ch) },
                         onToggleFavorite = { onToggleFavorite(ch.id) },
                         onLongPress = {
@@ -896,19 +1112,19 @@ fun FavoritesIptvScreen(
                 },
                 onToggleFavorite = {
                     actionHandled = true
-                    onToggleFavorite(ch.id)
                     scheduleFavRestore(pickNeighborId(favIdsSnapshot, ch.id))
+                    onToggleFavorite(ch.id)
                 },
                 onHide = {
                     actionHandled = true
-                    onHideChannel(ch.id)
                     scheduleFavRestore(pickNeighborId(favIdsSnapshot, ch.id))
+                    onHideChannel(ch.id)
                 },
                 onDismiss = {
-                    menuTarget = null
                     if (!actionHandled && !skipNextRestore) {
                         scheduleFavRestore(ch.id)
                     }
+                    menuTarget = null
                 }
             )
         }

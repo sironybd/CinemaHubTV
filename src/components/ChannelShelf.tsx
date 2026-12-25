@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Plus } from 'lucide-react';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { ChannelCard } from './ChannelCard';
+import { TvActionButton } from './TvControls';
 import type { EpgMap, IptvChannel, ThumbnailSize } from '../types/iptv';
 
 export const HOME_ROW_INITIAL = 20;
 export const HOME_ROW_STEP = 10;
 
 interface ChannelShelfProps {
+  shelfKey: string;
   title: string;
   subtitle?: string;
   channels: IptvChannel[];
@@ -19,14 +21,13 @@ interface ChannelShelfProps {
   headerActionLabel?: string;
   onHeaderAction?: () => void;
   getSubtitleExtra?: (channel: IptvChannel) => string | undefined;
-  removeTitle?: string;
-  onRemove?: (channelId: string) => void;
-  onHide?: (channelId: string) => void;
+  onOpenMenu: (channel: IptvChannel) => void;
   onWatch: (channel: IptvChannel) => void;
   onToggleFavorite: (channelId: string) => void;
 }
 
 export function ChannelShelf({
+  shelfKey,
   title,
   subtitle,
   channels,
@@ -39,9 +40,7 @@ export function ChannelShelf({
   headerActionLabel,
   onHeaderAction,
   getSubtitleExtra,
-  removeTitle,
-  onRemove,
-  onHide,
+  onOpenMenu,
   onWatch,
   onToggleFavorite,
 }: ChannelShelfProps) {
@@ -56,9 +55,13 @@ export function ChannelShelf({
   const nextBatch = Math.min(stepSize, remaining);
   const visibleChannels = channels.slice(0, effectiveLimit);
   const compact = size === 'small';
-  const cardWidthClass = compact ? 'w-[196px] sm:w-[214px] shrink-0' : 'w-[248px] sm:w-[272px] shrink-0';
+  const large = size === 'large';
+  const cardWidthClass = compact
+    ? 'w-[196px] sm:w-[202px] shrink-0'
+    : large
+    ? 'w-[296px] sm:w-[324px] shrink-0'
+    : 'w-[236px] sm:w-[248px] shrink-0';
 
-  // Ensure initial batch grows back up when channels load after mount
   useEffect(() => {
     setLimit((prev) => {
       if (prev < initialLimit) return Math.min(initialLimit, channels.length);
@@ -103,33 +106,28 @@ export function ChannelShelf({
   if (channels.length === 0) return null;
 
   return (
-    <section className="group/shelf space-y-2.5">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
+    <section className="group/shelf space-y-1">
+      <div className="flex flex-wrap items-center justify-between gap-2 pl-6 pr-7">
         <div className="flex flex-wrap items-baseline gap-2">
-          <h2 className="font-display text-lg font-bold text-white">{title}</h2>
-          <span className="text-xs font-medium text-[#9b9ba8] tabular-nums">
+          <h2 className="font-display text-base font-bold text-[#f5f5f7]">{title}</h2>
+          <span className="text-[11px] font-medium text-[#b4b4be] tabular-nums">
             {hasMore ? `${effectiveLimit} of ${channels.length}` : channels.length}
           </span>
-          {subtitle && <span className="text-xs text-[#8e8e9a]">· {subtitle}</span>}
+          {subtitle && <span className="text-[11px] text-[#b4b4be]">· {subtitle}</span>}
         </div>
         {headerActionLabel && onHeaderAction && (
-          <button
-            type="button"
-            onClick={onHeaderAction}
-            className="text-xs font-medium text-[#a6a6b2] hover:text-white"
-          >
-            {headerActionLabel}
-          </button>
+          <TvActionButton label={headerActionLabel} compact onClick={onHeaderAction} />
         )}
       </div>
 
-      <div className="relative">
+      <div className="relative overflow-hidden">
         {canScrollLeft && (
           <button
             type="button"
+            tabIndex={-1}
             onClick={() => scrollByAmount(-1)}
             aria-label={`Scroll ${title} left`}
-            className="absolute -left-2 top-[34%] z-10 hidden h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full bg-black/80 text-white shadow-lg ring-1 ring-white/20 transition-opacity hover:bg-black md:flex md:opacity-0 md:group-hover/shelf:opacity-100"
+            className="absolute left-2 top-[34%] z-20 hidden h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full bg-black/80 text-white shadow-lg ring-1 ring-white/25 transition-opacity hover:bg-black md:flex md:opacity-0 md:group-hover/shelf:opacity-100"
           >
             <ChevronLeft className="h-5 w-5" />
           </button>
@@ -138,7 +136,9 @@ export function ChannelShelf({
         <div
           ref={scrollRef}
           onScroll={handleScroll}
-          className={`tv-row-scroll flex overflow-x-auto pb-2 pt-0.5 ${compact ? 'gap-3' : 'gap-4'}`}
+          className={`tv-row-scroll flex overflow-x-auto pl-6 pr-8 pt-1.5 pb-2.5 ${
+            compact ? 'gap-3' : large ? 'gap-5' : 'gap-4'
+          }`}
         >
           {visibleChannels.map((ch) => (
             <div key={ch.id} className={cardWidthClass}>
@@ -149,10 +149,9 @@ export function ChannelShelf({
                 nowTick={nowTick}
                 size={size}
                 subtitleExtra={getSubtitleExtra ? getSubtitleExtra(ch) : undefined}
-                removeTitle={removeTitle}
-                onRemove={onRemove ? () => onRemove(ch.id) : undefined}
-                onHide={onHide ? () => onHide(ch.id) : undefined}
+                focusKey={`${shelfKey}_${ch.id}`}
                 onWatch={onWatch}
+                onOpenMenu={onOpenMenu}
                 onToggleFavorite={onToggleFavorite}
               />
             </div>
@@ -163,15 +162,16 @@ export function ChannelShelf({
               <button
                 type="button"
                 onClick={loadMore}
-                className={`flex aspect-video w-full flex-col items-center justify-center gap-1.5 bg-[#141418] px-4 text-center ring-1 ring-white/12 transition-all duration-150 hover:scale-[1.02] hover:bg-[#1d1d26] hover:ring-2 hover:ring-white/75 focus-visible:scale-[1.02] focus-visible:ring-2 focus-visible:ring-white ${
-                  compact ? 'rounded-lg' : 'rounded-xl'
+                className={`group flex aspect-video w-full flex-col items-center justify-center gap-1 border border-white/14 bg-[#141418] px-3.5 text-center outline-none transition-all duration-150 hover:z-10 hover:scale-[1.03] hover:border-2 hover:border-white hover:bg-[#232330] focus-visible:z-10 focus-visible:scale-[1.03] focus-visible:border-2 focus-visible:border-white focus-visible:bg-[#232330] ${
+                  compact ? 'rounded-[10px]' : large ? 'rounded-[14px]' : 'rounded-[12px]'
                 }`}
               >
-                <span className="flex h-8 w-8 items-center justify-center rounded-full bg-white/10 text-white">
-                  <Plus className="h-4 w-4" />
+                <span className="text-[15px] font-bold text-[#e50914] group-hover:text-white group-focus-visible:text-white">
+                  +{nextBatch} More
                 </span>
-                <span className="text-xs font-semibold text-white">Load +{nextBatch} more</span>
-                <span className="text-[11px] text-[#9b9ba8] tabular-nums">{remaining} remaining</span>
+                <span className="text-[11px] text-[#b4b4be] tabular-nums">
+                  {remaining} left in row
+                </span>
               </button>
             </div>
           )}
@@ -180,9 +180,10 @@ export function ChannelShelf({
         {canScrollRight && (
           <button
             type="button"
+            tabIndex={-1}
             onClick={() => scrollByAmount(1)}
             aria-label={`Scroll ${title} right`}
-            className="absolute -right-2 top-[34%] z-10 hidden h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full bg-black/80 text-white shadow-lg ring-1 ring-white/20 transition-opacity hover:bg-black md:flex md:opacity-0 md:group-hover/shelf:opacity-100"
+            className="absolute right-2 top-[34%] z-20 hidden h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full bg-black/80 text-white shadow-lg ring-1 ring-white/25 transition-opacity hover:bg-black md:flex md:opacity-0 md:group-hover/shelf:opacity-100"
           >
             <ChevronRight className="h-5 w-5" />
           </button>

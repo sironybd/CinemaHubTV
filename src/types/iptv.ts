@@ -66,7 +66,7 @@ export interface ScanProgress {
   workingFound: number;
 }
 
-export type ThumbnailSize = 'medium' | 'small';
+export type ThumbnailSize = 'small' | 'medium' | 'large';
 
 export type MaxLatencyOption = 0 | 200 | 400 | 800;
 

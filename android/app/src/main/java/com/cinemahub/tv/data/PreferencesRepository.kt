@@ -25,6 +25,7 @@ class PreferencesRepository(private val context: Context) {
         val hiddenIds = stringPreferencesKey("std_hidden_ids_json")
         val selectedLanguages = stringPreferencesKey("std_selected_languages_json")
         val languagesConfigured = booleanPreferencesKey("std_selected_languages_configured_v1")
+        val languagesSentinelV2 = booleanPreferencesKey("std_selected_languages_sentinel_v2")
         val autoScan = booleanPreferencesKey("auto_scan_launch")
         val scanMode = stringPreferencesKey("scan_mode")
         val scanIntervalDays = intPreferencesKey("scan_interval_days")
@@ -34,12 +35,15 @@ class PreferencesRepository(private val context: Context) {
         val playerStep2Mode = stringPreferencesKey("player_step2_mode")
         val playerStep3Mode = stringPreferencesKey("player_step3_mode")
         val playerStep4Mode = stringPreferencesKey("player_step4_mode")
+        val playerControlsTimeoutSeconds = intPreferencesKey("player_controls_timeout_sec")
         val showHomeFavorites = booleanPreferencesKey("show_home_favorites")
         val showHomeFrequent = booleanPreferencesKey("show_home_frequent")
         val showHomeRecent = booleanPreferencesKey("show_home_recent")
         val showHomeCategories = booleanPreferencesKey("show_home_categories")
         val customBrandRowsEnabled = booleanPreferencesKey("custom_brand_rows_enabled")
         val disabledBrandGroups = stringPreferencesKey("disabled_brand_groups_json")
+        val disabledCategories = stringPreferencesKey("disabled_categories_json")
+        val sidebarPinned = stringPreferencesKey("sidebar_pinned_json")
         val errorSkipSeconds = intPreferencesKey("error_skip_seconds")
         val showSkipNowButton = booleanPreferencesKey("show_skip_now_button")
         val showStayHereButton = booleanPreferencesKey("show_stay_here_button")
@@ -136,11 +140,14 @@ class PreferencesRepository(private val context: Context) {
             }.getOrDefault(emptyList())
         }
 
-    suspend fun loadThumbnailSize(): String =
-        context.iptvDataStore.data.map { it[Keys.thumbnailSize] ?: "medium" }.first()
+    suspend fun loadThumbnailSize(): String {
+        val raw = context.iptvDataStore.data.map { it[Keys.thumbnailSize] ?: "medium" }.first()
+        return if (raw == "small" || raw == "large") raw else "medium"
+    }
 
     suspend fun saveThumbnailSize(size: String) {
-        context.iptvDataStore.edit { it[Keys.thumbnailSize] = if (size == "small") "small" else "medium" }
+        val clean = if (size == "small" || size == "large") size else "medium"
+        context.iptvDataStore.edit { it[Keys.thumbnailSize] = clean }
     }
 
     suspend fun loadMaxLatencyMs(): Int =
@@ -178,6 +185,16 @@ class PreferencesRepository(private val context: Context) {
     suspend fun savePlayerStep4Mode(mode: String) {
         val clean = if (mode in setOf("none", "recent", "frequent", "favorite", "category", "all")) mode else "all"
         context.iptvDataStore.edit { it[Keys.playerStep4Mode] = clean }
+    }
+
+    suspend fun loadPlayerControlsTimeoutSeconds(): Int {
+        val raw = context.iptvDataStore.data.map { it[Keys.playerControlsTimeoutSeconds] ?: 10 }.first()
+        return if (raw in setOf(5, 8, 10, 15, 20, 30, 45, 60)) raw else 10
+    }
+
+    suspend fun savePlayerControlsTimeoutSeconds(seconds: Int) {
+        val clean = if (seconds in setOf(5, 8, 10, 15, 20, 30, 45, 60)) seconds else 10
+        context.iptvDataStore.edit { it[Keys.playerControlsTimeoutSeconds] = clean }
     }
 
     suspend fun loadShowHomeFavorites(): Boolean =
@@ -222,6 +239,24 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun saveDisabledBrandGroups(keys: Set<String>) {
         context.iptvDataStore.edit { it[Keys.disabledBrandGroups] = encodeStringList(keys.map { k -> k.lowercase() }) }
+    }
+
+    suspend fun loadDisabledCategories(): Set<String> {
+        val raw = context.iptvDataStore.data.map { it[Keys.disabledCategories] }.first() ?: return emptySet()
+        return decodeStringList(raw).map { it.lowercase() }.toSet()
+    }
+
+    suspend fun saveDisabledCategories(keys: Set<String>) {
+        context.iptvDataStore.edit { it[Keys.disabledCategories] = encodeStringList(keys.map { k -> k.lowercase() }) }
+    }
+
+    suspend fun loadSidebarPinned(): List<String> {
+        val raw = context.iptvDataStore.data.map { it[Keys.sidebarPinned] }.first() ?: return emptyList()
+        return decodeStringList(raw).distinct()
+    }
+
+    suspend fun saveSidebarPinned(items: List<String>) {
+        context.iptvDataStore.edit { it[Keys.sidebarPinned] = encodeStringList(items.distinct()) }
     }
 
     suspend fun loadErrorSkipSeconds(): Int {
@@ -325,16 +360,19 @@ class PreferencesRepository(private val context: Context) {
     suspend fun loadSelectedLanguages(): Set<String> {
         val prefs = context.iptvDataStore.data.first()
         val configured = prefs[Keys.languagesConfigured] ?: false
+        val v2 = prefs[Keys.languagesSentinelV2] ?: false
         val raw = prefs[Keys.selectedLanguages]
-        if (!configured && raw == null) return CatalogData.DEFAULT_SELECTED_LANGUAGES
-        if (raw == null) return CatalogData.DEFAULT_SELECTED_LANGUAGES
-        return decodeStringList(raw).toSet()
+        if (!configured || raw == null) return CatalogData.DEFAULT_SELECTED_LANGUAGES
+        val decoded = decodeStringList(raw).toSet()
+        if (!v2 && decoded.isEmpty()) return setOf(CatalogData.ALL_LANGUAGES_SENTINEL)
+        return decoded
     }
 
     suspend fun saveSelectedLanguages(langs: Set<String>) {
         context.iptvDataStore.edit {
             it[Keys.selectedLanguages] = encodeStringList(langs.toList())
             it[Keys.languagesConfigured] = true
+            it[Keys.languagesSentinelV2] = true
         }
     }
 

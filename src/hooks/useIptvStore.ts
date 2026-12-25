@@ -1,12 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ALL_LANGUAGES_SENTINEL,
   DEFAULT_PLAYLISTS,
   MAX_RECENT_DISPLAY,
   dedupeChannels,
+  extractPlaylistLinks,
+  getAvailableCategories,
   getAvailableLanguages,
   inferChannelLanguage,
   isValidHttpUrl,
   makeChannelId,
+  normalizeStreamUrl,
   sha256Hex,
 } from '../data/defaultPlaylists';
 import type {
@@ -34,6 +38,7 @@ const STORAGE = {
   hidden: 'iptv_hidden_ids_v1',
   languages: 'iptv_selected_languages_v1',
   languagesConfigured: 'iptv_selected_languages_configured_v1',
+  languagesSentinelV2: 'iptv_selected_languages_v2',
   epg: 'cinemahub_iptv_epg_v1',
   scanMode: 'iptv_scan_mode_v1',
   scanIntervalDays: 'iptv_scan_interval_days_v1',
@@ -43,12 +48,15 @@ const STORAGE = {
   playerStep2Mode: 'iptv_player_step2_mode_v1',
   playerStep3Mode: 'iptv_player_step3_mode_v1',
   playerStep4Mode: 'iptv_player_step4_mode_v1',
+  playerControlsTimeoutSeconds: 'iptv_player_controls_timeout_sec_v1',
   showHomeFavorites: 'iptv_show_home_favorites_v1',
   showHomeFrequent: 'iptv_show_home_frequent_v1',
   showHomeRecent: 'iptv_show_home_recent_v1',
   showHomeCategories: 'iptv_show_home_categories_v1',
   customBrandRowsEnabled: 'iptv_custom_brand_rows_enabled_v1',
   disabledBrandGroups: 'iptv_disabled_brand_groups_v1',
+  disabledCategories: 'iptv_disabled_categories_v1',
+  sidebarPinned: 'iptv_sidebar_pinned_v1',
   errorSkipSeconds: 'iptv_error_skip_seconds_v1',
   showSkipNowButton: 'iptv_show_skip_now_btn_v1',
   showStayHereButton: 'iptv_show_stay_here_btn_v1',
@@ -162,7 +170,12 @@ export function useIptvStore() {
   const [selectedLanguages, setSelectedLanguages] = useState<string[]>(() => {
     const configured = readJson<boolean>(STORAGE.languagesConfigured, false);
     if (!configured) return ['Bangla', 'Hindi'];
-    return readJson<string[]>(STORAGE.languages, ['Bangla', 'Hindi']);
+    const saved = readJson<string[]>(STORAGE.languages, ['Bangla', 'Hindi']);
+    const v2 = readJson<boolean>(STORAGE.languagesSentinelV2, false);
+    if (!v2 && Array.isArray(saved) && saved.length === 0) {
+      return [ALL_LANGUAGES_SENTINEL];
+    }
+    return Array.isArray(saved) ? saved : ['Bangla', 'Hindi'];
   });
   const [epgMap, setEpgMap] = useState<EpgMap>(() =>
     readJson<EpgMap>(STORAGE.epg, {})
@@ -186,7 +199,7 @@ export function useIptvStore() {
   }, []);
   const [thumbnailSize, setThumbnailSize] = useState<ThumbnailSize>(() => {
     const saved = readJson<string>(STORAGE.thumbnailSize, 'medium');
-    return saved === 'small' ? 'small' : 'medium';
+    return saved === 'small' || saved === 'large' ? saved : 'medium';
   });
   const [maxLatencyMs, setMaxLatencyMs] = useState<MaxLatencyOption>(() => {
     const saved = readJson<number>(STORAGE.maxLatency, 0);
@@ -208,6 +221,14 @@ export function useIptvStore() {
       ? (saved as PlayerStepMode)
       : 'all';
   });
+  const [playerControlsTimeoutSeconds, setPlayerControlsTimeoutSecondsState] = useState<number>(() => {
+    const saved = readJson<number>(STORAGE.playerControlsTimeoutSeconds, 10);
+    return [5, 8, 10, 15, 20, 30, 45, 60].includes(saved) ? saved : 10;
+  });
+  const setPlayerControlsTimeoutSeconds = useCallback((sec: number) => {
+    const clean = [5, 8, 10, 15, 20, 30, 45, 60].includes(sec) ? sec : 10;
+    setPlayerControlsTimeoutSecondsState(clean);
+  }, []);
   const [showHomeFavorites, setShowHomeFavorites] = useState<boolean>(() =>
     readJson<boolean>(STORAGE.showHomeFavorites, true)
   );
@@ -236,6 +257,32 @@ export function useIptvStore() {
   }, []);
   const enableAllBrandGroups = useCallback(() => {
     setDisabledBrandGroups([]);
+  }, []);
+  const [disabledCategories, setDisabledCategories] = useState<string[]>(() => {
+    const saved = readJson<string[]>(STORAGE.disabledCategories, []);
+    return Array.isArray(saved) ? saved.filter((s) => typeof s === 'string') : [];
+  });
+  const toggleCategoryEnabled = useCallback((catName: string) => {
+    const normalized = catName.trim().toLowerCase() || 'other';
+    setDisabledCategories((prev) =>
+      prev.includes(normalized) ? prev.filter((k) => k !== normalized) : [...prev, normalized]
+    );
+  }, []);
+  const enableAllCategories = useCallback(() => {
+    setDisabledCategories([]);
+  }, []);
+  const [sidebarPinned, setSidebarPinned] = useState<string[]>(() => {
+    const saved = readJson<string[]>(STORAGE.sidebarPinned, []);
+    return Array.isArray(saved) ? saved.filter((s) => typeof s === 'string' && s.length > 0) : [];
+  });
+  const toggleSidebarPinned = useCallback((token: string) => {
+    if (!token) return;
+    setSidebarPinned((prev) =>
+      prev.includes(token) ? prev.filter((k) => k !== token) : [...prev, token]
+    );
+  }, []);
+  const clearSidebarPinned = useCallback(() => {
+    setSidebarPinned([]);
   }, []);
   const [errorSkipSeconds, setErrorSkipSecondsState] = useState<number>(() => {
     const saved = readJson<number>(STORAGE.errorSkipSeconds, 3);
@@ -398,12 +445,18 @@ export function useIptvStore() {
   useEffect(() => writeJson(STORAGE.playerStep2Mode, playerStep2Mode), [playerStep2Mode]);
   useEffect(() => writeJson(STORAGE.playerStep3Mode, playerStep3Mode), [playerStep3Mode]);
   useEffect(() => writeJson(STORAGE.playerStep4Mode, playerStep4Mode), [playerStep4Mode]);
+  useEffect(
+    () => writeJson(STORAGE.playerControlsTimeoutSeconds, playerControlsTimeoutSeconds),
+    [playerControlsTimeoutSeconds]
+  );
   useEffect(() => writeJson(STORAGE.showHomeFavorites, showHomeFavorites), [showHomeFavorites]);
   useEffect(() => writeJson(STORAGE.showHomeFrequent, showHomeFrequent), [showHomeFrequent]);
   useEffect(() => writeJson(STORAGE.showHomeRecent, showHomeRecent), [showHomeRecent]);
   useEffect(() => writeJson(STORAGE.showHomeCategories, showHomeCategories), [showHomeCategories]);
   useEffect(() => writeJson(STORAGE.customBrandRowsEnabled, customBrandRowsEnabled), [customBrandRowsEnabled]);
   useEffect(() => writeJson(STORAGE.disabledBrandGroups, disabledBrandGroups), [disabledBrandGroups]);
+  useEffect(() => writeJson(STORAGE.disabledCategories, disabledCategories), [disabledCategories]);
+  useEffect(() => writeJson(STORAGE.sidebarPinned, sidebarPinned), [sidebarPinned]);
   useEffect(() => writeJson(STORAGE.errorSkipSeconds, errorSkipSeconds), [errorSkipSeconds]);
   useEffect(() => writeJson(STORAGE.showSkipNowButton, showSkipNowButton), [showSkipNowButton]);
   useEffect(() => writeJson(STORAGE.showStayHereButton, showStayHereButton), [showStayHereButton]);
@@ -815,33 +868,212 @@ export function useIptvStore() {
     async (
       scope: PlaylistScope,
       payload: { name: string; url: string; epgUrl?: string }
-    ): Promise<{ ok: boolean; error?: string }> => {
-      const url = payload.url.trim();
-      if (!isValidHttpUrl(url)) {
-        return { ok: false, error: 'Enter a valid http:// or https:// playlist link.' };
+    ): Promise<{ ok: boolean; error?: string; addedCount?: number; skippedCount?: number }> => {
+      const extracted = extractPlaylistLinks(payload.url, payload.name);
+      if (extracted.length === 0) {
+        return { ok: false, error: 'Enter one or more valid http:// or https:// playlist links.' };
       }
-      const newPl: IptvPlaylist = {
-        id: `pl-${scope}-${Date.now()}`,
-        name: payload.name.trim() || 'Custom Playlist',
-        url,
-        sourceType: 'url',
-        scope,
-        enabled: true,
-        epgUrl: payload.epgUrl?.trim() && isValidHttpUrl(payload.epgUrl.trim()) ? payload.epgUrl.trim() : undefined,
-        detectedEpgUrls: [],
-        channelCount: 0,
-        workingCount: 0,
-        offlineCount: 0,
-        restrictedCount: 0,
-      };
+
       const setter = scope === 'incognito' ? setIncPlaylists : setPlaylists;
       const current = scope === 'incognito' ? incPlaylists : playlists;
-      const next = [newPl, ...current];
+      const existingUrlSet = new Set(
+        current
+          .filter((p) => p.sourceType === 'url' && p.url)
+          .map((p) => normalizeStreamUrl(p.url))
+      );
+
+      const epgUrlClean =
+        payload.epgUrl?.trim() && isValidHttpUrl(payload.epgUrl.trim())
+          ? payload.epgUrl.trim()
+          : undefined;
+      const now = Date.now();
+      const newPlaylists: IptvPlaylist[] = [];
+      let skippedCount = 0;
+
+      for (const item of extracted) {
+        const norm = normalizeStreamUrl(item.url);
+        if (existingUrlSet.has(norm)) {
+          skippedCount++;
+          continue;
+        }
+        existingUrlSet.add(norm);
+        const idx = newPlaylists.length;
+        newPlaylists.push({
+          id: `pl-${scope}-${now}-${idx}`,
+          name: item.name || `Custom Playlist ${idx + 1}`,
+          url: item.url,
+          sourceType: 'url',
+          scope,
+          enabled: true,
+          epgUrl: epgUrlClean,
+          detectedEpgUrls: [],
+          channelCount: 0,
+          workingCount: 0,
+          offlineCount: 0,
+          restrictedCount: 0,
+        });
+      }
+
+      if (newPlaylists.length === 0) {
+        return {
+          ok: false,
+          error: 'All pasted playlist links are already in your playlist list.',
+        };
+      }
+
+      const next = [...newPlaylists, ...current];
       setter(next);
-      void scanScopePlaylists(scope, next, new Set([newPl.id]));
-      return { ok: true };
+      void scanScopePlaylists(
+        scope,
+        next,
+        new Set(newPlaylists.map((p) => p.id))
+      );
+      return { ok: true, addedCount: newPlaylists.length, skippedCount };
     },
     [incPlaylists, playlists, scanScopePlaylists]
+  );
+
+  const addPlaylistFiles = useCallback(
+    async (
+      scope: PlaylistScope,
+      items: Array<{ name: string; fileName: string; rawText: string; epgUrl?: string }>
+    ): Promise<{
+      ok: boolean;
+      error?: string;
+      count?: number;
+      filesAdded?: number;
+      failedFiles?: string[];
+    }> => {
+      if (items.length === 0) {
+        return { ok: false, error: 'Select one or more playlist files.' };
+      }
+      const now = Date.now();
+      const parsedEntries = await Promise.all(
+        items.map(async (payload, idx) => {
+          try {
+            const res = await fetch('/api/parse-m3u', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ rawText: payload.rawText }),
+            });
+            const data = (await res.json()) as {
+              channels?: RawParsedChannel[];
+              epgUrls?: string[];
+              error?: string;
+            };
+            if (!res.ok || !Array.isArray(data.channels) || data.channels.length === 0) {
+              return { ok: false as const, fileName: payload.fileName, error: data.error };
+            }
+            const plId = `pl-${scope}-file-${now}-${idx}`;
+            const defaultName = payload.fileName.replace(/\.(m3u8?|txt)$/i, '') || 'Uploaded Playlist';
+            const custom = payload.name.trim();
+            const plName =
+              items.length === 1
+                ? custom || defaultName
+                : custom
+                ? `${custom} · ${defaultName}`
+                : defaultName;
+            const epgUrlClean =
+              payload.epgUrl?.trim() && isValidHttpUrl(payload.epgUrl.trim())
+                ? payload.epgUrl.trim()
+                : undefined;
+            const playlist: IptvPlaylist = {
+              id: plId,
+              name: plName,
+              url: '',
+              sourceType: 'file',
+              fileName: payload.fileName,
+              scope,
+              enabled: true,
+              epgUrl: epgUrlClean,
+              detectedEpgUrls: data.epgUrls ?? [],
+              lastScannedAt: now,
+              channelCount: data.channels.length,
+              workingCount: 0,
+              offlineCount: 0,
+              restrictedCount: 0,
+            };
+            const mapped: IptvChannel[] = data.channels.map((raw) => ({
+              id: makeChannelId(plId, raw.streamUrl, raw.name),
+              playlistId: plId,
+              playlistName: plName,
+              scope,
+              name: raw.name,
+              category: raw.category || 'General',
+              logoUrl: raw.logoUrl,
+              tvgId: raw.tvgId,
+              tvgName: raw.tvgName,
+              language: raw.language,
+              country: raw.country,
+              streamUrl: raw.streamUrl,
+              httpReferrer: raw.httpReferrer,
+              userAgent: raw.userAgent,
+              status: 'untested',
+              latencyMs: null,
+            }));
+            return { ok: true as const, playlist, mapped };
+          } catch {
+            return { ok: false as const, fileName: payload.fileName, error: 'Failed to read playlist file.' };
+          }
+        })
+      );
+
+      const validPlaylists: IptvPlaylist[] = [];
+      const allMapped: IptvChannel[] = [];
+      const failedFiles: string[] = [];
+      const epgUrlsToFetch: string[] = [];
+
+      for (const entry of parsedEntries) {
+        if (!entry.ok) {
+          failedFiles.push(entry.fileName);
+          continue;
+        }
+        validPlaylists.push(entry.playlist);
+        allMapped.push(...entry.mapped);
+        if (entry.playlist.epgUrl) epgUrlsToFetch.push(entry.playlist.epgUrl);
+        if (entry.playlist.detectedEpgUrls.length) {
+          epgUrlsToFetch.push(...entry.playlist.detectedEpgUrls);
+        }
+      }
+
+      if (validPlaylists.length === 0) {
+        return {
+          ok: false,
+          error:
+            items.length === 1
+              ? 'No valid IPTV stream URLs found in this file.'
+              : 'No valid IPTV stream URLs found in the selected files.',
+        };
+      }
+
+      if (scope === 'incognito') {
+        setIncPlaylists((prev) => [...validPlaylists, ...prev]);
+        setIncChannels((prev) => [...prev, ...allMapped]);
+        if (epgUrlsToFetch.length > 0) {
+          void fetchEpgUrls(epgUrlsToFetch, 'incognito');
+        }
+        void probeChannels(allMapped, 'incognito', setIncScanProgress).then(() =>
+          setIncScanProgress(IDLE_PROGRESS)
+        );
+      } else {
+        setPlaylists((prev) => [...validPlaylists, ...prev]);
+        setChannels((prev) => [...prev, ...allMapped]);
+        if (epgUrlsToFetch.length > 0) {
+          void fetchEpgUrls(epgUrlsToFetch, 'standard');
+        }
+        void probeChannels(allMapped, 'standard', setScanProgress).then(() =>
+          setScanProgress(IDLE_PROGRESS)
+        );
+      }
+
+      return {
+        ok: true,
+        count: allMapped.length,
+        filesAdded: validPlaylists.length,
+        failedFiles,
+      };
+    },
+    [fetchEpgUrls, probeChannels]
   );
 
   const addPlaylistFile = useCallback(
@@ -849,82 +1081,10 @@ export function useIptvStore() {
       scope: PlaylistScope,
       payload: { name: string; fileName: string; rawText: string; epgUrl?: string }
     ): Promise<{ ok: boolean; error?: string; count?: number }> => {
-      try {
-        const res = await fetch('/api/parse-m3u', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ rawText: payload.rawText }),
-        });
-        const data = (await res.json()) as {
-          channels?: RawParsedChannel[];
-          epgUrls?: string[];
-          error?: string;
-        };
-        if (!res.ok || !Array.isArray(data.channels) || data.channels.length === 0) {
-          return { ok: false, error: data.error ?? 'No valid IPTV stream URLs found in this file.' };
-        }
-        const plId = `pl-${scope}-file-${Date.now()}`;
-        const plName = payload.name.trim() || payload.fileName.replace(/\.(m3u8?|txt)$/i, '') || 'Uploaded Playlist';
-        const newPl: IptvPlaylist = {
-          id: plId,
-          name: plName,
-          url: '',
-          sourceType: 'file',
-          fileName: payload.fileName,
-          scope,
-          enabled: true,
-          epgUrl: payload.epgUrl?.trim() && isValidHttpUrl(payload.epgUrl.trim()) ? payload.epgUrl.trim() : undefined,
-          detectedEpgUrls: data.epgUrls ?? [],
-          lastScannedAt: Date.now(),
-          channelCount: data.channels.length,
-          workingCount: 0,
-          offlineCount: 0,
-          restrictedCount: 0,
-        };
-        const mapped: IptvChannel[] = data.channels.map((raw) => ({
-          id: makeChannelId(plId, raw.streamUrl, raw.name),
-          playlistId: plId,
-          playlistName: plName,
-          scope,
-          name: raw.name,
-          category: raw.category || 'General',
-          logoUrl: raw.logoUrl,
-          tvgId: raw.tvgId,
-          tvgName: raw.tvgName,
-          language: raw.language,
-          country: raw.country,
-          streamUrl: raw.streamUrl,
-          httpReferrer: raw.httpReferrer,
-          userAgent: raw.userAgent,
-          status: 'untested',
-          latencyMs: null,
-        }));
-
-        if (scope === 'incognito') {
-          setIncPlaylists((prev) => [newPl, ...prev]);
-          setIncChannels((prev) => [...prev, ...mapped]);
-          if (newPl.epgUrl || newPl.detectedEpgUrls.length) {
-            void fetchEpgUrls([newPl.epgUrl ?? '', ...newPl.detectedEpgUrls].filter(Boolean), 'incognito');
-          }
-          void probeChannels(mapped, 'incognito', setIncScanProgress).then(() =>
-            setIncScanProgress(IDLE_PROGRESS)
-          );
-        } else {
-          setPlaylists((prev) => [newPl, ...prev]);
-          setChannels((prev) => [...prev, ...mapped]);
-          if (newPl.epgUrl || newPl.detectedEpgUrls.length) {
-            void fetchEpgUrls([newPl.epgUrl ?? '', ...newPl.detectedEpgUrls].filter(Boolean), 'standard');
-          }
-          void probeChannels(mapped, 'standard', setScanProgress).then(() =>
-            setScanProgress(IDLE_PROGRESS)
-          );
-        }
-        return { ok: true, count: mapped.length };
-      } catch {
-        return { ok: false, error: 'Failed to read playlist file.' };
-      }
+      const res = await addPlaylistFiles(scope, [payload]);
+      return { ok: res.ok, error: res.error, count: res.count };
     },
-    [fetchEpgUrls, probeChannels]
+    [addPlaylistFiles]
   );
 
   const updatePlaylist = useCallback(
@@ -1092,13 +1252,24 @@ export function useIptvStore() {
 
   const toggleLanguage = useCallback((lang: string) => {
     writeJson(STORAGE.languagesConfigured, true);
-    setSelectedLanguages((prev) =>
-      prev.includes(lang) ? prev.filter((l) => l !== lang) : [...prev, lang]
-    );
+    writeJson(STORAGE.languagesSentinelV2, true);
+    setSelectedLanguages((prev) => {
+      if (prev.includes(ALL_LANGUAGES_SENTINEL)) {
+        return [lang];
+      }
+      return prev.includes(lang) ? prev.filter((l) => l !== lang) : [...prev, lang];
+    });
   }, []);
 
   const clearLanguages = useCallback(() => {
     writeJson(STORAGE.languagesConfigured, true);
+    writeJson(STORAGE.languagesSentinelV2, true);
+    setSelectedLanguages([ALL_LANGUAGES_SENTINEL]);
+  }, []);
+
+  const turnAllLanguagesOff = useCallback(() => {
+    writeJson(STORAGE.languagesConfigured, true);
+    writeJson(STORAGE.languagesSentinelV2, true);
     setSelectedLanguages([]);
   }, []);
 
@@ -1205,34 +1376,127 @@ export function useIptvStore() {
   const hiddenSet = useMemo(() => new Set(hiddenIds), [hiddenIds]);
   const incHiddenSet = useMemo(() => new Set(incHiddenIds), [incHiddenIds]);
   const selectedLangSet = useMemo(() => new Set(selectedLanguages), [selectedLanguages]);
+  const disabledCategorySet = useMemo(
+    () => new Set(disabledCategories.map((c) => c.trim().toLowerCase())),
+    [disabledCategories]
+  );
 
-  const allWorkingStandard = useMemo(
-    () =>
-      channels
-        .filter((c) => c.status === 'working' && !hiddenSet.has(c.id))
-        .sort((a, b) => (a.latencyMs ?? 99999) - (b.latencyMs ?? 99999)),
+  const visibleStandard = useMemo(
+    () => channels.filter((c) => !hiddenSet.has(c.id)),
     [channels, hiddenSet]
   );
 
-  const availableLanguages = useMemo(
-    () => getAvailableLanguages(channels.filter((c) => !hiddenSet.has(c.id))),
-    [channels, hiddenSet]
+  const allWorkingStandard = useMemo(
+    () =>
+      visibleStandard
+        .filter((c) => c.status === 'working')
+        .sort((a, b) => (a.latencyMs ?? 99999) - (b.latencyMs ?? 99999)),
+    [visibleStandard]
+  );
+
+  const catalogPool = useMemo(
+    () => (allWorkingStandard.length > 0 ? allWorkingStandard : visibleStandard),
+    [allWorkingStandard, visibleStandard]
+  );
+
+  const isAllLanguagesSelected = useMemo(
+    () => selectedLangSet.has(ALL_LANGUAGES_SENTINEL),
+    [selectedLangSet]
   );
 
   const matchesLanguage = useCallback(
     (ch: IptvChannel) => {
-      if (selectedLangSet.size === 0) return true;
+      if (selectedLangSet.has(ALL_LANGUAGES_SENTINEL)) return true;
+      if (selectedLangSet.size === 0) return false;
       return selectedLangSet.has(inferChannelLanguage(ch));
     },
     [selectedLangSet]
   );
 
-  const workingChannels = useMemo(
-    () => allWorkingStandard.filter(matchesLanguage),
-    [allWorkingStandard, matchesLanguage]
+  const matchesCategoryFilter = useCallback(
+    (ch: IptvChannel) => {
+      if (disabledCategorySet.size === 0) return true;
+      const key = (ch.category || '').trim().toLowerCase() || 'other';
+      return !disabledCategorySet.has(key);
+    },
+    [disabledCategorySet]
   );
 
-  const filteredOutByLanguage = Math.max(0, allWorkingStandard.length - workingChannels.length);
+  const baseLanguages = useMemo(() => getAvailableLanguages(catalogPool), [catalogPool]);
+  const baseCategories = useMemo(() => getAvailableCategories(catalogPool), [catalogPool]);
+
+  const disableAllCategories = useCallback(() => {
+    const allKeys = Array.from(
+      new Set(baseCategories.map((c) => c.name.trim().toLowerCase() || 'other'))
+    );
+    setDisabledCategories(allKeys);
+  }, [baseCategories]);
+
+  // Language counts reflect active Categories (drop to 0 if all categories are OFF)
+  const categoryFilteredCatalog = useMemo(
+    () => catalogPool.filter(matchesCategoryFilter),
+    [catalogPool, matchesCategoryFilter]
+  );
+
+  const availableLanguages = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const ch of categoryFilteredCatalog) {
+      const lang = inferChannelLanguage(ch);
+      counts.set(lang, (counts.get(lang) ?? 0) + 1);
+    }
+    return baseLanguages
+      .map((item) => ({ name: item.name, count: counts.get(item.name) ?? 0 }))
+      .sort((a, b) => {
+        if (a.name === 'Other') return 1;
+        if (b.name === 'Other') return -1;
+        if (b.count !== a.count) return b.count - a.count;
+        return a.name.localeCompare(b.name);
+      });
+  }, [baseLanguages, categoryFilteredCatalog]);
+
+  // Category counts reflect active Languages (drop to 0 if all languages are OFF)
+  const languageFilteredCatalog = useMemo(
+    () => catalogPool.filter(matchesLanguage),
+    [catalogPool, matchesLanguage]
+  );
+
+  const availableCategories = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const ch of languageFilteredCatalog) {
+      const key = (ch.category || '').trim().toLowerCase() || 'other';
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    return baseCategories
+      .map((item) => {
+        const key = item.name.trim().toLowerCase() || 'other';
+        return { name: item.name, count: counts.get(key) ?? 0 };
+      })
+      .sort((a, b) => {
+        if (a.name.toLowerCase() === 'other') return 1;
+        if (b.name.toLowerCase() === 'other') return -1;
+        if (b.count !== a.count) return b.count - a.count;
+        return a.name.localeCompare(b.name);
+      });
+  }, [baseCategories, languageFilteredCatalog]);
+
+  const otherLanguageBreakdown = useMemo(() => {
+    const pool = categoryFilteredCatalog.filter((c) => inferChannelLanguage(c) === 'Other');
+    return getAvailableCategories(pool).slice(0, 6);
+  }, [categoryFilteredCatalog]);
+
+  const workingChannels = useMemo(
+    () => allWorkingStandard.filter((c) => matchesLanguage(c) && matchesCategoryFilter(c)),
+    [allWorkingStandard, matchesCategoryFilter, matchesLanguage]
+  );
+
+  const filteredOutByLanguage = useMemo(
+    () => allWorkingStandard.filter((c) => !matchesLanguage(c)).length,
+    [allWorkingStandard, matchesLanguage]
+  );
+  const filteredOutByCategory = useMemo(
+    () => allWorkingStandard.filter((c) => matchesLanguage(c) && !matchesCategoryFilter(c)).length,
+    [allWorkingStandard, matchesCategoryFilter, matchesLanguage]
+  );
 
   const nonWorkingChannels = useMemo(
     () => channels.filter((c) => c.status !== 'working'),
@@ -1266,9 +1530,13 @@ export function useIptvStore() {
       .map(([id]) => byId.get(id))
       .filter(
         (c): c is IptvChannel =>
-          c !== undefined && c.status === 'working' && !hiddenSet.has(c.id) && matchesLanguage(c)
+          c !== undefined &&
+          c.status === 'working' &&
+          !hiddenSet.has(c.id) &&
+          matchesLanguage(c) &&
+          matchesCategoryFilter(c)
       );
-  }, [channels, hiddenSet, matchesLanguage, watchCounts]);
+  }, [channels, hiddenSet, matchesCategoryFilter, matchesLanguage, watchCounts]);
 
   const incWorkingChannels = useMemo(
     () =>
@@ -1309,8 +1577,19 @@ export function useIptvStore() {
     watchCounts,
     frequentChannels,
     selectedLanguages,
+    isAllLanguagesSelected,
     availableLanguages,
+    otherLanguageBreakdown,
+    availableCategories,
+    disabledCategories,
+    toggleCategoryEnabled,
+    enableAllCategories,
+    disableAllCategories,
+    sidebarPinned,
+    toggleSidebarPinned,
+    clearSidebarPinned,
     filteredOutByLanguage,
+    filteredOutByCategory,
     epgMap,
     scanProgress,
     scanMode,
@@ -1328,6 +1607,8 @@ export function useIptvStore() {
     setPlayerStep3Mode,
     playerStep4Mode,
     setPlayerStep4Mode,
+    playerControlsTimeoutSeconds,
+    setPlayerControlsTimeoutSeconds,
     showHomeFavorites,
     setShowHomeFavorites,
     showHomeFrequent,
@@ -1382,6 +1663,7 @@ export function useIptvStore() {
     cancelScan,
     addPlaylistUrl,
     addPlaylistFile,
+    addPlaylistFiles,
     updatePlaylist,
     deletePlaylist,
     retestSingleChannel,
@@ -1394,6 +1676,7 @@ export function useIptvStore() {
     restoreAllHidden,
     toggleLanguage,
     clearLanguages,
+    turnAllLanguagesOff,
     refreshAllEpg,
     resetDefaultPlaylists,
   };

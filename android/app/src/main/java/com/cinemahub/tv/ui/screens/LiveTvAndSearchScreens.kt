@@ -14,7 +14,9 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -54,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.tv.material3.Text
+import com.cinemahub.tv.data.CatalogData
 import com.cinemahub.tv.data.ChannelStatus
 import com.cinemahub.tv.data.EpgProgram
 import com.cinemahub.tv.data.IptvChannel
@@ -72,6 +75,7 @@ internal fun TvTextField(
     placeholder: String,
     modifier: Modifier = Modifier,
     password: Boolean = false,
+    singleLine: Boolean = true,
     imeAction: ImeAction = ImeAction.Done,
     focusRequester: FocusRequester = remember { FocusRequester() },
     accent: Color = CinemaRed,
@@ -168,7 +172,7 @@ internal fun TvTextField(
                 },
                 fontSize = 13.5.sp,
                 fontWeight = if (focused) FontWeight.Medium else FontWeight.Normal,
-                maxLines = 1,
+                maxLines = if (singleLine) 1 else 4,
                 overflow = TextOverflow.Ellipsis
             )
         }
@@ -177,7 +181,8 @@ internal fun TvTextField(
         BasicTextField(
             value = value,
             onValueChange = onValueChange,
-            singleLine = true,
+            singleLine = singleLine,
+            maxLines = if (singleLine) 1 else 5,
             textStyle = TextStyle(
                 color = Color.White,
                 fontSize = 14.sp,
@@ -185,7 +190,7 @@ internal fun TvTextField(
             ),
             cursorBrush = SolidColor(Color.White),
             visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
-            keyboardOptions = KeyboardOptions(imeAction = imeAction),
+            keyboardOptions = KeyboardOptions(imeAction = if (singleLine) imeAction else ImeAction.Default),
             keyboardActions = KeyboardActions(
                 onSearch = {
                     keyboardController?.hide()
@@ -294,7 +299,8 @@ fun PlaylistsIptvScreen(
     onWatchChannel: (IptvChannel) -> Unit,
     onToggleFavorite: (String) -> Unit,
     onUnhideChannel: (String) -> Unit = {},
-    profileLabel: String = "Profile 2"
+    profileLabel: String = "Profile 2",
+    embeddedInProfile: Boolean = false
 ) {
     val isInc = scope == PlaylistScope.INCOGNITO
     val accent = if (isInc) IncognitoAccent else CinemaRed
@@ -369,7 +375,12 @@ fun PlaylistsIptvScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 24.dp, end = 28.dp, top = 18.dp, bottom = 28.dp),
+        contentPadding = PaddingValues(
+            start = 24.dp,
+            end = 28.dp,
+            top = if (embeddedInProfile) 8.dp else 18.dp,
+            bottom = 28.dp
+        ),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
@@ -403,7 +414,7 @@ fun PlaylistsIptvScreen(
                         onClick = { showAddForm = !showAddForm },
                         modifier = Modifier.focusRequester(addLinkFocus)
                     )
-                    TvActionButton(label = "Import File", onClick = onPickFile)
+                    TvActionButton(label = "Import Files", onClick = onPickFile)
                     if (scanProgress.active) {
                         TvActionButton(label = "Stop", onClick = onCancelScan)
                     } else {
@@ -427,6 +438,9 @@ fun PlaylistsIptvScreen(
 
         if (showAddForm) {
             item {
+                val detectedLinks = remember(newUrl, newName) {
+                    CatalogData.extractPlaylistLinks(newUrl, newName)
+                }
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -436,20 +450,53 @@ fun PlaylistsIptvScreen(
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text(text = "Add M3U Playlist Link", color = CinemaText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Add M3U Playlist Links",
+                            color = CinemaText,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        if (newUrl.isNotBlank()) {
+                            Text(
+                                text = if (detectedLinks.isNotEmpty()) {
+                                    "Detected ${detectedLinks.size} link${if (detectedLinks.size == 1) "" else "s"}"
+                                } else {
+                                    "No valid http/https links detected yet"
+                                },
+                                color = if (detectedLinks.isNotEmpty()) Color(0xFF6EE7B7) else Color(0xFFFCD34D),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        TvTextField(value = newName, onValueChange = { newName = it }, placeholder = "Playlist name", modifier = Modifier.weight(1f))
+                        TvTextField(value = newName, onValueChange = { newName = it }, placeholder = "Playlist name (optional)", modifier = Modifier.weight(1f))
                         TvTextField(value = newEpg, onValueChange = { newEpg = it }, placeholder = "EPG XML URL (optional)", modifier = Modifier.weight(1f))
                     }
-                    TvTextField(value = newUrl, onValueChange = { newUrl = it }, placeholder = "https://.../playlist.m3u")
+                    TvTextField(
+                        value = newUrl,
+                        onValueChange = { newUrl = it },
+                        placeholder = "Paste 1 or more M3U links (one per line or separated by spaces)",
+                        singleLine = false
+                    )
+                    Text(
+                        text = "Paste multiple http:// or https:// links at once — all detected links will be added and scanned together.",
+                        color = CinemaMuted,
+                        fontSize = 11.sp
+                    )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TvActionButton(
-                            label = "Save & Scan",
+                            label = if (detectedLinks.size > 1) "Save & Scan (${detectedLinks.size})" else "Save & Scan",
                             primary = true,
                             accent = accent,
                             onClick = {
-                                if (newUrl.isNotBlank()) {
-                                    onAddUrl(newName.ifBlank { "Custom Playlist" }, newUrl.trim(), newEpg.trim())
+                                if (detectedLinks.isNotEmpty()) {
+                                    onAddUrl(newName.trim(), newUrl, newEpg.trim())
                                     newName = ""
                                     newUrl = ""
                                     newEpg = ""
@@ -760,8 +807,17 @@ fun SearchIptvScreen(
     onToggleFavorite: (String) -> Unit
 ) {
     val isSmall = thumbnailSize == "small"
-    val colCount = if (isSmall) 4 else 3
-    val spacing = if (isSmall) 12.dp else 16.dp
+    val isLarge = thumbnailSize == "large"
+    val colCount = when {
+        isSmall -> 4
+        isLarge -> 2
+        else -> 3
+    }
+    val spacing = when {
+        isSmall -> 12.dp
+        isLarge -> 20.dp
+        else -> 16.dp
+    }
 
     val results = remember(query, workingChannels) {
         val q = query.trim().lowercase()
@@ -814,6 +870,7 @@ fun SearchIptvScreen(
                 isFavorite = favoriteIds.contains(ch.id),
                 epg = epg,
                 small = isSmall,
+                size = thumbnailSize,
                 onWatch = { onWatchChannel(ch) },
                 onToggleFavorite = { onToggleFavorite(ch.id) },
                 onLongPress = { onToggleFavorite(ch.id) }
@@ -858,7 +915,8 @@ fun IncognitoWorkspaceScreen(
     onRetestChannel: (IptvChannel) -> Unit,
     onWatchChannel: (IptvChannel) -> Unit,
     onToggleFavorite: (String) -> Unit,
-    onUnhideChannel: (String) -> Unit = {}
+    onUnhideChannel: (String) -> Unit = {},
+    onLockSidebarFocus: (Boolean) -> Unit = {}
 ) {
     var tab by remember { mutableStateOf("home") } // "home", "favorites", "playlists", "settings"
     var pinInput by remember { mutableStateOf("") }
@@ -920,6 +978,26 @@ fun IncognitoWorkspaceScreen(
         return
     }
 
+    val favChipFocus = remember { FocusRequester() }
+    val incCardRequesters = remember { HashMap<String, FocusRequester>() }
+    var incPendingRestoreId by remember { mutableStateOf<String?>(null) }
+    var incRestoreTick by remember { mutableStateOf(0) }
+
+    LaunchedEffect(incRestoreTick) {
+        if (incRestoreTick == 0) return@LaunchedEffect
+        val targetId = incPendingRestoreId
+        incPendingRestoreId = null
+        onLockSidebarFocus(true)
+        kotlinx.coroutines.delay(32)
+        val req = if (targetId != null) incCardRequesters[targetId] else null
+        val ok = req != null && runCatching { req.requestFocus() }.isSuccess
+        if (!ok) {
+            runCatching { favChipFocus.requestFocus() }
+        }
+        kotlinx.coroutines.delay(120)
+        onLockSidebarFocus(false)
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -928,44 +1006,129 @@ fun IncognitoWorkspaceScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 24.dp, vertical = 14.dp)
+                .padding(start = 24.dp, end = 28.dp, top = 14.dp, bottom = 6.dp)
                 .clip(RoundedCornerShape(12.dp))
                 .background(IncognitoSurface)
                 .border(1.dp, IncognitoAccent.copy(alpha = 0.3f), RoundedCornerShape(12.dp))
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
-                Text(text = profileName, color = CinemaText, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 12.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = profileName,
+                        color = CinemaText,
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(IncognitoAccent.copy(alpha = 0.16f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = "Separate",
+                            color = Color(0xFFA5B4FC),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
+                }
                 Text(
-                    text = "Separate profile · Kept apart from Home & search" +
-                        (if (daysRemaining != null) " · Auto-deletes in ${daysRemaining}d if unused" else ""),
+                    text = "Kept apart from Home & search" +
+                        (if (daysRemaining != null) " · Auto-deletes in ${daysRemaining}d" else ""),
                     color = CinemaMuted,
-                    fontSize = 11.sp
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TvFilterChip(
+                    label = "Working (${workingChannels.size})",
+                    selected = tab == "home",
+                    onClick = { tab = "home" },
+                    accent = IncognitoAccent
+                )
+                TvFilterChip(
+                    label = "Favorites (${favoriteChannels.size})",
+                    selected = tab == "favorites",
+                    onClick = { tab = "favorites" },
+                    accent = IncognitoAccent,
+                    modifier = Modifier.focusRequester(favChipFocus)
+                )
+                TvFilterChip(
+                    label = "Playlists (${playlists.size})",
+                    selected = tab == "playlists",
+                    onClick = { tab = "playlists" },
+                    accent = IncognitoAccent
+                )
+                TvFilterChip(
+                    label = "Profile Settings",
+                    selected = tab == "settings",
+                    onClick = { tab = "settings" },
+                    accent = IncognitoAccent
+                )
+                Box(
+                    modifier = Modifier
+                        .padding(horizontal = 4.dp)
+                        .width(1.dp)
+                        .height(20.dp)
+                        .background(Color.White.copy(alpha = 0.15f))
+                )
                 if (pinSet) {
-                    TvActionButton(label = "Lock", onClick = onLock)
+                    TvActionButton(label = "Lock", compact = true, onClick = onLock)
                 }
-                TvActionButton(label = "Switch to Main", primary = true, accent = IncognitoAccent, onClick = onExit)
+                TvActionButton(
+                    label = "Switch to Main",
+                    primary = true,
+                    compact = true,
+                    accent = IncognitoAccent,
+                    onClick = onExit
+                )
             }
         }
 
-        Row(
-            modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            TvFilterChip(label = "Working (${workingChannels.size})", selected = tab == "home", onClick = { tab = "home" }, accent = IncognitoAccent)
-            TvFilterChip(label = "Favorites (${favoriteChannels.size})", selected = tab == "favorites", onClick = { tab = "favorites" }, accent = IncognitoAccent)
-            TvFilterChip(label = "Playlists (${playlists.size})", selected = tab == "playlists", onClick = { tab = "playlists" }, accent = IncognitoAccent)
-            TvFilterChip(label = "Profile Settings", selected = tab == "settings", onClick = { tab = "settings" }, accent = IncognitoAccent)
+        if (scanProgress.active && tab != "playlists") {
+            Box(modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp)) {
+                ScanProgressBanner(
+                    label = scanProgress.label,
+                    checked = scanProgress.checked,
+                    total = scanProgress.total,
+                    accent = IncognitoAccent,
+                    onCancel = onCancelScan
+                )
+            }
         }
 
         val incIsSmall = thumbnailSize == "small"
-        val incCols = if (incIsSmall) 4 else 3
-        val incGap = if (incIsSmall) 12.dp else 16.dp
+        val incIsLarge = thumbnailSize == "large"
+        val incCols = when {
+            incIsSmall -> 4
+            incIsLarge -> 2
+            else -> 3
+        }
+        val incGap = when {
+            incIsSmall -> 12.dp
+            incIsLarge -> 20.dp
+            else -> 16.dp
+        }
 
         when (tab) {
             "home" -> {
@@ -980,7 +1143,7 @@ fun IncognitoWorkspaceScreen(
                         item(span = { GridItemSpan(incCols) }) {
                             EmptyNoticeCard(
                                 title = "No working channels in $profileName",
-                                message = "Add an M3U link or import a file inside $profileName Playlists.",
+                                message = "Add an M3U link or import file inside $profileName Playlists.",
                                 actionLabel = "Open Playlists",
                                 onAction = { tab = "playlists" }
                             )
@@ -995,6 +1158,7 @@ fun IncognitoWorkspaceScreen(
                                 isFavorite = favoriteIds.contains(ch.id),
                                 epg = epg,
                                 small = incIsSmall,
+                                size = thumbnailSize,
                                 incognito = true,
                                 onWatch = { onWatchChannel(ch) },
                                 onToggleFavorite = { onToggleFavorite(ch.id) },
@@ -1005,6 +1169,7 @@ fun IncognitoWorkspaceScreen(
                 }
             }
             "favorites" -> {
+                val incFavIdsSnapshot = favoriteChannels.map { it.id }
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(incCols),
                     modifier = Modifier.fillMaxSize(),
@@ -1024,15 +1189,32 @@ fun IncognitoWorkspaceScreen(
                             val epg = remember(ch.id, epgMap, nowTick) {
                                 com.cinemahub.tv.data.CatalogData.findEpgSnapshot(ch, epgMap, nowTick)
                             }
+                            val req = incCardRequesters.getOrPut(ch.id) { FocusRequester() }
                             YouTubeChannelCard(
                                 channel = ch,
                                 isFavorite = true,
                                 epg = epg,
                                 small = incIsSmall,
+                                size = thumbnailSize,
                                 incognito = true,
                                 onWatch = { onWatchChannel(ch) },
-                                onToggleFavorite = { onToggleFavorite(ch.id) },
-                                onLongPress = { onToggleFavorite(ch.id) }
+                                onToggleFavorite = {
+                                    onLockSidebarFocus(true)
+                                    val idx = incFavIdsSnapshot.indexOf(ch.id)
+                                    val neighbor = incFavIdsSnapshot.getOrNull(idx + 1) ?: incFavIdsSnapshot.getOrNull(idx - 1)
+                                    onToggleFavorite(ch.id)
+                                    incPendingRestoreId = neighbor
+                                    incRestoreTick++
+                                },
+                                onLongPress = {
+                                    onLockSidebarFocus(true)
+                                    val idx = incFavIdsSnapshot.indexOf(ch.id)
+                                    val neighbor = incFavIdsSnapshot.getOrNull(idx + 1) ?: incFavIdsSnapshot.getOrNull(idx - 1)
+                                    onToggleFavorite(ch.id)
+                                    incPendingRestoreId = neighbor
+                                    incRestoreTick++
+                                },
+                                modifier = Modifier.focusRequester(req)
                             )
                         }
                     }
@@ -1042,6 +1224,7 @@ fun IncognitoWorkspaceScreen(
                 PlaylistsIptvScreen(
                     scope = PlaylistScope.INCOGNITO,
                     profileLabel = profileName,
+                    embeddedInProfile = true,
                     playlists = playlists,
                     channels = channels,
                     hiddenChannels = hiddenChannels,

@@ -178,6 +178,85 @@ export function isValidHttpUrl(raw: string): boolean {
   }
 }
 
+function derivePlaylistNameFromUrl(url: string, fallbackIndex: number): string {
+  try {
+    const parsed = new URL(url);
+    const segments = parsed.pathname.split('/').filter(Boolean);
+    const rawLast = segments[segments.length - 1] ?? '';
+    const cleanedFile = decodeURIComponent(rawLast).replace(/\.(m3u8?|txt|php)$/i, '').trim();
+    const generic = /^(playlist|index|list|tv|iptv|channels?|live|get)$/i.test(cleanedFile);
+    const host = parsed.hostname.replace(/^www\./i, '');
+    if (cleanedFile && !generic && cleanedFile.length >= 2) {
+      return cleanedFile.replace(/[-_]+/g, ' ').slice(0, 40);
+    }
+    if (segments.length >= 2) {
+      const parent = decodeURIComponent(segments[segments.length - 2]).replace(/[-_]+/g, ' ').trim();
+      if (parent && parent.length >= 2 && !/^(main|master|raw|blob)$/i.test(parent)) {
+        return parent.slice(0, 40);
+      }
+    }
+    if (host) return host.slice(0, 40);
+  } catch {
+    // fallback below
+  }
+  return `Custom Playlist ${fallbackIndex}`;
+}
+
+export function extractPlaylistLinks(
+  rawText: string,
+  customBaseName?: string
+): Array<{ url: string; name: string }> {
+  const results: Array<{ url: string; name: string }> = [];
+  const seen = new Set<string>();
+  const urlRegex = /https?:\/\/[^\s,;'"<>]+/gi;
+  const lines = rawText.split(/\r?\n/);
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const matches = Array.from(trimmed.matchAll(urlRegex));
+    if (matches.length === 0) continue;
+
+    // Support optional "Name | https://..." or "Name, https://..." when one link is on the line
+    let inlineName = '';
+    if (matches.length === 1 && matches[0].index && matches[0].index > 0) {
+      const prefix = trimmed
+        .slice(0, matches[0].index)
+        .replace(/[|,:;\-\s]+$/, '')
+        .trim();
+      if (prefix && !/^https?$/i.test(prefix)) {
+        inlineName = prefix.slice(0, 40);
+      }
+    }
+
+    for (const match of matches) {
+      const cleaned = match[0].replace(/[)\],.;'">]+$/, '');
+      if (!isValidHttpUrl(cleaned)) continue;
+      const norm = normalizeStreamUrl(cleaned);
+      if (seen.has(norm)) continue;
+      seen.add(norm);
+      results.push({
+        url: cleaned,
+        name: inlineName || derivePlaylistNameFromUrl(cleaned, results.length + 1),
+      });
+    }
+  }
+
+  const base = customBaseName?.trim() ?? '';
+  if (base) {
+    if (results.length === 1) {
+      results[0] = { ...results[0], name: base };
+    } else if (results.length > 1) {
+      return results.map((item, idx) => ({
+        ...item,
+        name: `${base} (${idx + 1})`,
+      }));
+    }
+  }
+
+  return results;
+}
+
 export async function sha256Hex(text: string): Promise<string> {
   if (typeof crypto !== 'undefined' && crypto.subtle) {
     const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
@@ -366,36 +445,98 @@ export function rankRelatedChannels(
 export const MIN_CATEGORY_CHANNELS = 11; // Strictly more than 10 channels to be its own category; else "Other"
 export const MAX_RECENT_DISPLAY = 10;    // Show at most 10 recently watched channels
 
-export function buildDisplayCategories(channels: IptvChannel[]): {
+export function buildDisplayCategories(
+  channels: IptvChannel[],
+  brandGroups: BrandGroup[] = []
+): {
   categories: string[];
   categoryMap: Map<string, string>;
+  brandByChannelId: Map<string, string>;
 } {
+  const brandByChannelId = new Map<string, string>();
+  for (const group of brandGroups) {
+    for (const ch of group.channels) {
+      if (!brandByChannelId.has(ch.id)) {
+        brandByChannelId.set(ch.id, group.name);
+      }
+    }
+  }
+
+  const brandNameByLower = new Map<string, string>();
+  for (const group of brandGroups) {
+    brandNameByLower.set(group.name.toLowerCase(), group.name);
+  }
+
   const rawCounts = new Map<string, number>();
   for (const ch of channels) {
+    if (brandByChannelId.has(ch.id)) continue;
     const raw = (ch.category || '').trim() || 'Other';
     rawCounts.set(raw, (rawCounts.get(raw) ?? 0) + 1);
   }
+
   const categoryMap = new Map<string, string>();
   const displayCounts = new Map<string, number>();
+
+  for (const group of brandGroups) {
+    const count = channels.filter((c) => brandByChannelId.get(c.id) === group.name).length;
+    if (count > 0) {
+      displayCounts.set(group.name, (displayCounts.get(group.name) ?? 0) + count);
+    }
+  }
+
   for (const [cat, count] of rawCounts.entries()) {
-    const display =
-      count >= MIN_CATEGORY_CHANNELS && cat.toLowerCase() !== 'other' ? cat : 'Other';
+    const matchedBrand = brandNameByLower.get(cat.toLowerCase());
+    const display = matchedBrand
+      ? matchedBrand
+      : count >= MIN_CATEGORY_CHANNELS && cat.toLowerCase() !== 'other'
+      ? cat
+      : 'Other';
     categoryMap.set(cat, display);
     displayCounts.set(display, (displayCounts.get(display) ?? 0) + count);
   }
+
   const categories = Array.from(displayCounts.entries())
     .sort((a, b) => {
       if (a[0] === 'Other') return 1;
       if (b[0] === 'Other') return -1;
-      return b[1] - a[1];
+      if (b[1] !== a[1]) return b[1] - a[1];
+      return a[0].localeCompare(b[0]);
     })
     .map(([name]) => name);
-  return { categories, categoryMap };
+
+  return { categories, categoryMap, brandByChannelId };
 }
 
-export function getDisplayCategory(channel: IptvChannel, categoryMap: Map<string, string>): string {
+export function getDisplayCategory(
+  channel: IptvChannel,
+  categoryMap: Map<string, string>,
+  brandByChannelId?: Map<string, string>
+): string {
+  const brand = brandByChannelId?.get(channel.id);
+  if (brand) return brand;
   const raw = (channel.category || '').trim() || 'Other';
   return categoryMap.get(raw) ?? 'Other';
+}
+
+export function getAvailableCategories(
+  channels: IptvChannel[]
+): Array<{ name: string; count: number }> {
+  const counts = new Map<string, number>();
+  const canonicalName = new Map<string, string>();
+  for (const ch of channels) {
+    const raw = (ch.category || '').trim() || 'Other';
+    const key = raw.toLowerCase();
+    if (!canonicalName.has(key)) canonicalName.set(key, raw);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return Array.from(counts.entries())
+    .map(([key, count]) => ({ name: canonicalName.get(key) ?? key, count }))
+    .sort((a, b) => {
+      if (a.name.toLowerCase() === 'other') return 1;
+      if (b.name.toLowerCase() === 'other') return -1;
+      if (b.count !== a.count) return b.count - a.count;
+      return a.name.localeCompare(b.name);
+    });
 }
 
 export const MIN_BRAND_GROUP_CHANNELS = 6; // Strictly more than 5 channels sharing the same leading brand name
@@ -474,62 +615,136 @@ export function detectBrandGroups(channels: IptvChannel[]): BrandGroup[] {
 }
 
 const LANGUAGE_ALIASES: Array<[RegExp, string]> = [
-  [/\b(bn|ben|bengali|bangla|bdix|bangladesh)\b/i, 'Bangla'],
-  [/\b(hi|hin|hindi|bollywood|desi)\b/i, 'Hindi'],
-  [/\b(en|eng|english|usa|uk|british|american|hollywood)\b/i, 'English'],
+  [
+    /\b(bn|ben|bengali|bangla|bdix|bangladesh|bangladeshi|dhaka|kolkata|calcutta|somoy|ekattor|jamuna|boishakhi|banglavision|maasranga|deepto|ekushey|mohona|nagorik|duronto|bijoy|ananda|star jalsha|jalsha|zee bangla|colors bangla|sony aath|sun bangla|akaash aath|abp ananda|atn bangla|atn news|channel i|channel 24|dbc news|gazi tv|gtv|independent tv|my tv|mytv|rtv|ntv|satv|t sports|bongo|toffee|bioscope|chorki)\b/i,
+    'Bangla',
+  ],
+  [
+    /\b(ta|tam|tamil|tamilnadu|chennai|kollywood|sun tv|sun music|sun news|sun life|ktv|adithya|star vijay|vijay tv|vijay super|zee tamil|zee thirai|colors tamil|jaya tv|jaya max|jaya plus|kalaignar|murasu|isaiaruvi|polimer|puthiya thalaimurai|thanthi|raj tv|raj musix|captain tv|makkal|vasanth|news18 tamil|sathiyam|dd podhigai)\b/i,
+    'Tamil',
+  ],
+  [
+    /\b(mr|mar|marathi|maharashtra|mumbai|pune|zee marathi|zee talkies|zee yuva|colors marathi|star pravah|sony marathi|fakt marathi|marathibana|abp majha|saam tv|tv9 marathi|news18 lokmat|jai maharashtra|lokshahi|maiboli|sangeet marathi|9x jhakaas|dd sahyadri)\b/i,
+    'Marathi',
+  ],
+  [
+    /\b(te|tel|telugu|andhra|telangana|hyderabad|tollywood|etv telugu|etv plus|etv cinema|etv andhra|gemini tv|gemini movies|gemini comedy|gemini music|star maa|maa tv|maa movies|maa gold|zee telugu|zee cinemalu|tv9 telugu|ntv telugu|abn andhra|sakshi tv|v6 news|hmtv|10tv|t news|dd saptagiri|dd yadagiri)\b/i,
+    'Telugu',
+  ],
+  [
+    /\b(ml|mal|malayalam|kerala|kochi|trivandrum|asianet|mazhavil|manorama|surya tv|surya movies|surya music|kairali|amrita tv|flowers tv|mathrubhumi|kaumudy|jeevan tv|zee keralam|we tv|kiran tv|media one|reporter tv|24 news|dd malayalam)\b/i,
+    'Malayalam',
+  ],
+  [
+    /\b(kn|kan|kannada|karnataka|bengaluru|bangalore|sandalwood|udaya|suvarna|star suvarna|zee kannada|colors kannada|tv9 kannada|public tv|kasturi|chintu|dd chandana)\b/i,
+    'Kannada',
+  ],
+  [
+    /\b(gu|guj|gujarati|gujarat|ahmedabad|surat|colors gujarati|zee 24 kalak|abp asmita|tv9 gujarati|sandesh news|vtv gujarati|gstv|dd girnar)\b/i,
+    'Gujarati',
+  ],
+  [
+    /\b(pa|pan|punjabi|punjab|chandigarh|ludhiana|amritsar|ptc punjabi|ptc chakde|ptc news|mh1|mh one|zee punjabi|brit asia|9x tashan|balle balle|pitaara|chardikla|dd punjabi)\b/i,
+    'Punjabi',
+  ],
+  [
+    /\b(or|ori|odia|oriya|odisha|bhubaneswar|tarang|sarthak|zee sarthak|otv|kanak news|prameya|kalinga tv|alankar|sidharth|manjari|dd odia)\b/i,
+    'Odia',
+  ],
+  [
+    /\b(bhojpuri|bihar|patna|dabangg|b4u kadak|b4u bhojpuri|filamchi|zee biscope|sangeet bhojpuri|oscar movies)\b/i,
+    'Bhojpuri',
+  ],
+  [
+    /\b(as|asm|assamese|assam|guwahati|northeast|prag news|dy365|news live|pratidin time|rang tv|ramdhenu|jonack|dd north east)\b/i,
+    'Assamese',
+  ],
+  [
+    /\b(hi|hin|hindi|bollywood|desi|bharat|hindustan|india|indian|aaj tak|abp news|abp ganga|zee news|zee tv|zee cinema|zee anmol|zee action|zee classic|zee bollywood|star plus|star bharat|star gold|star utsav|sony sab|sony max|sony wah|sony pal|sony set|sab tv|colors tv|colors rishtey|colors cineplex|ndtv india|republic bharat|news18 india|tv9 bharatvarsh|dd national|dd bharati|dd kisan|dangal|shemaroo|goldmines|b4u|9xm|9x jalwa|mastiii|zing|bindass|utv|big magic|ishara|manoranjan|sanskar|aastha)\b/i,
+    'Hindi',
+  ],
+  [
+    /\b(ur|urd|urdu|pakistan|pakistani|pak|lahore|karachi|islamabad|pindi|geo news|geo tv|geo kahani|geo super|ary digital|ary news|ary musik|ary qtv|hum tv|hum sitaray|hum masala|samaa|dunya|express news|bol news|ptv|dawn news|aaj news|92 news|abb takk|ktn|sindhi|pashto|khyber|apna|waseb)\b/i,
+    'Urdu',
+  ],
+  [
+    /\b(en|eng|english|usa|uk|british|american|hollywood|canada|australia|bbc|cnn|cnbc|bloomberg|msnbc|fox news|fox business|fox sports|abc news|cbs|nbc|pbs|hbo|cinemax|amc|tnt|tbs|syfy|axn|tlc|discovery|animal planet|nat geo|national geographic|history|hgtv|food network|travel channel|cartoon network|disney|nickelodeon|nick|pogo|boomerang|espn|sky sports|bt sport|tnt sports|eurosport|dazn|starz|showtime|sony pix|movies now|mnx|romedy|star movies|star world|comedy central|mtv|vh1|euronews|france 24|dw|nhk|wion|cgtn|sky news|willow|sony ten|star sports)\b/i,
+    'English',
+  ],
+  [
+    /\b(ar|ara|arabic|arab|mbc|rotana|al jazeera|alarabiya|al arabiya|dubai|abu dhabi|qatar|saudi|ksa|kuwait|oman|bahrain|egypt|nile|osn|spacetoon|iqraa|makkah|madinah|quran|bein)\b/i,
+    'Arabic',
+  ],
+  [/\b(si|sin|sinhala|sri lanka|hiru|derana|sirasa|rupavahini|swarnavahini)\b/i, 'Sinhala'],
+  [/\b(ne|nep|nepali|nepal|kathmandu|kantipur|ap1|avenues|sagarmatha)\b/i, 'Nepali'],
   [/\b(ru|rus|russian|russia)\b/i, 'Russian'],
-  [/\b(ar|ara|arabic|arab)\b/i, 'Arabic'],
-  [/\b(ur|urd|urdu|pakistan)\b/i, 'Urdu'],
-  [/\b(ta|tam|tamil)\b/i, 'Tamil'],
-  [/\b(te|tel|telugu)\b/i, 'Telugu'],
-  [/\b(pa|pan|punjabi)\b/i, 'Punjabi'],
-  [/\b(ml|mal|malayalam)\b/i, 'Malayalam'],
-  [/\b(kn|kan|kannada)\b/i, 'Kannada'],
-  [/\b(mr|mar|marathi)\b/i, 'Marathi'],
-  [/\b(zh|zho|chi|chinese|mandarin|cantonese|cctv|china)\b/i, 'Chinese'],
-  [/\b(tr|tur|turkish|turkey)\b/i, 'Turkish'],
-  [/\b(fa|per|fas|persian|farsi|iran)\b/i, 'Persian'],
-  [/\b(ko|kor|korean|korea)\b/i, 'Korean'],
-  [/\b(ja|jpn|japanese|japan)\b/i, 'Japanese'],
-  [/\b(fr|fra|fre|french|france)\b/i, 'French'],
-  [/\b(es|spa|spanish|spain|latino)\b/i, 'Spanish'],
-  [/\b(de|deu|ger|german|germany)\b/i, 'German'],
-  [/\b(it|ita|italian|italy)\b/i, 'Italian'],
-  [/\b(pt|por|portuguese|brazil)\b/i, 'Portuguese'],
-  [/\b(id|ind|indonesian|indonesia)\b/i, 'Indonesian'],
-  [/\b(ms|msa|malay|malaysia)\b/i, 'Malay'],
-  [/\b(th|tha|thai|thailand)\b/i, 'Thai'],
-  [/\b(ne|nep|nepali|nepal)\b/i, 'Nepali'],
+  [/\b(zh|zho|chi|chinese|mandarin|cantonese|cctv|china|taiwan|hong kong)\b/i, 'Chinese'],
+  [/\b(tr|tur|turkish|turkey|trt|atv|show tv)\b/i, 'Turkish'],
+  [/\b(fa|per|fas|persian|farsi|iran|afghan|afghanistan|dari|tolo|manoto|gem tv)\b/i, 'Persian'],
+  [/\b(ko|kor|korean|korea|kbs|mbc korea|sbs|arirang)\b/i, 'Korean'],
+  [/\b(ja|jpn|japanese|japan|tokyo|fuji|tv asahi)\b/i, 'Japanese'],
+  [/\b(fr|fra|fre|french|france|tf1|tv5)\b/i, 'French'],
+  [/\b(es|spa|spanish|spain|latino|mexico|argentina|colombia|telemundo|univision)\b/i, 'Spanish'],
+  [/\b(de|deu|ger|german|germany|zdf|ard|rtl|prosieben)\b/i, 'German'],
+  [/\b(it|ita|italian|italy|rai|mediaset)\b/i, 'Italian'],
+  [/\b(pt|por|portuguese|brazil|globo|rtp)\b/i, 'Portuguese'],
+  [/\b(id|ind|indonesian|indonesia|jakarta|rcti|sctv|trans tv)\b/i, 'Indonesian'],
+  [/\b(ms|msa|malay|malaysia|astro|rtm|tv3 malaysia)\b/i, 'Malay'],
+  [/\b(th|tha|thai|thailand|bangkok)\b/i, 'Thai'],
 ];
 
 const COUNTRY_TO_LANG: Record<string, string> = {
   bd: 'Bangla',
+  bangladesh: 'Bangla',
   in: 'Hindi',
+  india: 'Hindi',
   pk: 'Urdu',
+  pakistan: 'Urdu',
+  lk: 'Sinhala',
+  np: 'Nepali',
+  nepal: 'Nepali',
   us: 'English',
+  usa: 'English',
   gb: 'English',
   uk: 'English',
   ca: 'English',
   au: 'English',
+  ie: 'English',
+  nz: 'English',
   ru: 'Russian',
   tr: 'Turkish',
   sa: 'Arabic',
   ae: 'Arabic',
   eg: 'Arabic',
+  qa: 'Arabic',
+  kw: 'Arabic',
+  om: 'Arabic',
+  bh: 'Arabic',
+  jo: 'Arabic',
+  lb: 'Arabic',
+  iq: 'Arabic',
+  ma: 'Arabic',
   cn: 'Chinese',
+  tw: 'Chinese',
+  hk: 'Chinese',
   jp: 'Japanese',
   kr: 'Korean',
   fr: 'French',
   es: 'Spanish',
+  mx: 'Spanish',
+  ar: 'Spanish',
+  co: 'Spanish',
   de: 'German',
+  at: 'German',
+  ch: 'German',
   it: 'Italian',
   pt: 'Portuguese',
   br: 'Portuguese',
   id: 'Indonesian',
   my: 'Malay',
   th: 'Thai',
-  np: 'Nepali',
   ir: 'Persian',
+  af: 'Persian',
 };
 
 export function inferChannelLanguage(ch: IptvChannel): string {
@@ -543,20 +758,25 @@ export function inferChannelLanguage(ch: IptvChannel): string {
     if (clean.length >= 2 && clean.length <= 20) return clean;
   }
 
-  // 2) Country code cue
-  if (ch.country && ch.country.trim()) {
-    const code = ch.country.trim().toLowerCase();
-    if (COUNTRY_TO_LANG[code]) return COUNTRY_TO_LANG[code];
-  }
-
-  // 3) Category / channel name cues
+  // 2) Country code / name cue (check name/category language aliases first so e.g. IN Tamil -> Tamil)
   const combined = `${ch.category || ''} ${ch.name || ''}`;
   for (const [rx, label] of LANGUAGE_ALIASES) {
     if (rx.test(combined)) return label;
   }
 
+  if (ch.country && ch.country.trim()) {
+    const code = ch.country.trim().toLowerCase();
+    if (COUNTRY_TO_LANG[code]) return COUNTRY_TO_LANG[code];
+  }
+
+  // 3) Check URL country/domain hints (.bd, .pk, bdix)
+  const urlLower = (ch.streamUrl || '').toLowerCase();
+  if (urlLower.includes('bdix') || /\.bd(\/|:|$)/.test(urlLower)) return 'Bangla';
+
   return 'Other';
 }
+
+export const ALL_LANGUAGES_SENTINEL = '__ALL__';
 
 export function getAvailableLanguages(
   channels: IptvChannel[]
@@ -574,3 +794,4 @@ export function getAvailableLanguages(
       return b.count - a.count;
     });
 }
+

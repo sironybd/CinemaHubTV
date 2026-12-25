@@ -46,6 +46,7 @@ fun SettingsScreen(
     playerStep2Mode: String,
     playerStep3Mode: String,
     playerStep4Mode: String,
+    playerControlsTimeoutSeconds: Int = 10,
     showHomeFavorites: Boolean,
     showHomeFrequent: Boolean,
     showHomeRecent: Boolean,
@@ -58,6 +59,10 @@ fun SettingsScreen(
     showStayHereButton: Boolean,
     availableLanguages: List<Pair<String, Int>>,
     selectedLanguages: Set<String>,
+    otherLanguageBreakdown: List<Pair<String, Int>> = emptyList(),
+    availableCategories: List<Pair<String, Int>> = emptyList(),
+    disabledCategories: Set<String> = emptySet(),
+    sidebarPinned: List<String> = emptyList(),
     hiddenChannelsCount: Int,
     profile2Enabled: Boolean,
     profile2Name: String,
@@ -69,6 +74,7 @@ fun SettingsScreen(
     onSelectPlayerStep2Mode: (String) -> Unit,
     onSelectPlayerStep3Mode: (String) -> Unit,
     onSelectPlayerStep4Mode: (String) -> Unit,
+    onSelectPlayerControlsTimeoutSeconds: (Int) -> Unit = {},
     onToggleHomeFavorites: () -> Unit,
     onToggleHomeFrequent: () -> Unit,
     onToggleHomeRecent: () -> Unit,
@@ -81,6 +87,12 @@ fun SettingsScreen(
     onToggleShowStayHereButton: () -> Unit,
     onToggleLanguage: (String) -> Unit,
     onClearLanguages: () -> Unit,
+    onTurnAllLanguagesOff: () -> Unit = {},
+    onToggleCategory: (String) -> Unit = {},
+    onEnableAllCategories: () -> Unit = {},
+    onDisableAllCategories: () -> Unit = {},
+    onToggleSidebarPinned: (String) -> Unit = {},
+    onClearSidebarPinned: () -> Unit = {},
     onRestoreAllHidden: () -> Unit,
     onCreateProfile2: (String) -> Unit,
     onOpenProfile2: () -> Unit,
@@ -123,6 +135,7 @@ fun SettingsScreen(
     fun stepLabel(value: String): String =
         (step2Options + optionalStepOptions).firstOrNull { it.first == value }?.second ?: "Off (Skip)"
     val skipDelayOptions = listOf(0, 1, 2, 3, 5, 8, 10)
+    val controlsTimeoutOptions = listOf(5, 8, 10, 15, 20, 30, 45, 60)
     val allLangsFocus = remember { FocusRequester() }
     val profileActionFocus = remember { FocusRequester() }
     var pendingFocus by remember { mutableStateOf<FocusRequester?>(null) }
@@ -163,7 +176,7 @@ fun SettingsScreen(
         SettingCard {
             Text(text = "Thumbnail size", color = CinemaText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             Text(
-                text = "Medium shows 3 cards per row; Small shows 4 compact cards per row.",
+                text = "Small shows 4 cards per row, Medium shows 3, and Large shows 2 big cards per row.",
                 color = CinemaMuted,
                 fontSize = 12.sp,
                 modifier = Modifier.fillMaxWidth()
@@ -174,16 +187,22 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 TvActionButton(
-                    label = "Medium",
-                    primary = thumbnailSize != "small",
-                    compact = true,
-                    onClick = { onSelectThumbnailSize("medium") }
-                )
-                TvActionButton(
                     label = "Small",
                     primary = thumbnailSize == "small",
                     compact = true,
                     onClick = { onSelectThumbnailSize("small") }
+                )
+                TvActionButton(
+                    label = "Medium",
+                    primary = thumbnailSize != "small" && thumbnailSize != "large",
+                    compact = true,
+                    onClick = { onSelectThumbnailSize("medium") }
+                )
+                TvActionButton(
+                    label = "Large",
+                    primary = thumbnailSize == "large",
+                    compact = true,
+                    onClick = { onSelectThumbnailSize("large") }
                 )
             }
         }
@@ -395,6 +414,27 @@ fun SettingsScreen(
                     )
                 }
             }
+
+            Text(
+                text = "Controls active duration: ${playerControlsTimeoutSeconds}s",
+                color = CinemaMuted,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                controlsTimeoutOptions.forEach { sec ->
+                    TvActionButton(
+                        label = "${sec}s",
+                        primary = playerControlsTimeoutSeconds == sec,
+                        compact = true,
+                        onClick = { onSelectPlayerControlsTimeoutSeconds(sec) }
+                    )
+                }
+            }
         }
 
         // Stream Error Auto-Skip Delay & Overlay Buttons
@@ -447,12 +487,18 @@ fun SettingsScreen(
             }
         }
 
-        // Dynamic Language Filter
+        // Dynamic Language Filter (counts dynamically reflect active Categories)
         SettingCard {
-            val activeLangSummary = if (selectedLanguages.isEmpty()) "All Languages" else selectedLanguages.sorted().joinToString(", ")
+            val isAllLangs = selectedLanguages.contains(CatalogData.ALL_LANGUAGES_SENTINEL)
+            val displaySelectedLangs = selectedLanguages.filterNot { it == CatalogData.ALL_LANGUAGES_SENTINEL }.sorted()
+            val activeLangSummary = when {
+                isAllLangs -> "All Languages"
+                displaySelectedLangs.isEmpty() -> "None (All OFF)"
+                else -> displaySelectedLangs.joinToString(", ")
+            }
             Text(text = "Languages", color = CinemaText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             Text(
-                text = "Active: $activeLangSummary · Default: Bangla, Hindi. Unselected languages are hidden on Home, Search, and watch lists.",
+                text = "Active: $activeLangSummary · Default: Bangla, Hindi. Counts update based on enabled categories.",
                 color = CinemaMuted,
                 fontSize = 12.sp,
                 modifier = Modifier.fillMaxWidth()
@@ -477,26 +523,196 @@ fun SettingsScreen(
             ) {
                 TvActionButton(
                     label = "All Languages",
-                    primary = selectedLanguages.isEmpty(),
+                    primary = isAllLangs,
                     compact = true,
                     onClick = onClearLanguages,
                     modifier = Modifier.focusRequester(allLangsFocus)
                 )
+                if (selectedLanguages.isNotEmpty()) {
+                    TvActionButton(
+                        label = "Turn All OFF",
+                        compact = true,
+                        onClick = onTurnAllLanguagesOff
+                    )
+                }
                 languageOptions.forEach { (lang, count) ->
-                    val label = if (count > 0) "$lang · $count" else lang
+                    val label = if (availableLanguages.isNotEmpty()) "$lang · $count" else lang
                     TvActionButton(
                         label = label,
-                        primary = selectedLanguages.contains(lang),
+                        primary = !isAllLangs && selectedLanguages.contains(lang),
                         compact = true,
                         onClick = { onToggleLanguage(lang) }
                     )
+                }
+            }
+            if (otherLanguageBreakdown.isNotEmpty()) {
+                val breakdownText = otherLanguageBreakdown.joinToString(", ") { "${it.first} (${it.second})" }
+                Text(
+                    text = "Inside Other: $breakdownText — turn any category on or off below.",
+                    color = CinemaMuted,
+                    fontSize = 11.sp,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+
+        // Categories & Small Areas filter (counts dynamically reflect active Languages)
+        SettingCard {
+            val anyCategoryEnabled = availableCategories.any { (catName, _) ->
+                val key = catName.trim().lowercase().ifBlank { "other" }
+                !disabledCategories.contains(key)
+            }
+            Text(
+                text = "Categories & areas (${availableCategories.size})",
+                color = CinemaText,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = "Every playlist category and small area appears individually below. Counts update live when you change Languages above.",
+                color = CinemaMuted,
+                fontSize = 12.sp,
+                modifier = Modifier.fillMaxWidth()
+            )
+            if (disabledCategories.isNotEmpty() || anyCategoryEnabled) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (disabledCategories.isNotEmpty()) {
+                        TvActionButton(
+                            label = "Turn All ON (${disabledCategories.size} off)",
+                            compact = true,
+                            onClick = onEnableAllCategories
+                        )
+                    }
+                    if (anyCategoryEnabled) {
+                        TvActionButton(
+                            label = "Turn All OFF",
+                            compact = true,
+                            onClick = onDisableAllCategories
+                        )
+                    }
+                }
+            }
+            if (availableCategories.isEmpty()) {
+                Text(
+                    text = "Scan playlists to detect all categories and regional areas.",
+                    color = CinemaMuted,
+                    fontSize = 11.sp,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            } else {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    availableCategories.forEach { (catName, count) ->
+                        val key = catName.trim().lowercase().ifBlank { "other" }
+                        val enabled = !disabledCategories.contains(key)
+                        TvActionButton(
+                            label = "$catName · $count: ${if (enabled) "ON" else "OFF"}",
+                            primary = enabled,
+                            compact = true,
+                            onClick = { onToggleCategory(catName) }
+                        )
+                    }
+                }
+            }
+        }
+
+        // Sidebar Brand & Category Shortcuts (max 5 direct + "More" for overflow)
+        SettingCard {
+            Text(
+                text = "Sidebar brand & category shortcuts (${sidebarPinned.size} pinned)",
+                color = CinemaText,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = "Choose which brands or categories appear in the left sidebar. Up to 5 show directly; any extra pinned items move inside \"More\".",
+                color = CinemaMuted,
+                fontSize = 12.sp,
+                modifier = Modifier.fillMaxWidth()
+            )
+            if (sidebarPinned.isNotEmpty()) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    TvActionButton(
+                        label = "Clear all (${sidebarPinned.size})",
+                        compact = true,
+                        onClick = onClearSidebarPinned
+                    )
+                }
+            }
+            if (brandGroups.isEmpty() && availableCategories.isEmpty()) {
+                Text(
+                    text = "Scan playlists first to pick brands and categories for your sidebar.",
+                    color = CinemaMuted,
+                    fontSize = 11.sp,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            } else {
+                if (brandGroups.isNotEmpty()) {
+                    Text(
+                        text = "Brands (${brandGroups.size}):",
+                        color = CinemaMuted,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        brandGroups.forEach { group ->
+                            val token = "brand:${group.key}"
+                            val pinned = sidebarPinned.contains(token)
+                            TvActionButton(
+                                label = if (pinned) "${group.name} (${group.channels.size}) · Pinned" else "${group.name} (${group.channels.size})",
+                                primary = pinned,
+                                compact = true,
+                                onClick = { onToggleSidebarPinned(token) }
+                            )
+                        }
+                    }
+                }
+                if (availableCategories.isNotEmpty()) {
+                    Text(
+                        text = "Categories (${availableCategories.size}):",
+                        color = CinemaMuted,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        availableCategories.forEach { (catName, count) ->
+                            val key = catName.trim().lowercase().ifBlank { "other" }
+                            val token = "cat:$key"
+                            val pinned = sidebarPinned.contains(token)
+                            TvActionButton(
+                                label = if (pinned) "$catName ($count) · Pinned" else "$catName ($count)",
+                                primary = pinned,
+                                compact = true,
+                                onClick = { onToggleSidebarPinned(token) }
+                            )
+                        }
+                    }
                 }
             }
         }
 
         if (hiddenChannelsCount > 0) {
             SettingRowCard(
-                title = "Hidden channels (Not favorite)",
+                title = "Hidden channels",
                 subtitle = "$hiddenChannelsCount channel(s) hidden from Home, Search, Favorites, and watch lists.",
                 actionLabel = "Restore All",
                 onAction = {

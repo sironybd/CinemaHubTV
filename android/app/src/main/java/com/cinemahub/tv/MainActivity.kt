@@ -19,7 +19,7 @@ import com.cinemahub.tv.ui.theme.CinemaHubTheme
  */
 class MainActivity : ComponentActivity() {
     private var voiceQueryCallback: ((String) -> Unit)? = null
-    private var filePickedCallback: ((String, String) -> Unit)? = null
+    private var filePickedCallback: ((List<Pair<String, String>>) -> Unit)? = null
 
     private val voiceLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -31,17 +31,24 @@ class MainActivity : ComponentActivity() {
     }
 
     private val documentLauncher = registerForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri: Uri? ->
-        if (uri == null) return@registerForActivityResult
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris: List<Uri> ->
+        if (uris.isEmpty()) return@registerForActivityResult
         runCatching {
-            val name = resolveFileName(uri) ?: "playlist.m3u"
-            val text = contentResolver.openInputStream(uri)?.use { stream ->
-                val bytes = stream.readBytes()
-                if (bytes.size > 5 * 1024 * 1024) return@use null
-                String(bytes, Charsets.UTF_8)
-            } ?: return@registerForActivityResult
-            filePickedCallback?.invoke(name, text)
+            val files = uris.mapNotNull { uri ->
+                runCatching {
+                    val name = resolveFileName(uri) ?: "playlist.m3u"
+                    val text = contentResolver.openInputStream(uri)?.use { stream ->
+                        val bytes = stream.readBytes()
+                        if (bytes.size > 5 * 1024 * 1024) return@use null
+                        String(bytes, Charsets.UTF_8)
+                    } ?: return@runCatching null
+                    name to text
+                }.getOrNull()
+            }
+            if (files.isNotEmpty()) {
+                filePickedCallback?.invoke(files)
+            }
         }
     }
 
@@ -60,7 +67,7 @@ class MainActivity : ComponentActivity() {
         runCatching { voiceLauncher.launch(intent) }
     }
 
-    private fun launchPlaylistFilePicker(onPicked: (String, String) -> Unit) {
+    private fun launchPlaylistFilePicker(onPicked: (List<Pair<String, String>>) -> Unit) {
         filePickedCallback = onPicked
         runCatching {
             documentLauncher.launch(arrayOf("*/*"))

@@ -138,12 +138,14 @@ private fun modeTitle(mode: String): String = when (mode) {
 fun IptvPlayerScreen(
     initialChannel: IptvChannel,
     queue: List<IptvChannel>,
+    brandGroups: List<CatalogData.BrandGroup> = emptyList(),
     recentIds: List<String> = emptyList(),
     watchCounts: Map<String, Int> = emptyMap(),
     favoriteIds: Set<String>,
     step2Mode: String = "recent",
     step3Mode: String = "category",
     step4Mode: String = "all",
+    controlsTimeoutSeconds: Int = 10,
     errorSkipSeconds: Int = 3,
     showSkipNowButton: Boolean = true,
     showStayHereButton: Boolean = true,
@@ -264,16 +266,16 @@ fun IptvPlayerScreen(
 
     val activeMode = modeForStep(downStep)
 
-    val (orderedDisplayCats, displayCategoryMap) = remember(queue) {
-        CatalogData.buildDisplayCategories(queue)
+    val (orderedDisplayCats, displayCategoryMap, brandByChannelId) = remember(queue, brandGroups) {
+        CatalogData.buildDisplayCategories(queue, brandGroups)
     }
 
-    // Group queue contiguously by effective category (>10 channels, else "Other")
-    val groupedByCategory = remember(queue, orderedDisplayCats, displayCategoryMap) {
+    // Group queue contiguously by effective category (enabled Brand Groups + categories >10 channels, else "Other")
+    val groupedByCategory = remember(queue, orderedDisplayCats, displayCategoryMap, brandByChannelId) {
         val map = LinkedHashMap<String, MutableList<IptvChannel>>()
         for (cat in orderedDisplayCats) map[cat] = mutableListOf()
         for (ch in queue) {
-            val cat = CatalogData.effectiveCategory(ch, displayCategoryMap)
+            val cat = CatalogData.effectiveCategory(ch, displayCategoryMap, brandByChannelId)
             map.getOrPut(cat) { mutableListOf() }.add(ch)
         }
         map.filterValues { it.isNotEmpty() }.toMap(LinkedHashMap())
@@ -281,6 +283,9 @@ fun IptvPlayerScreen(
     val categoryNames = remember(groupedByCategory) { groupedByCategory.keys.toList() }
     val orderedByCategory = remember(groupedByCategory) { groupedByCategory.values.flatten() }
     val channelById = remember(orderedByCategory) { orderedByCategory.associateBy { it.id } }
+    val currentEffectiveCategory = CatalogData.effectiveCategory(currentChannel, displayCategoryMap, brandByChannelId)
+    val currentCategoryChannels = groupedByCategory[currentEffectiveCategory].orEmpty()
+    val inCategoryIdx = currentCategoryChannels.indexOfFirst { it.id == currentChannel.id }.coerceAtLeast(0)
 
     // Session tape for "recent" mode: strictly capped to 10 recently watched channels (no full-catalog padding)
     var sessionTape by remember(initialChannel.id) {
@@ -437,7 +442,7 @@ fun IptvPlayerScreen(
                 val base = if (idx >= 0) idx else activeAllIdx
                 val nextIdx = (base + step + orderedByCategory.size) % orderedByCategory.size
                 val target = orderedByCategory.getOrNull(nextIdx) ?: return null
-                Triple(target, CatalogData.effectiveCategory(target, displayCategoryMap), false)
+                Triple(target, CatalogData.effectiveCategory(target, displayCategoryMap, brandByChannelId), false)
             }
             else -> {
                 if (orderedByCategory.size <= 1) return null
@@ -445,7 +450,7 @@ fun IptvPlayerScreen(
                 val base = if (idx >= 0) idx else activeAllIdx
                 val nextIdx = (base + step + orderedByCategory.size) % orderedByCategory.size
                 val target = orderedByCategory.getOrNull(nextIdx) ?: return null
-                Triple(target, CatalogData.effectiveCategory(target, displayCategoryMap), false)
+                Triple(target, CatalogData.effectiveCategory(target, displayCategoryMap, brandByChannelId), false)
             }
         }
     }
@@ -479,7 +484,7 @@ fun IptvPlayerScreen(
         val resolvedCat = if (sourceMode == "category" && sourceCategory.isNotBlank()) {
             sourceCategory
         } else if (modeForStep(keepStep) != "category") {
-            CatalogData.effectiveCategory(channel, displayCategoryMap)
+            CatalogData.effectiveCategory(channel, displayCategoryMap, brandByChannelId)
         } else {
             stripCategory
         }
@@ -680,7 +685,7 @@ fun IptvPlayerScreen(
                 updateTapeFromJump = true,
                 direction = dir,
                 sourceMode = "all",
-                sourceCategory = CatalogData.effectiveCategory(target, displayCategoryMap)
+                sourceCategory = CatalogData.effectiveCategory(target, displayCategoryMap, brandByChannelId)
             )
         }
     }
@@ -709,7 +714,24 @@ fun IptvPlayerScreen(
                 if (categoryChannels.isEmpty()) return
                 val baseIdx = categoryChannels.indexOfFirst { it.id == anchor.id }.let { if (it >= 0) it else activeStripIdx }
                 if (delta < 0) {
-                    if (baseIdx <= 0) return
+                    if (baseIdx <= 0) {
+                        if (categoryNames.size > 1) {
+                            val catPos = categoryNames.indexOf(stripCategory).coerceAtLeast(0)
+                            val prevCat = categoryNames[(catPos - 1 + categoryNames.size) % categoryNames.size]
+                            val prevTarget = groupedByCategory[prevCat]?.lastOrNull() ?: return
+                            stripCategory = prevCat
+                            switchToChannel(
+                                prevTarget,
+                                keepStep = downStep,
+                                showToastIfHidden = false,
+                                updateTapeFromJump = true,
+                                direction = -1,
+                                sourceMode = "category",
+                                sourceCategory = prevCat
+                            )
+                        }
+                        return
+                    }
                     switchToChannel(
                         categoryChannels[baseIdx - 1],
                         keepStep = downStep,
@@ -799,7 +821,7 @@ fun IptvPlayerScreen(
             showToastIfHidden = true,
             updateTapeFromJump = false,
             sourceMode = "all",
-            sourceCategory = CatalogData.effectiveCategory(initialChannel, displayCategoryMap)
+            sourceCategory = CatalogData.effectiveCategory(initialChannel, displayCategoryMap, brandByChannelId)
         )
     }
 
@@ -945,10 +967,10 @@ fun IptvPlayerScreen(
         }
     }
 
-    // Auto-hide overlays smoothly while playing
-    LaunchedEffect(downStep, interactionTick, isPlaying, playerError) {
+    // Auto-hide overlays smoothly while playing using user-selected duration (default 10s)
+    LaunchedEffect(downStep, interactionTick, isPlaying, playerError, controlsTimeoutSeconds) {
         if (playerError != null || !isPlaying || downStep == 0) return@LaunchedEffect
-        val timeoutMs = if (downStep == 1) 6_000L else 9_000L
+        val timeoutMs = controlsTimeoutSeconds.coerceIn(5, 120) * 1000L
         delay(timeoutMs)
         downStep = 0
         runCatching { rootFocus.requestFocus() }
@@ -1075,7 +1097,7 @@ fun IptvPlayerScreen(
                                 // Grab rootFocus BEFORE Step 1 exits composition so D-pad events never drop
                                 runCatching { rootFocus.requestFocus() }
                                 if (modeForStep(nextStep) == "category") {
-                                    stripCategory = CatalogData.effectiveCategory(currentChannel, displayCategoryMap)
+                                    stripCategory = CatalogData.effectiveCategory(currentChannel, displayCategoryMap, brandByChannelId)
                                 }
                                 downStep = nextStep
                                 if (pendingChannel != null) pendingKeepStep = nextStep
@@ -1179,7 +1201,7 @@ fun IptvPlayerScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${currentChannel.category} · ${activeAllIdx + 1}/${orderedByCategory.size}",
+                        text = "$currentEffectiveCategory · ${inCategoryIdx + 1}/${currentCategoryChannels.size.coerceAtLeast(1)} · All ${activeAllIdx + 1}/${orderedByCategory.size}",
                         color = CinemaMuted,
                         fontSize = 11.sp,
                         maxLines = 1
@@ -1479,7 +1501,7 @@ fun IptvPlayerScreen(
                     .fillMaxWidth()
                     .background(
                         Brush.verticalGradient(
-                            colors = listOf(Color(0x00000000), Color(0xDC07070B), Color(0xFA07070B))
+                            colors = listOf(Color(0x00000000), Color(0x8A07070B), Color(0xC807070B))
                         )
                     )
                     .padding(horizontal = 24.dp, vertical = 14.dp),
@@ -1502,7 +1524,7 @@ fun IptvPlayerScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "${currentChannel.playlistName} · ${currentChannel.category}" +
+                                text = "${currentChannel.playlistName} · $currentEffectiveCategory" +
                                     if (epg != null) " · ${epg.now.title} (${CatalogData.formatTimeRange(epg.now.startMs, epg.now.stopMs)})"
                                     else " · Up: hide · Down: ${modeTitle(modeForStep(2))}",
                                 color = CinemaMuted,
@@ -1534,7 +1556,7 @@ fun IptvPlayerScreen(
                                 }
                             )
                             TvActionButton(
-                                label = "Not Favorite",
+                                label = "Hide Channel",
                                 leadingIcon = { tint -> EyeOffVectorIcon(color = tint) },
                                 onClick = { hideCurrentAndGoNext() }
                             )
@@ -1567,12 +1589,12 @@ fun IptvPlayerScreen(
                         "frequent" -> "Most Frequently Watched"
                         "favorite" -> "Favorite Channels"
                         "category" -> "Category · $stripCategory"
-                        "all" -> "All Channels · ${currentChannel.category}"
+                        "all" -> "All Channels · $currentEffectiveCategory (${inCategoryIdx + 1}/${currentCategoryChannels.size.coerceAtLeast(1)})"
                         else -> ""
                     }
                     val hintMeta = when (activeMode) {
                         "recent" -> "${activeStripIdx + 1}/${activeStripChannels.size} · ← prev · → next"
-                        "category" -> "${activeStripIdx + 1}/${activeStripChannels.size} · ${if (activeStripIdx == 0) "At first" else "← prev"} · → next / next cat"
+                        "category" -> "${activeStripIdx + 1}/${activeStripChannels.size} · ${if (categoryNames.size > 1) "← prev cat · → next cat" else "← prev · → next"}"
                         else -> "${activeStripIdx + 1}/${activeStripChannels.size} · ← / → switch"
                     }
                     StripHeader(title = headerTitle, meta = hintMeta, accent = accent)
@@ -1599,7 +1621,7 @@ fun IptvPlayerScreen(
                                     globalIdx == activeStripChannels.lastIndex -> "LAST"
                                     else -> null
                                 }
-                                "all" -> if (isRunning) "PLAYING" else ch.category
+                                "all" -> if (isRunning) "PLAYING" else CatalogData.effectiveCategory(ch, displayCategoryMap, brandByChannelId)
                                 else -> null
                             }
                             val chEpg = remember(ch.id, epgMap) { CatalogData.findEpgSnapshot(ch, epgMap) }
@@ -1630,7 +1652,11 @@ fun IptvPlayerScreen(
                                             updateTapeFromJump = true,
                                             direction = clickDir,
                                             sourceMode = activeMode,
-                                            sourceCategory = stripCategory
+                                            sourceCategory = if (activeMode == "all") {
+                                                CatalogData.effectiveCategory(ch, displayCategoryMap, brandByChannelId)
+                                            } else {
+                                                stripCategory
+                                            }
                                         )
                                     }
                                 }
@@ -1648,7 +1674,7 @@ fun IptvPlayerScreen(
                     accent = accent,
                     onSelectStep = { stepNum, mode ->
                         if (mode == "category") {
-                            stripCategory = CatalogData.effectiveCategory(currentChannel, displayCategoryMap)
+                            stripCategory = CatalogData.effectiveCategory(currentChannel, displayCategoryMap, brandByChannelId)
                         }
                         if (stepNum != 1) runCatching { rootFocus.requestFocus() }
                         downStep = stepNum

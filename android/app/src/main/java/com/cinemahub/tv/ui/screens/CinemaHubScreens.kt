@@ -22,10 +22,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
@@ -44,7 +48,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -53,6 +59,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -84,7 +91,7 @@ fun CinemaHubApp(
     prefsRepo: PreferencesRepository,
     serverClient: MediaServerClient,
     onVoiceSearch: ((String) -> Unit) -> Unit,
-    onPickPlaylistFile: ((fileName: String, content: String) -> Unit) -> Unit
+    onPickPlaylistFile: ((List<Pair<String, String>>) -> Unit) -> Unit
 ) {
     val scope = rememberCoroutineScope()
 
@@ -99,6 +106,7 @@ fun CinemaHubApp(
     var playerStep2Mode by remember { mutableStateOf("recent") }
     var playerStep3Mode by remember { mutableStateOf("category") }
     var playerStep4Mode by remember { mutableStateOf("all") }
+    var playerControlsTimeoutSeconds by remember { mutableStateOf(10) }
     var showHomeFavorites by remember { mutableStateOf(true) }
     var showHomeFrequent by remember { mutableStateOf(true) }
     var showHomeRecent by remember { mutableStateOf(true) }
@@ -109,8 +117,12 @@ fun CinemaHubApp(
     var showSkipNowButton by remember { mutableStateOf(true) }
     var showStayHereButton by remember { mutableStateOf(true) }
     var sidebarExpanded by remember { mutableStateOf(false) }
+    var sidebarMoreOpen by remember { mutableStateOf(false) }
+    var sidebarFocusGuard by remember { mutableStateOf(false) }
+    var activeSidebarFilter by remember { mutableStateOf<Triple<String, String, String>?>(null) }
     var nowTick by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val focusManager = LocalFocusManager.current
+    val sixthPinnedFocus = remember { FocusRequester() }
 
     // Standard IPTV state
     var playlists by remember { mutableStateOf<List<IptvPlaylist>>(CatalogData.defaultPlaylists) }
@@ -121,6 +133,8 @@ fun CinemaHubApp(
     var watchCounts by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var hiddenIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var selectedLanguages by remember { mutableStateOf(CatalogData.DEFAULT_SELECTED_LANGUAGES) }
+    var disabledCategories by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var sidebarPinned by remember { mutableStateOf<List<String>>(emptyList()) }
     var epgMap by remember { mutableStateOf<Map<String, List<EpgProgram>>>(emptyMap()) }
     var scanProgress by remember { mutableStateOf(ScanProgress()) }
     var stdScanJob by remember { mutableStateOf<Job?>(null) }
@@ -194,14 +208,14 @@ fun CinemaHubApp(
         }
     }
 
-    fun startScan(targetScope: PlaylistScope, onlyId: String? = null) {
+    fun startScan(targetScope: PlaylistScope, onlyIds: Set<String>? = null) {
         val existingJob = if (targetScope == PlaylistScope.INCOGNITO) incScanJob else stdScanJob
         existingJob?.cancel()
 
         val job = scope.launch {
             val sourcePls = if (targetScope == PlaylistScope.INCOGNITO) incPlaylists else playlists
             val existingChs = if (targetScope == PlaylistScope.INCOGNITO) incChannels else channels
-            val targets = sourcePls.filter { it.enabled && (onlyId == null || it.id == onlyId) }
+            val targets = sourcePls.filter { it.enabled && (onlyIds == null || onlyIds.contains(it.id)) }
             if (targets.isEmpty()) return@launch
 
             val setProg: (ScanProgress) -> Unit = { p ->
@@ -344,7 +358,7 @@ fun CinemaHubApp(
 
             if (targetScope == PlaylistScope.STANDARD) {
                 prefsRepo.saveCachedChannels(PlaylistScope.STANDARD, merged, latestFavs)
-                if (onlyId == null) {
+                if (onlyIds == null) {
                     val now = System.currentTimeMillis()
                     lastScanAt = now
                     prefsRepo.saveLastScanAt(now)
@@ -357,61 +371,90 @@ fun CinemaHubApp(
         if (targetScope == PlaylistScope.INCOGNITO) incScanJob = job else stdScanJob = job
     }
 
-    fun handleAddUrl(targetScope: PlaylistScope, name: String, url: String, epgUrl: String) {
-        if (!isSafeHttpUrl(url)) return
-        val newPl = IptvPlaylist(
-            id = "pl-${targetScope.name.lowercase()}-${System.currentTimeMillis()}",
-            name = name,
-            url = url,
-            sourceType = "url",
-            scope = targetScope,
-            enabled = true,
-            epgUrl = epgUrl.ifBlank { null }?.takeIf { isSafeHttpUrl(it) }
-        )
+    fun handleAddUrl(targetScope: PlaylistScope, name: String, rawUrlsText: String, epgUrl: String) {
+        val extracted = CatalogData.extractPlaylistLinks(rawUrlsText, name)
+        if (extracted.isEmpty()) return
+        val existing = if (targetScope == PlaylistScope.INCOGNITO) incPlaylists else playlists
+        val existingUrls = existing
+            .filter { it.sourceType == "url" && it.url.isNotBlank() }
+            .mapTo(HashSet()) { CatalogData.normalizeStreamUrl(it.url) }
+        val cleanEpg = epgUrl.trim().ifBlank { null }?.takeIf { isSafeHttpUrl(it) }
+        val now = System.currentTimeMillis()
+        val newPlaylists = ArrayList<IptvPlaylist>()
+        for ((label, link) in extracted) {
+            val norm = CatalogData.normalizeStreamUrl(link)
+            if (!existingUrls.add(norm)) continue
+            val idx = newPlaylists.size
+            newPlaylists.add(
+                IptvPlaylist(
+                    id = "pl-${targetScope.name.lowercase()}-$now-$idx",
+                    name = label.ifBlank { "Custom Playlist ${idx + 1}" },
+                    url = link,
+                    sourceType = "url",
+                    scope = targetScope,
+                    enabled = true,
+                    epgUrl = cleanEpg
+                )
+            )
+        }
+        if (newPlaylists.isEmpty()) return
+        val addedIds = newPlaylists.mapTo(HashSet()) { it.id }
         scope.launch {
             if (targetScope == PlaylistScope.INCOGNITO) {
-                incPlaylists = listOf(newPl) + incPlaylists
+                incPlaylists = newPlaylists + incPlaylists
                 prefsRepo.savePlaylists(PlaylistScope.INCOGNITO, incPlaylists)
             } else {
-                playlists = listOf(newPl) + playlists
+                playlists = newPlaylists + playlists
                 prefsRepo.savePlaylists(PlaylistScope.STANDARD, playlists)
             }
-            startScan(targetScope, onlyId = newPl.id)
+            startScan(targetScope, onlyIds = addedIds)
         }
     }
 
-    fun handleImportFile(targetScope: PlaylistScope, fileName: String, content: String) {
-        val plId = "pl-${targetScope.name.lowercase()}-file-${System.currentTimeMillis()}"
-        val newPl = IptvPlaylist(
-            id = plId,
-            name = fileName.replace(Regex("\\.(m3u8?|txt)$", RegexOption.IGNORE_CASE), "").ifBlank { "Imported Playlist" },
-            url = "",
-            sourceType = "file",
-            fileName = fileName,
-            scope = targetScope,
-            enabled = true
-        )
-        val parsed = serverClient.parseM3uText(content, newPl)
-        if (parsed.channels.isEmpty()) return
-        val plWithEpg = newPl.copy(detectedEpgUrls = parsed.epgUrls, channelCount = parsed.channels.size)
+    fun handleImportFiles(targetScope: PlaylistScope, files: List<Pair<String, String>>) {
+        if (files.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val addedPlaylists = ArrayList<IptvPlaylist>()
+        val addedChannels = ArrayList<IptvChannel>()
+        val addedIds = HashSet<String>()
+
+        for ((idx, pair) in files.withIndex()) {
+            val (fileName, content) = pair
+            val plId = "pl-${targetScope.name.lowercase()}-file-$now-$idx"
+            val basePl = IptvPlaylist(
+                id = plId,
+                name = fileName.replace(Regex("\\.(m3u8?|txt)$", RegexOption.IGNORE_CASE), "").ifBlank { "Imported Playlist" },
+                url = "",
+                sourceType = "file",
+                fileName = fileName,
+                scope = targetScope,
+                enabled = true
+            )
+            val parsed = serverClient.parseM3uText(content, basePl)
+            if (parsed.channels.isEmpty()) continue
+            addedPlaylists.add(basePl.copy(detectedEpgUrls = parsed.epgUrls, channelCount = parsed.channels.size))
+            addedChannels.addAll(parsed.channels)
+            addedIds.add(plId)
+        }
+        if (addedPlaylists.isEmpty()) return
 
         scope.launch {
             if (targetScope == PlaylistScope.INCOGNITO) {
-                incPlaylists = listOf(plWithEpg) + incPlaylists
-                incChannels = incChannels + parsed.channels
+                incPlaylists = addedPlaylists + incPlaylists
+                incChannels = incChannels + addedChannels
                 prefsRepo.savePlaylists(PlaylistScope.INCOGNITO, incPlaylists)
                 prefsRepo.saveFileChannels(PlaylistScope.INCOGNITO, incChannels.filter { ch ->
                     incPlaylists.any { it.id == ch.playlistId && it.sourceType == "file" }
                 })
             } else {
-                playlists = listOf(plWithEpg) + playlists
-                channels = channels + parsed.channels
+                playlists = addedPlaylists + playlists
+                channels = channels + addedChannels
                 prefsRepo.savePlaylists(PlaylistScope.STANDARD, playlists)
                 prefsRepo.saveFileChannels(PlaylistScope.STANDARD, channels.filter { ch ->
                     playlists.any { it.id == ch.playlistId && it.sourceType == "file" }
                 })
             }
-            startScan(targetScope, onlyId = plId)
+            startScan(targetScope, onlyIds = addedIds)
         }
     }
 
@@ -529,6 +572,7 @@ fun CinemaHubApp(
         playerStep2Mode = prefsRepo.loadPlayerStep2Mode()
         playerStep3Mode = prefsRepo.loadPlayerStep3Mode()
         playerStep4Mode = prefsRepo.loadPlayerStep4Mode()
+        playerControlsTimeoutSeconds = prefsRepo.loadPlayerControlsTimeoutSeconds()
         showHomeFavorites = prefsRepo.loadShowHomeFavorites()
         showHomeFrequent = prefsRepo.loadShowHomeFrequent()
         showHomeRecent = prefsRepo.loadShowHomeRecent()
@@ -545,6 +589,8 @@ fun CinemaHubApp(
         watchCounts = prefsRepo.loadWatchCounts(PlaylistScope.STANDARD)
         hiddenIds = prefsRepo.loadHiddenIds(PlaylistScope.STANDARD)
         selectedLanguages = prefsRepo.loadSelectedLanguages()
+        disabledCategories = prefsRepo.loadDisabledCategories()
+        sidebarPinned = prefsRepo.loadSidebarPinned()
 
         val cachedStd = prefsRepo.loadCachedChannels(PlaylistScope.STANDARD)
         val savedStdFiles = prefsRepo.loadFileChannels(PlaylistScope.STANDARD)
@@ -635,15 +681,85 @@ fun CinemaHubApp(
             .filter { it.status == ChannelStatus.WORKING }
             .sortedBy { it.latencyMs ?: 99999L }
     }
-    val availableLanguages = remember(allWorkingUnfiltered, visibleStandardChannels) {
-        val pool = allWorkingUnfiltered.ifEmpty { visibleStandardChannels }
-        CatalogData.getAvailableLanguages(pool)
+    val catalogPoolForSettings = remember(allWorkingUnfiltered, visibleStandardChannels) {
+        allWorkingUnfiltered.ifEmpty { visibleStandardChannels }
     }
-    val workingChannels = remember(allWorkingUnfiltered, selectedLanguages) {
-        if (selectedLanguages.isEmpty()) allWorkingUnfiltered
-        else allWorkingUnfiltered.filter { selectedLanguages.contains(CatalogData.inferChannelLanguage(it)) }
+    val baseLanguages = remember(catalogPoolForSettings) {
+        CatalogData.getAvailableLanguages(catalogPoolForSettings)
     }
-    val filteredByLanguageCount = (allWorkingUnfiltered.size - workingChannels.size).coerceAtLeast(0)
+    val baseCategories = remember(catalogPoolForSettings) {
+        CatalogData.getAvailableCategories(catalogPoolForSettings)
+    }
+
+    fun matchesLang(ch: IptvChannel, langs: Set<String>): Boolean {
+        if (langs.contains(CatalogData.ALL_LANGUAGES_SENTINEL)) return true
+        if (langs.isEmpty()) return false
+        return langs.contains(CatalogData.inferChannelLanguage(ch))
+    }
+
+    fun matchesCat(ch: IptvChannel, disabledCats: Set<String>): Boolean {
+        if (disabledCats.isEmpty()) return true
+        val key = ch.category.trim().lowercase().ifBlank { "other" }
+        return !disabledCats.contains(key)
+    }
+
+    // Language counts dynamically reflect active Categories (drop to 0 when all categories are OFF)
+    val categoryFilteredCatalog = remember(catalogPoolForSettings, disabledCategories) {
+        catalogPoolForSettings.filter { matchesCat(it, disabledCategories) }
+    }
+    val availableLanguages = remember(baseLanguages, categoryFilteredCatalog) {
+        val counts = HashMap<String, Int>()
+        for (ch in categoryFilteredCatalog) {
+            val lang = CatalogData.inferChannelLanguage(ch)
+            counts[lang] = (counts[lang] ?: 0) + 1
+        }
+        baseLanguages
+            .map { (name, _) -> name to (counts[name] ?: 0) }
+            .sortedWith { a, b ->
+                when {
+                    a.first == "Other" -> 1
+                    b.first == "Other" -> -1
+                    b.second != a.second -> b.second.compareTo(a.second)
+                    else -> a.first.compareTo(b.first, ignoreCase = true)
+                }
+            }
+    }
+
+    // Category counts dynamically reflect active Languages (drop to 0 when all languages are OFF)
+    val languageFilteredCatalog = remember(catalogPoolForSettings, selectedLanguages) {
+        catalogPoolForSettings.filter { matchesLang(it, selectedLanguages) }
+    }
+    val availableCategories = remember(baseCategories, languageFilteredCatalog) {
+        val counts = HashMap<String, Int>()
+        for (ch in languageFilteredCatalog) {
+            val key = ch.category.trim().lowercase().ifBlank { "other" }
+            counts[key] = (counts[key] ?: 0) + 1
+        }
+        baseCategories
+            .map { (name, _) ->
+                val key = name.trim().lowercase().ifBlank { "other" }
+                name to (counts[key] ?: 0)
+            }
+            .sortedWith { a, b ->
+                when {
+                    a.first.equals("Other", ignoreCase = true) -> 1
+                    b.first.equals("Other", ignoreCase = true) -> -1
+                    b.second != a.second -> b.second.compareTo(a.second)
+                    else -> a.first.compareTo(b.first, ignoreCase = true)
+                }
+            }
+    }
+    val otherLanguageBreakdown = remember(categoryFilteredCatalog) {
+        val otherOnly = categoryFilteredCatalog.filter { CatalogData.inferChannelLanguage(it) == "Other" }
+        CatalogData.getAvailableCategories(otherOnly).take(6)
+    }
+    val langFilteredWorking = remember(allWorkingUnfiltered, selectedLanguages) {
+        allWorkingUnfiltered.filter { matchesLang(it, selectedLanguages) }
+    }
+    val filteredByLanguageCount = (allWorkingUnfiltered.size - langFilteredWorking.size).coerceAtLeast(0)
+    val workingChannels = remember(langFilteredWorking, disabledCategories) {
+        langFilteredWorking.filter { matchesCat(it, disabledCategories) }
+    }
     val latencyFilteredWorking = remember(workingChannels, maxLatencyMs) {
         if (maxLatencyMs <= 0) workingChannels
         else workingChannels.filter { it.latencyMs == null || it.latencyMs <= maxLatencyMs }
@@ -651,6 +767,35 @@ fun CinemaHubApp(
     val filteredByLatencyCount = (workingChannels.size - latencyFilteredWorking.size).coerceAtLeast(0)
     val detectedBrandGroups = remember(latencyFilteredWorking) {
         CatalogData.detectBrandGroups(latencyFilteredWorking)
+    }
+    val activeBrandGroups = remember(detectedBrandGroups, customBrandRowsEnabled, disabledBrandGroups) {
+        if (!customBrandRowsEnabled) emptyList()
+        else detectedBrandGroups.filterNot { disabledBrandGroups.contains(it.key.lowercase()) }
+    }
+    val settingsBrandGroups = remember(catalogPoolForSettings) {
+        CatalogData.detectBrandGroups(catalogPoolForSettings)
+    }
+    val pinnedSidebarItems = remember(sidebarPinned, detectedBrandGroups, settingsBrandGroups, baseCategories) {
+        val brandNameByKey = HashMap<String, String>()
+        for (g in settingsBrandGroups) brandNameByKey[g.key.lowercase()] = g.name
+        for (g in detectedBrandGroups) brandNameByKey[g.key.lowercase()] = g.name
+        val catNameByKey = HashMap<String, String>()
+        for ((cName, _) in baseCategories) {
+            catNameByKey[cName.trim().lowercase().ifBlank { "other" }] = cName
+        }
+        val out = ArrayList<Triple<String, String, String>>(sidebarPinned.size)
+        for (token in sidebarPinned) {
+            if (token.startsWith("brand:")) {
+                val key = token.removePrefix("brand:").lowercase()
+                val label = brandNameByKey[key] ?: key.replaceFirstChar { it.uppercase() }
+                out.add(Triple("brand", key, label))
+            } else if (token.startsWith("cat:")) {
+                val key = token.removePrefix("cat:").trim().lowercase().ifBlank { "other" }
+                val label = catNameByKey[key] ?: key.replaceFirstChar { it.uppercase() }
+                out.add(Triple("cat", key, label))
+            }
+        }
+        out
     }
     val offlineCount = (visibleStandardChannels.size - allWorkingUnfiltered.size).coerceAtLeast(0)
     val hiddenChannels = remember(channels, hiddenIds) { channels.filter { hiddenIds.contains(it.id) } }
@@ -710,12 +855,14 @@ fun CinemaHubApp(
         IptvPlayerScreen(
             initialChannel = ch,
             queue = queue,
+            brandGroups = if (wScope == PlaylistScope.INCOGNITO) emptyList() else activeBrandGroups,
             recentIds = if (wScope == PlaylistScope.INCOGNITO) emptyList() else recentIds,
             watchCounts = if (wScope == PlaylistScope.INCOGNITO) incWatchCounts else watchCounts,
             favoriteIds = if (wScope == PlaylistScope.INCOGNITO) incFavoriteIds else favoriteIds,
             step2Mode = playerStep2Mode,
             step3Mode = playerStep3Mode,
             step4Mode = playerStep4Mode,
+            controlsTimeoutSeconds = playerControlsTimeoutSeconds,
             errorSkipSeconds = errorSkipSeconds,
             showSkipNowButton = showSkipNowButton,
             showStayHereButton = showStayHereButton,
@@ -797,6 +944,11 @@ fun CinemaHubApp(
                     showCategoryRows = showHomeCategories,
                     customBrandRowsEnabled = customBrandRowsEnabled,
                     disabledBrandGroups = disabledBrandGroups,
+                    activeFilterType = activeSidebarFilter?.first,
+                    activeFilterKey = activeSidebarFilter?.second,
+                    activeFilterLabel = activeSidebarFilter?.third,
+                    onClearSidebarFilter = { activeSidebarFilter = null },
+                    onLockSidebarFocus = { sidebarFocusGuard = it },
                     searchQuery = searchQuery,
                     onSearchQueryChange = { searchQuery = it },
                     onVoiceSearch = {
@@ -831,6 +983,7 @@ fun CinemaHubApp(
                     thumbnailSize = thumbnailSize,
                     epgMap = epgMap,
                     nowTick = nowTick,
+                    onLockSidebarFocus = { sidebarFocusGuard = it },
                     onWatchChannel = { activeWatch = it to PlaylistScope.STANDARD },
                     onToggleFavorite = { toggleFav(PlaylistScope.STANDARD, it) },
                     onHideChannel = { hideChannel(PlaylistScope.STANDARD, it) }
@@ -845,8 +998,8 @@ fun CinemaHubApp(
                     scanProgress = scanProgress,
                     onAddUrl = { name, url, epg -> handleAddUrl(PlaylistScope.STANDARD, name, url, epg) },
                     onPickFile = {
-                        onPickPlaylistFile { fileName, content ->
-                            handleImportFile(PlaylistScope.STANDARD, fileName, content)
+                        onPickPlaylistFile { files ->
+                            handleImportFiles(PlaylistScope.STANDARD, files)
                         }
                     },
                     onUpdatePlaylist = { id, name, url, epg ->
@@ -869,7 +1022,7 @@ fun CinemaHubApp(
                         scope.launch { prefsRepo.savePlaylists(PlaylistScope.STANDARD, playlists) }
                     },
                     onScanAll = { startScan(PlaylistScope.STANDARD) },
-                    onScanOne = { startScan(PlaylistScope.STANDARD, onlyId = it) },
+                    onScanOne = { startScan(PlaylistScope.STANDARD, onlyIds = setOf(it)) },
                     onCancelScan = {
                         stdScanJob?.cancel()
                         scanProgress = ScanProgress()
@@ -919,6 +1072,7 @@ fun CinemaHubApp(
                     nowTick = nowTick,
                     pinSet = !incPinHash.isNullOrBlank(),
                     unlocked = incUnlocked,
+                    onLockSidebarFocus = { sidebarFocusGuard = it },
                     onUnlock = { entered ->
                         val ok = incPinHash == CatalogData.sha256Hex(entered.trim())
                         if (ok) {
@@ -961,8 +1115,8 @@ fun CinemaHubApp(
                     onDeleteProfile = { deleteProfile2() },
                     onAddUrl = { name, url, epg -> handleAddUrl(PlaylistScope.INCOGNITO, name, url, epg) },
                     onPickFile = {
-                        onPickPlaylistFile { fileName, content ->
-                            handleImportFile(PlaylistScope.INCOGNITO, fileName, content)
+                        onPickPlaylistFile { files ->
+                            handleImportFiles(PlaylistScope.INCOGNITO, files)
                         }
                     },
                     onUpdatePlaylist = { id, name, url, epg ->
@@ -985,7 +1139,7 @@ fun CinemaHubApp(
                         scope.launch { prefsRepo.savePlaylists(PlaylistScope.INCOGNITO, incPlaylists) }
                     },
                     onScanAll = { startScan(PlaylistScope.INCOGNITO) },
-                    onScanOne = { startScan(PlaylistScope.INCOGNITO, onlyId = it) },
+                    onScanOne = { startScan(PlaylistScope.INCOGNITO, onlyIds = setOf(it)) },
                     onCancelScan = {
                         incScanJob?.cancel()
                         incScanProgress = ScanProgress()
@@ -1017,6 +1171,7 @@ fun CinemaHubApp(
                     playerStep2Mode = playerStep2Mode,
                     playerStep3Mode = playerStep3Mode,
                     playerStep4Mode = playerStep4Mode,
+                    playerControlsTimeoutSeconds = playerControlsTimeoutSeconds,
                     showHomeFavorites = showHomeFavorites,
                     showHomeFrequent = showHomeFrequent,
                     showHomeRecent = showHomeRecent,
@@ -1029,6 +1184,10 @@ fun CinemaHubApp(
                     showStayHereButton = showStayHereButton,
                     availableLanguages = availableLanguages,
                     selectedLanguages = selectedLanguages,
+                    otherLanguageBreakdown = otherLanguageBreakdown,
+                    availableCategories = availableCategories,
+                    disabledCategories = disabledCategories,
+                    sidebarPinned = sidebarPinned,
                     hiddenChannelsCount = hiddenChannels.size,
                     profile2Enabled = profile2Enabled,
                     profile2Name = profile2Name,
@@ -1061,6 +1220,10 @@ fun CinemaHubApp(
                     onSelectPlayerStep4Mode = { mode ->
                         playerStep4Mode = mode
                         scope.launch { prefsRepo.savePlayerStep4Mode(mode) }
+                    },
+                    onSelectPlayerControlsTimeoutSeconds = { sec ->
+                        playerControlsTimeoutSeconds = sec
+                        scope.launch { prefsRepo.savePlayerControlsTimeoutSeconds(sec) }
                     },
                     onToggleHomeFavorites = {
                         val next = !showHomeFavorites
@@ -1112,13 +1275,53 @@ fun CinemaHubApp(
                         scope.launch { prefsRepo.saveShowStayHereButton(next) }
                     },
                     onToggleLanguage = { lang ->
-                        val next = if (selectedLanguages.contains(lang)) selectedLanguages - lang else selectedLanguages + lang
+                        val next = when {
+                            selectedLanguages.contains(CatalogData.ALL_LANGUAGES_SENTINEL) -> setOf(lang)
+                            selectedLanguages.contains(lang) -> selectedLanguages - lang
+                            else -> selectedLanguages + lang
+                        }
                         selectedLanguages = next
                         scope.launch { prefsRepo.saveSelectedLanguages(next) }
                     },
                     onClearLanguages = {
+                        val next = setOf(CatalogData.ALL_LANGUAGES_SENTINEL)
+                        selectedLanguages = next
+                        scope.launch { prefsRepo.saveSelectedLanguages(next) }
+                    },
+                    onTurnAllLanguagesOff = {
                         selectedLanguages = emptySet()
                         scope.launch { prefsRepo.saveSelectedLanguages(emptySet()) }
+                    },
+                    onToggleCategory = { catName ->
+                        val key = catName.trim().lowercase().ifBlank { "other" }
+                        val next = if (disabledCategories.contains(key)) disabledCategories - key else disabledCategories + key
+                        disabledCategories = next
+                        scope.launch { prefsRepo.saveDisabledCategories(next) }
+                    },
+                    onEnableAllCategories = {
+                        disabledCategories = emptySet()
+                        scope.launch { prefsRepo.saveDisabledCategories(emptySet()) }
+                    },
+                    onDisableAllCategories = {
+                        val allKeys = baseCategories.mapTo(HashSet()) { (catName, _) ->
+                            catName.trim().lowercase().ifBlank { "other" }
+                        }
+                        disabledCategories = allKeys
+                        scope.launch { prefsRepo.saveDisabledCategories(allKeys) }
+                    },
+                    onToggleSidebarPinned = { token ->
+                        val next = if (sidebarPinned.contains(token)) {
+                            sidebarPinned.filterNot { it == token }
+                        } else {
+                            sidebarPinned + token
+                        }
+                        sidebarPinned = next
+                        scope.launch { prefsRepo.saveSidebarPinned(next) }
+                    },
+                    onClearSidebarPinned = {
+                        sidebarPinned = emptyList()
+                        activeSidebarFilter = null
+                        scope.launch { prefsRepo.saveSidebarPinned(emptyList()) }
                     },
                     onRestoreAllHidden = { restoreAllHidden(PlaylistScope.STANDARD) },
                     onCreateProfile2 = { chosenName ->
@@ -1154,6 +1357,11 @@ fun CinemaHubApp(
             }
         }
 
+        // Collapse expanded "More" overflow automatically whenever sidebar closes
+        LaunchedEffect(sidebarExpanded) {
+            if (!sidebarExpanded) sidebarMoreOpen = false
+        }
+
         // Subtle scrim dims thumbnails behind the expanded menu (never reflows or pushes content sideways)
         if (scrimAlpha > 0.01f) {
             Box(
@@ -1170,7 +1378,7 @@ fun CinemaHubApp(
             )
         }
 
-        // YouTube TV-style left rail: slim fixed strip that expands over content on focus/Left D-pad
+        // YouTube TV-style overlay left rail: collapses to 64dp icons, expands over content to 220dp when focused
         Box(
             modifier = Modifier
                 .align(Alignment.CenterStart)
@@ -1178,13 +1386,26 @@ fun CinemaHubApp(
                 .fillMaxHeight()
                 .zIndex(20f)
                 .background(if (inIncognito) Color(0xFF0E0E17) else CinemaRail)
-                .onFocusChanged { sidebarExpanded = it.hasFocus }
+                .focusProperties { canFocus = !sidebarFocusGuard }
+                .onFocusChanged {
+                    sidebarExpanded = it.hasFocus
+                    if (!it.hasFocus) sidebarMoreOpen = false
+                }
                 .onPreviewKeyEvent { keyEvent ->
                     val native = keyEvent.nativeKeyEvent
                     if (sidebarExpanded && native.action == KeyEvent.ACTION_DOWN) {
-                        if (native.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT || native.keyCode == KeyEvent.KEYCODE_BACK) {
+                        if (native.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
                             sidebarExpanded = false
                             focusManager.moveFocus(FocusDirection.Right)
+                            return@onPreviewKeyEvent true
+                        }
+                        if (native.keyCode == KeyEvent.KEYCODE_BACK) {
+                            if (sidebarMoreOpen) {
+                                sidebarMoreOpen = false
+                            } else {
+                                sidebarExpanded = false
+                                focusManager.moveFocus(FocusDirection.Right)
+                            }
                             return@onPreviewKeyEvent true
                         }
                     }
@@ -1194,12 +1415,13 @@ fun CinemaHubApp(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = if (sidebarExpanded) 10.dp else 8.dp, vertical = 18.dp),
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = if (sidebarExpanded) 10.dp else 8.dp, vertical = 14.dp),
                 horizontalAlignment = if (sidebarExpanded) Alignment.Start else Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = if (sidebarExpanded) 8.dp else 0.dp, vertical = 8.dp),
+                    modifier = Modifier.padding(horizontal = if (sidebarExpanded) 8.dp else 0.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -1228,33 +1450,108 @@ fun CinemaHubApp(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(4.dp))
 
-                SidebarNavItem(label = "Home", icon = Icons.Filled.Home, selected = nav == NavSection.HOME, expanded = sidebarExpanded) {
+                SidebarNavItem(
+                    label = "Home",
+                    icon = Icons.Filled.Home,
+                    selected = nav == NavSection.HOME && activeSidebarFilter == null,
+                    expanded = sidebarExpanded
+                ) {
+                    activeSidebarFilter = null
+                    sidebarMoreOpen = false
                     nav = NavSection.HOME
                     sidebarExpanded = false
                     focusManager.moveFocus(FocusDirection.Right)
                 }
                 SidebarNavItem(label = "Favorites", icon = Icons.Filled.Star, selected = nav == NavSection.FAVORITES, expanded = sidebarExpanded) {
+                    sidebarMoreOpen = false
                     nav = NavSection.FAVORITES
                     sidebarExpanded = false
                     focusManager.moveFocus(FocusDirection.Right)
                 }
                 SidebarNavItem(label = "Playlists", icon = Icons.Filled.List, selected = nav == NavSection.PLAYLISTS, expanded = sidebarExpanded) {
+                    sidebarMoreOpen = false
                     nav = NavSection.PLAYLISTS
                     sidebarExpanded = false
                     focusManager.moveFocus(FocusDirection.Right)
                 }
                 SidebarNavItem(label = "Search", icon = Icons.Filled.Search, selected = nav == NavSection.SEARCH, expanded = sidebarExpanded) {
+                    sidebarMoreOpen = false
                     nav = NavSection.SEARCH
                     sidebarExpanded = false
                     focusManager.moveFocus(FocusDirection.Right)
                 }
 
+                if (pinnedSidebarItems.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp, horizontal = if (sidebarExpanded) 8.dp else 4.dp)
+                            .height(1.dp)
+                            .background(Color.White.copy(alpha = 0.1f))
+                    )
+                    pinnedSidebarItems.take(5).forEach { (type, key, label) ->
+                        val isActiveShortcut = nav == NavSection.HOME &&
+                            activeSidebarFilter?.first == type &&
+                            activeSidebarFilter?.second == key
+                        SidebarShortcutItem(
+                            label = label,
+                            selected = isActiveShortcut,
+                            expanded = sidebarExpanded,
+                            onClick = {
+                                activeSidebarFilter = Triple(type, key, label)
+                                sidebarMoreOpen = false
+                                nav = NavSection.HOME
+                                sidebarExpanded = false
+                                focusManager.moveFocus(FocusDirection.Right)
+                            }
+                        )
+                    }
+                    if (pinnedSidebarItems.size > 5) {
+                        SidebarNavItem(
+                            label = if (sidebarMoreOpen) "Show less" else "More (${pinnedSidebarItems.size - 5})",
+                            icon = if (sidebarMoreOpen) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                            selected = sidebarMoreOpen,
+                            expanded = sidebarExpanded
+                        ) {
+                            val next = !sidebarMoreOpen
+                            sidebarMoreOpen = next
+                            if (next) {
+                                scope.launch {
+                                    delay(30)
+                                    runCatching { sixthPinnedFocus.requestFocus() }
+                                }
+                            }
+                        }
+
+                        if (sidebarExpanded && sidebarMoreOpen) {
+                            pinnedSidebarItems.drop(5).forEachIndexed { idx, (type, key, label) ->
+                                val isActiveShortcut = nav == NavSection.HOME &&
+                                    activeSidebarFilter?.first == type &&
+                                    activeSidebarFilter?.second == key
+                                SidebarShortcutItem(
+                                    label = label,
+                                    selected = isActiveShortcut,
+                                    expanded = true,
+                                    modifier = if (idx == 0) Modifier.focusRequester(sixthPinnedFocus) else Modifier,
+                                    onClick = {
+                                        activeSidebarFilter = Triple(type, key, label)
+                                        sidebarMoreOpen = false
+                                        nav = NavSection.HOME
+                                        sidebarExpanded = false
+                                        focusManager.moveFocus(FocusDirection.Right)
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 8.dp, horizontal = if (sidebarExpanded) 8.dp else 4.dp)
+                        .padding(vertical = 4.dp, horizontal = if (sidebarExpanded) 8.dp else 4.dp)
                         .height(1.dp)
                         .background(Color.White.copy(alpha = 0.1f))
                 )
@@ -1267,6 +1564,7 @@ fun CinemaHubApp(
                         expanded = sidebarExpanded,
                         activeTint = IncognitoAccent
                     ) {
+                        sidebarMoreOpen = false
                         touchProfile2Used()
                         nav = NavSection.INCOGNITO
                         sidebarExpanded = false
@@ -1275,13 +1573,14 @@ fun CinemaHubApp(
                 }
 
                 SidebarNavItem(label = "Settings", icon = Icons.Filled.Settings, selected = nav == NavSection.SETTINGS, expanded = sidebarExpanded) {
+                    sidebarMoreOpen = false
                     nav = NavSection.SETTINGS
                     sidebarExpanded = false
                     focusManager.moveFocus(FocusDirection.Right)
                 }
             }
 
-            // Crisp right-edge hairline divider separating menu from content
+            // Crisp right-edge hairline divider separating rail from content
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
@@ -1300,6 +1599,7 @@ private fun SidebarNavItem(
     selected: Boolean,
     expanded: Boolean,
     activeTint: Color = CinemaRed,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     var focused by remember { mutableStateOf(false) }
@@ -1322,13 +1622,13 @@ private fun SidebarNavItem(
         label = "nav_fg"
     )
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(8.dp))
             .background(bg)
             .onFocusChanged { focused = it.hasFocus }
             .clickable(onClick = onClick)
-            .padding(horizontal = if (expanded) 10.dp else 0.dp, vertical = 10.dp),
+            .padding(horizontal = if (expanded) 10.dp else 0.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = if (expanded) Arrangement.spacedBy(12.dp) else Arrangement.Center
     ) {
@@ -1345,7 +1645,7 @@ private fun SidebarNavItem(
             imageVector = icon,
             contentDescription = label,
             tint = contentTint,
-            modifier = Modifier.size(19.dp)
+            modifier = Modifier.size(18.dp)
         )
         if (expanded) {
             Text(
@@ -1353,7 +1653,90 @@ private fun SidebarNavItem(
                 color = contentTint,
                 fontSize = 13.sp,
                 fontWeight = if (selected || focused) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun SidebarShortcutItem(
+    label: String,
+    selected: Boolean,
+    expanded: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    var focused by remember { mutableStateOf(false) }
+    val bg by androidx.compose.animation.animateColorAsState(
+        targetValue = when {
+            focused -> Color(0xFFF1F1F1)
+            selected -> Color(0xFF23232B)
+            else -> Color.Transparent
+        },
+        animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing),
+        label = "shortcut_bg"
+    )
+    val contentTint by androidx.compose.animation.animateColorAsState(
+        targetValue = when {
+            focused -> Color(0xFF0F0F0F)
+            selected -> Color.White
+            else -> CinemaMuted
+        },
+        animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing),
+        label = "shortcut_fg"
+    )
+    val monogram = remember(label) { CatalogData.initialsFor(label) }
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(bg)
+            .onFocusChanged { focused = it.hasFocus }
+            .clickable(onClick = onClick)
+            .padding(horizontal = if (expanded) 10.dp else 0.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = if (expanded) Arrangement.spacedBy(12.dp) else Arrangement.Center
+    ) {
+        if (expanded && selected) {
+            Box(
+                modifier = Modifier
+                    .width(3.dp)
+                    .height(14.dp)
+                    .clip(CircleShape)
+                    .background(if (focused) Color(0xFF0F0F0F) else CinemaRed)
+            )
+        }
+        Box(
+            modifier = Modifier
+                .size(20.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(
+                    when {
+                        focused -> Color(0xFF0F0F0F).copy(alpha = 0.12f)
+                        selected -> CinemaRed.copy(alpha = 0.25f)
+                        else -> Color.White.copy(alpha = 0.08f)
+                    }
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = monogram,
+                color = contentTint,
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.Bold,
                 maxLines = 1
+            )
+        }
+        if (expanded) {
+            Text(
+                text = label,
+                color = contentTint,
+                fontSize = 12.5.sp,
+                fontWeight = if (selected || focused) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
