@@ -67,12 +67,71 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Build IPTV Debug APK
+      - name: Configure persistent APK signing & versioning
+        id: signing
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          APP_VERSION_CODE=$((100 + GITHUB_RUN_NUMBER))
+          APP_VERSION_NAME="2.0.${GITHUB_RUN_NUMBER}"
+          echo "APP_VERSION_CODE=${APP_VERSION_CODE}" >> "$GITHUB_ENV"
+          echo "APP_VERSION_NAME=${APP_VERSION_NAME}" >> "$GITHUB_ENV"
+          echo "version_code=${APP_VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${APP_VERSION_NAME}" >> "$GITHUB_OUTPUT"
+
+          MISSING=()
+          COUNT_SET=0
+          [ -n "$ANDROID_KEYSTORE_BASE64" ] && COUNT_SET=$((COUNT_SET + 1)) || MISSING+=("ANDROID_KEYSTORE_BASE64")
+          [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && COUNT_SET=$((COUNT_SET + 1)) || MISSING+=("ANDROID_KEYSTORE_PASSWORD")
+          [ -n "$ANDROID_KEY_ALIAS" ] && COUNT_SET=$((COUNT_SET + 1)) || MISSING+=("ANDROID_KEY_ALIAS")
+          [ -n "$ANDROID_KEY_PASSWORD" ] && COUNT_SET=$((COUNT_SET + 1)) || MISSING+=("ANDROID_KEY_PASSWORD")
+
+          if [ "$COUNT_SET" -eq 0 ]; then
+            echo "mode=debug" >> "$GITHUB_OUTPUT"
+            echo "gradle_task=assembleDebug" >> "$GITHUB_OUTPUT"
+            echo "apk_path=android/app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_OUTPUT"
+            echo "::warning::Persistent signing secrets are not set yet. Building debug APK with a temporary key (future updates will conflict until you add the 4 signing secrets)."
+            exit 0
+          fi
+
+          if [ "$COUNT_SET" -lt 4 ]; then
+            echo "::error::Incomplete signing secrets. Missing: ${MISSING[*]}. Add all 4 secrets under Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
+          KS_PATH="${RUNNER_TEMP}/iptv-release.jks"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n\t ' | base64 -d > "$KS_PATH"
+
+          if ! [ -s "$KS_PATH" ]; then
+            echo "::error::Decoded ANDROID_KEYSTORE_BASE64 is empty. Re-encode your .jks file carefully."
+            exit 1
+          fi
+
+          if ! keytool -list -keystore "$KS_PATH" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" >/dev/null 2>&1; then
+            echo "::error::Could not open keystore with ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS. Double-check your secret values."
+            exit 1
+          fi
+
+          echo "ANDROID_KEYSTORE_PATH=${KS_PATH}" >> "$GITHUB_ENV"
+          echo "mode=release" >> "$GITHUB_OUTPUT"
+          echo "gradle_task=assembleRelease" >> "$GITHUB_OUTPUT"
+          echo "apk_path=android/app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_OUTPUT"
+
+      - name: Build IPTV Android TV APK
         working-directory: android
         shell: bash
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          TASK="${{ steps.signing.outputs.gradle_task }}"
           set +e
-          gradle assembleDebug --no-daemon --stacktrace 2>&1 | tee /tmp/gradle-build.log
+          gradle "$TASK" --no-daemon --stacktrace 2>&1 | tee /tmp/gradle-build.log
           EXIT_CODE=${PIPESTATUS[0]}
           set -e
           if [ "$EXIT_CODE" -ne 0 ]; then
@@ -86,8 +145,73 @@ jobs:
             exit "$EXIT_CODE"
           fi
 
-      - name: Prepare direct download APK filename
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk IPTV-AndroidTV.apk
+      - name: Prepare, verify, and summarize APK
+        id: verify
+        shell: bash
+        run: |
+          cp "${{ steps.signing.outputs.apk_path }}" IPTV-AndroidTV.apk
+          APKSIGNER="${ANDROID_SDK_ROOT}/build-tools/34.0.0/apksigner"
+          AAPT="${ANDROID_SDK_ROOT}/build-tools/34.0.0/aapt"
+
+          CERT_SHA256="unknown"
+          if [ -x "$APKSIGNER" ]; then
+            VERIFY_OUT="$("$APKSIGNER" verify --print-certs IPTV-AndroidTV.apk 2>&1)"
+            CERT_SHA256="$(printf '%s\n' "$VERIFY_OUT" | grep -m1 'SHA-256 digest:' | awk '{print $NF}')"
+          fi
+
+          PKG_ID="com.cinemahub.tv"
+          if [ "${{ steps.signing.outputs.mode }}" = "debug" ]; then
+            PKG_ID="com.cinemahub.tv.debug"
+          fi
+          if [ -x "$AAPT" ]; then
+            DETECTED_PKG="$("$AAPT" dump badging IPTV-AndroidTV.apk 2>/dev/null | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -n1)"
+            [ -n "$DETECTED_PKG" ] && PKG_ID="$DETECTED_PKG"
+          fi
+
+          echo "sha256=${CERT_SHA256}" >> "$GITHUB_OUTPUT"
+          echo "pkg_id=${PKG_ID}" >> "$GITHUB_OUTPUT"
+
+          cat >> "$GITHUB_STEP_SUMMARY" <<EOF
+          ### IPTV Android TV APK Summary
+          | Field | Value |
+          | --- | --- |
+          | Build Mode | \`${{ steps.signing.outputs.mode }}\` |
+          | Package ID | \`${PKG_ID}\` |
+          | Version | \`${{ steps.signing.outputs.version_name }}\` (code \`${{ steps.signing.outputs.version_code }}\`) |
+          | Signing Cert SHA-256 | \`${CERT_SHA256}\` |
+          EOF
+
+          if [ "${{ steps.signing.outputs.mode }}" = "release" ]; then
+            cat > release-notes.md <<EOF
+          Installable **IPTV** Android TV APK built automatically from \`android/\` for **Xiaomi TV Box** and **Google TV**.
+
+          - **Version:** \`${{ steps.signing.outputs.version_name }}\` (build \`${{ steps.signing.outputs.version_code }}\`)
+          - **Package ID:** \`${PKG_ID}\`
+          - **Signing:** Persistent release key (supports **in-place updates** with no uninstall needed after your first install of this signed version)
+          - **Cert SHA-256:** \`${CERT_SHA256}\`
+
+          Direct download link: \`IPTV-AndroidTV.apk\`
+          EOF
+          else
+            cat >> "$GITHUB_STEP_SUMMARY" <<EOF
+
+          > **Action needed for conflict-free updates:** Add the 4 GitHub Secrets (\`ANDROID_KEYSTORE_BASE64\`, \`ANDROID_KEYSTORE_PASSWORD\`, \`ANDROID_KEY_ALIAS\`, \`ANDROID_KEY_PASSWORD\`) as documented in \`README.md\`.
+          EOF
+            cat > release-notes.md <<EOF
+          Installable **IPTV** Android TV APK built automatically from \`android/\` for **Xiaomi TV Box** and **Google TV**.
+
+          - **Version:** \`${{ steps.signing.outputs.version_name }}\` (build \`${{ steps.signing.outputs.version_code }}\`)
+          - **Package ID:** \`${PKG_ID}\`
+          - **Signing:** Temporary debug key (add the 4 signing secrets in GitHub Settings to enable conflict-free in-place updates)
+
+          Direct download link: \`IPTV-AndroidTV.apk\`
+          EOF
+          fi
+
+      - name: Clean up temporary keystore
+        if: always()
+        shell: bash
+        run: rm -f "${RUNNER_TEMP}/iptv-release.jks"
 
       - name: Upload APK workflow artifact
         uses: actions/upload-artifact@v6
@@ -100,10 +224,7 @@ jobs:
         with:
           tag_name: latest
           name: IPTV Android TV — Latest APK
-          body: |
-            Installable **IPTV** Android TV APK built automatically from `android/` for **Xiaomi TV Box** and **Google TV**.
-
-            Direct download link: `IPTV-AndroidTV.apk`
+          body_path: release-notes.md
           files: IPTV-AndroidTV.apk
           fail_on_unmatched_files: true
           prerelease: false

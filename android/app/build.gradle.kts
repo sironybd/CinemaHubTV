@@ -1,8 +1,42 @@
+import java.io.FileInputStream
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+val keystoreProps = Properties()
+val keystorePropsFile = rootProject.file("keystore.properties")
+if (keystorePropsFile.exists()) {
+    FileInputStream(keystorePropsFile).use { keystoreProps.load(it) }
+}
+
+fun signingValue(envKey: String, propKey: String): String? =
+    System.getenv(envKey)?.takeIf { it.isNotBlank() }
+        ?: keystoreProps.getProperty(propKey)?.takeIf { it.isNotBlank() }
+
+val ksPath = signingValue("ANDROID_KEYSTORE_PATH", "storeFile")
+val ksPassword = signingValue("ANDROID_KEYSTORE_PASSWORD", "storePassword")
+val ksAlias = signingValue("ANDROID_KEY_ALIAS", "keyAlias")
+val ksKeyPassword = signingValue("ANDROID_KEY_PASSWORD", "keyPassword")
+val ksFile = ksPath?.let { path ->
+    val direct = file(path)
+    if (direct.exists()) direct else rootProject.file(path).takeIf { it.exists() }
+}
+val hasPersistentSigning =
+    ksFile != null &&
+        !ksPassword.isNullOrBlank() &&
+        !ksAlias.isNullOrBlank() &&
+        !ksKeyPassword.isNullOrBlank()
+
+val resolvedVersionCode = (findProperty("appVersionCode") as? String)?.toIntOrNull()
+    ?: System.getenv("APP_VERSION_CODE")?.toIntOrNull()
+    ?: 2
+val resolvedVersionName = (findProperty("appVersionName") as? String)?.takeIf { it.isNotBlank() }
+    ?: System.getenv("APP_VERSION_NAME")?.takeIf { it.isNotBlank() }
+    ?: "2.0.0"
 
 android {
     namespace = "com.cinemahub.tv"
@@ -12,20 +46,41 @@ android {
         applicationId = "com.cinemahub.tv"
         minSdk = 23
         targetSdk = 34
-        versionCode = 2
-        versionName = "2.0.0"
+        versionCode = resolvedVersionCode
+        versionName = resolvedVersionName
+    }
+
+    signingConfigs {
+        if (hasPersistentSigning) {
+            create("persistent") {
+                storeFile = ksFile
+                storePassword = ksPassword
+                keyAlias = ksAlias
+                keyPassword = ksKeyPassword
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            isShrinkResources = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            if (hasPersistentSigning) {
+                signingConfig = signingConfigs.getByName("persistent")
+            }
         }
         debug {
             applicationIdSuffix = ".debug"
+            if (hasPersistentSigning) {
+                signingConfig = signingConfigs.getByName("persistent")
+            }
         }
     }
 
