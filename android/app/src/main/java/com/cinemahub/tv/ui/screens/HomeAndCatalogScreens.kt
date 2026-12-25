@@ -1070,6 +1070,8 @@ fun FavoritesIptvScreen(
         onLockSidebarFocus(menuTarget != null)
     }
 
+    val uniqueFavorites = remember(favoriteChannels) { favoriteChannels.distinctBy { it.id } }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1106,7 +1108,6 @@ fun FavoritesIptvScreen(
                     )
                 }
             } else {
-                val uniqueFavorites = remember(favoriteChannels) { favoriteChannels.distinctBy { it.id } }
                 val favIdsSnapshot = uniqueFavorites.map { it.id }
                 items(uniqueFavorites, key = { it.id }) { ch ->
                     YouTubeChannelCard(
