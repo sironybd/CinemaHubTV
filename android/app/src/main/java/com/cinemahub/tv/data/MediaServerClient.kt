@@ -10,6 +10,8 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.xmlpull.v1.XmlPullParser
@@ -28,7 +30,14 @@ data class ProbeResult(
 )
 
 class MediaServerClient {
+    private val probeDispatcher = Dispatcher().apply {
+        maxRequests = 12
+        maxRequestsPerHost = 4
+    }
+
     private val httpClient = OkHttpClient.Builder()
+        .dispatcher(probeDispatcher)
+        .connectionPool(ConnectionPool(8, 30, TimeUnit.SECONDS))
         .followRedirects(true)
         .followSslRedirects(true)
         .connectTimeout(5, TimeUnit.SECONDS)
@@ -36,10 +45,11 @@ class MediaServerClient {
         .build()
 
     private val epgClient = OkHttpClient.Builder()
+        .connectionPool(ConnectionPool(2, 30, TimeUnit.SECONDS))
         .followRedirects(true)
         .followSslRedirects(true)
         .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(18, TimeUnit.SECONDS)
         .build()
 
     private val attrRegex = Regex("([a-zA-Z0-9_-]+)\\s*=\\s*\"([^\"]*)\"")
@@ -194,7 +204,7 @@ class MediaServerClient {
 
     suspend fun probeChannelsBatch(
         channels: List<IptvChannel>,
-        concurrency: Int = 14,
+        concurrency: Int = 6,
         onResult: suspend (ProbeResult) -> Unit
     ) = withContext(Dispatchers.IO) {
         val semaphore = Semaphore(concurrency)
@@ -234,7 +244,7 @@ class MediaServerClient {
         // First try lightweight HEAD; fall back to Range GET if server rejects HEAD
         val headResult = runCatching {
             val req = Request.Builder().url(url).head().header("User-Agent", ua).apply {
-                if (isSafeHttpUrl(httpReferrer)) header("Referer", httpReferrer!!)
+                if (httpReferrer != null && isSafeHttpUrl(httpReferrer)) header("Referer", httpReferrer)
             }.build()
             httpClient.newCall(req).execute().use { res ->
                 val contentType = (res.header("Content-Type") ?: "").lowercase(Locale.US)
@@ -257,7 +267,7 @@ class MediaServerClient {
                 .header("User-Agent", ua)
                 .header("Range", "bytes=0-511")
                 .apply {
-                    if (isSafeHttpUrl(httpReferrer)) header("Referer", httpReferrer!!)
+                    if (httpReferrer != null && isSafeHttpUrl(httpReferrer)) header("Referer", httpReferrer)
                 }
                 .build()
             httpClient.newCall(req).execute().use { res ->
@@ -316,7 +326,7 @@ class MediaServerClient {
                     var activeTag = ""
                     var keptCount = 0
 
-                    while (eventType != XmlPullParser.END_DOCUMENT && keptCount < 25000) {
+                    while (eventType != XmlPullParser.END_DOCUMENT && keptCount < 12000) {
                         when (eventType) {
                             XmlPullParser.START_TAG -> {
                                 activeTag = parser.name ?: ""

@@ -9,6 +9,10 @@ import android.speech.RecognizerIntent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import coil.Coil
+import coil.ImageLoader
+import coil.disk.DiskCache
+import coil.memory.MemoryCache
 import com.cinemahub.tv.data.MediaServerClient
 import com.cinemahub.tv.data.PreferencesRepository
 import com.cinemahub.tv.ui.screens.CinemaHubApp
@@ -151,8 +155,49 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun installCrashLogger() {
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            runCatching {
+                val logFile = File(filesDir, "last_crash.txt")
+                val timestamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+                val body = buildString {
+                    appendLine("Time: $timestamp")
+                    appendLine("Thread: ${thread.name}")
+                    appendLine(throwable.stackTraceToString().take(8000))
+                }
+                logFile.writeText(body, Charsets.UTF_8)
+            }
+            previous?.uncaughtException(thread, throwable)
+        }
+    }
+
+    private fun configureCoilImageLoader() {
+        runCatching {
+            val loader = ImageLoader.Builder(applicationContext)
+                .memoryCache {
+                    MemoryCache.Builder(applicationContext)
+                        .maxSizePercent(0.15)
+                        .build()
+                }
+                .diskCache {
+                    DiskCache.Builder()
+                        .directory(File(cacheDir, "coil_logo_cache"))
+                        .maxSizeBytes(24L * 1024L * 1024L)
+                        .build()
+                }
+                .allowRgb565(true)
+                .respectCacheHeaders(false)
+                .crossfade(false)
+                .build()
+            Coil.setImageLoader(loader)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        installCrashLogger()
+        configureCoilImageLoader()
         val prefsRepo = PreferencesRepository(applicationContext)
         val serverClient = MediaServerClient()
 

@@ -851,7 +851,7 @@ private fun HorizontalChannelShelf(
     val remaining = (channels.size - effectiveLimit).coerceAtLeast(0)
     val nextBatch = stepSize.coerceAtMost(remaining)
     val visibleChannels = remember(channels, effectiveLimit) {
-        channels.take(effectiveLimit)
+        channels.distinctBy { it.id }.take(effectiveLimit)
     }
 
     // Automatically append +10 more channels when scrolling near the right edge
@@ -1106,8 +1106,9 @@ fun FavoritesIptvScreen(
                     )
                 }
             } else {
-                val favIdsSnapshot = favoriteChannels.map { it.id }
-                items(favoriteChannels, key = { it.id }) { ch ->
+                val uniqueFavorites = remember(favoriteChannels) { favoriteChannels.distinctBy { it.id } }
+                val favIdsSnapshot = uniqueFavorites.map { it.id }
+                items(uniqueFavorites, key = { it.id }) { ch ->
                     YouTubeChannelCard(
                         channel = ch,
                         isFavorite = true,

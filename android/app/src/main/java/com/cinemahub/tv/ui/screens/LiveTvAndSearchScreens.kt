@@ -746,7 +746,7 @@ fun PlaylistsIptvScreen(
                 )
             }
         } else {
-            items(shownChannels.take(120), key = { "${if (trimmedQuery.isNotEmpty()) "q" else statusFilter}_${it.id}" }) { ch ->
+            items(shownChannels.distinctBy { it.id }.take(120), key = { "${if (trimmedQuery.isNotEmpty()) "q" else statusFilter}_${it.id}" }) { ch ->
                 val isFav = favoriteIds.contains(ch.id)
                 val isHidden = hiddenIdSet.contains(ch.id)
                 val statusLabel = when {
@@ -897,7 +897,7 @@ fun SearchIptvScreen(
             }
         }
 
-        items(results.take(60), key = { it.id }) { ch ->
+        items(results.distinctBy { it.id }.take(60), key = { it.id }) { ch ->
             val epg = remember(ch.id, epgMap, nowTick) {
                 com.cinemahub.tv.data.CatalogData.findEpgSnapshot(ch, epgMap, nowTick)
             }
@@ -1206,7 +1206,7 @@ fun IncognitoWorkspaceScreen(
                             )
                         }
                     } else {
-                        items(workingChannels.take(48), key = { it.id }) { ch ->
+                        items(workingChannels.distinctBy { it.id }.take(48), key = { it.id }) { ch ->
                             val epg = remember(ch.id, epgMap, nowTick) {
                                 com.cinemahub.tv.data.CatalogData.findEpgSnapshot(ch, epgMap, nowTick)
                             }
@@ -1242,7 +1242,7 @@ fun IncognitoWorkspaceScreen(
                             )
                         }
                     } else {
-                        items(favoriteChannels, key = { it.id }) { ch ->
+                        items(favoriteChannels.distinctBy { it.id }, key = { it.id }) { ch ->
                             val epg = remember(ch.id, epgMap, nowTick) {
                                 com.cinemahub.tv.data.CatalogData.findEpgSnapshot(ch, epgMap, nowTick)
                             }

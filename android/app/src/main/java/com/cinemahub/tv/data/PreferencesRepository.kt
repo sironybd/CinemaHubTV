@@ -1,22 +1,33 @@
 package com.cinemahub.tv.data
 
 import android.content.Context
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 
-private val Context.iptvDataStore by preferencesDataStore(name = "cinemahub_iptv_prefs")
+private const val MAX_CACHE_FILE_BYTES = 10L * 1024L * 1024L
+
+private val Context.iptvDataStore by preferencesDataStore(
+    name = "cinemahub_iptv_prefs",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() }
+)
 
 data class StartupData(
     val scanMode: String,
@@ -210,15 +221,31 @@ class PreferencesRepository(private val context: Context) {
         val incChannelSyncOffsets = stringPreferencesKey("inc_channel_sync_offsets_json")
     }
 
+    private fun safePrefsFlow(): Flow<Preferences> =
+        context.iptvDataStore.data.catch { err ->
+            if (err is IOException) emit(emptyPreferences())
+            else emit(emptyPreferences())
+        }
+
+    private fun readFileSafely(file: File): String? {
+        if (!file.exists() || !file.isFile) return null
+        val len = file.length()
+        if (len <= 0L || len > MAX_CACHE_FILE_BYTES) {
+            if (len > MAX_CACHE_FILE_BYTES) runCatching { file.delete() }
+            return null
+        }
+        return runCatching { file.readText(Charsets.UTF_8) }.getOrNull()
+    }
+
     suspend fun loadAutoScan(): Boolean =
-        context.iptvDataStore.data.map { it[Keys.autoScan] ?: true }.first()
+        safePrefsFlow().map { it[Keys.autoScan] ?: true }.first()
 
     suspend fun saveAutoScan(enabled: Boolean) {
-        context.iptvDataStore.edit { it[Keys.autoScan] = enabled }
+        runCatching { context.iptvDataStore.edit { it[Keys.autoScan] = enabled } }
     }
 
     suspend fun loadScanMode(): String =
-        context.iptvDataStore.data.map { it[Keys.scanMode] }.first()
+        safePrefsFlow().map { it[Keys.scanMode] }.first()
             ?.takeIf { it == "first_time" || it == "on_launch" || it == "every_n_days" }
             ?: "first_time"
 
@@ -228,14 +255,14 @@ class PreferencesRepository(private val context: Context) {
     }
 
     suspend fun loadScanIntervalDays(): Int =
-        context.iptvDataStore.data.map { it[Keys.scanIntervalDays] ?: 7 }.first().coerceIn(1, 365)
+        safePrefsFlow().map { it[Keys.scanIntervalDays] ?: 7 }.first().coerceIn(1, 365)
 
     suspend fun saveScanIntervalDays(days: Int) {
         context.iptvDataStore.edit { it[Keys.scanIntervalDays] = days.coerceIn(1, 365) }
     }
 
     suspend fun loadLastScanAt(): Long =
-        context.iptvDataStore.data.map { it[Keys.lastScanAt] }.first()?.toLongOrNull() ?: 0L
+        safePrefsFlow().map { it[Keys.lastScanAt] }.first()?.toLongOrNull() ?: 0L
 
     suspend fun saveLastScanAt(ms: Long) {
         context.iptvDataStore.edit { it[Keys.lastScanAt] = ms.toString() }
@@ -281,8 +308,8 @@ class PreferencesRepository(private val context: Context) {
     suspend fun loadHomePreviewChannels(): List<IptvChannel> = withContext(Dispatchers.IO) {
         runCatching {
             val file = File(context.filesDir, "iptv_standard_home_preview.json")
-            if (!file.exists()) return@runCatching emptyList()
-            decodeChannels(file.readText(), PlaylistScope.STANDARD)
+            val text = readFileSafely(file) ?: return@runCatching emptyList()
+            decodeChannels(text, PlaylistScope.STANDARD)
         }.getOrDefault(emptyList())
     }
 
@@ -294,7 +321,7 @@ class PreferencesRepository(private val context: Context) {
             val hidSnapStdDef = async { loadHiddenSnapshots(PlaylistScope.STANDARD) }
             val hidSnapIncDef = async { loadHiddenSnapshots(PlaylistScope.INCOGNITO) }
 
-            val prefs = context.iptvDataStore.data.first()
+            val prefs = safePrefsFlow().first()
 
             val rawScanMode = prefs[Keys.scanMode]
             val scanModeVal = if (rawScanMode == "first_time" || rawScanMode == "on_launch" || rawScanMode == "every_n_days") rawScanMode else "first_time"
@@ -305,10 +332,9 @@ class PreferencesRepository(private val context: Context) {
             val maxLatVal = prefs[Keys.maxLatencyMs] ?: 0
             val rawStep2 = prefs[Keys.playerStep2Mode]
             val step2Val = if (rawStep2 == "recent" || rawStep2 == "frequent" || rawStep2 == "favorite") rawStep2 else "recent"
-            val rawStep3 = prefs[Keys.playerStep3Mode]
-            val step3Val = if (rawStep3 in setOf("none", "recent", "frequent", "favorite", "category", "all")) rawStep3!! else "category"
-            val rawStep4 = prefs[Keys.playerStep4Mode]
-            val step4Val = if (rawStep4 in setOf("none", "recent", "frequent", "favorite", "category", "all")) rawStep4!! else "all"
+            val validOptionalSteps = setOf("none", "recent", "frequent", "favorite", "category", "all")
+            val step3Val = prefs[Keys.playerStep3Mode]?.takeIf { it in validOptionalSteps } ?: "category"
+            val step4Val = prefs[Keys.playerStep4Mode]?.takeIf { it in validOptionalSteps } ?: "all"
             val rawTimeout = prefs[Keys.playerControlsTimeoutSeconds] ?: 10
             val timeoutVal = if (rawTimeout in setOf(5, 8, 10, 15, 20, 30, 45, 60)) rawTimeout else 10
             val rawErrSkip = prefs[Keys.errorSkipSeconds] ?: 3
@@ -410,7 +436,7 @@ class PreferencesRepository(private val context: Context) {
             val hidSnapStdDef = async { loadHiddenSnapshots(PlaylistScope.STANDARD) }
             val hidSnapIncDef = async { loadHiddenSnapshots(PlaylistScope.INCOGNITO) }
 
-            val prefs = context.iptvDataStore.data.first()
+            val prefs = safePrefsFlow().first()
 
             val rawScanMode = prefs[Keys.scanMode]
             val scanModeVal = if (rawScanMode == "first_time" || rawScanMode == "on_launch" || rawScanMode == "every_n_days") rawScanMode else "first_time"
@@ -421,10 +447,9 @@ class PreferencesRepository(private val context: Context) {
             val maxLatVal = prefs[Keys.maxLatencyMs] ?: 0
             val rawStep2 = prefs[Keys.playerStep2Mode]
             val step2Val = if (rawStep2 == "recent" || rawStep2 == "frequent" || rawStep2 == "favorite") rawStep2 else "recent"
-            val rawStep3 = prefs[Keys.playerStep3Mode]
-            val step3Val = if (rawStep3 in setOf("none", "recent", "frequent", "favorite", "category", "all")) rawStep3!! else "category"
-            val rawStep4 = prefs[Keys.playerStep4Mode]
-            val step4Val = if (rawStep4 in setOf("none", "recent", "frequent", "favorite", "category", "all")) rawStep4!! else "all"
+            val validOptionalSteps = setOf("none", "recent", "frequent", "favorite", "category", "all")
+            val step3Val = prefs[Keys.playerStep3Mode]?.takeIf { it in validOptionalSteps } ?: "category"
+            val step4Val = prefs[Keys.playerStep4Mode]?.takeIf { it in validOptionalSteps } ?: "all"
             val rawTimeout = prefs[Keys.playerControlsTimeoutSeconds] ?: 10
             val timeoutVal = if (rawTimeout in setOf(5, 8, 10, 15, 20, 30, 45, 60)) rawTimeout else 10
             val rawErrSkip = prefs[Keys.errorSkipSeconds] ?: 3
@@ -536,8 +561,8 @@ class PreferencesRepository(private val context: Context) {
         withContext(Dispatchers.IO) {
             runCatching {
                 val file = File(context.filesDir, "iptv_${scope.name.lowercase()}_favorite_snapshots.json")
-                if (!file.exists()) return@runCatching emptyMap()
-                decodeChannels(file.readText(), scope).associateBy { it.id }
+                val text = readFileSafely(file) ?: return@runCatching emptyMap()
+                decodeChannels(text, scope).associateBy { it.id }
             }.getOrDefault(emptyMap())
         }
 
@@ -554,8 +579,8 @@ class PreferencesRepository(private val context: Context) {
         withContext(Dispatchers.IO) {
             runCatching {
                 val file = File(context.filesDir, "iptv_${scope.name.lowercase()}_hidden_snapshots.json")
-                if (!file.exists()) return@runCatching emptyMap()
-                decodeChannels(file.readText(), scope).associateBy { it.id }
+                val text = readFileSafely(file) ?: return@runCatching emptyMap()
+                decodeChannels(text, scope).associateBy { it.id }
             }.getOrDefault(emptyMap())
         }
 
@@ -845,13 +870,13 @@ class PreferencesRepository(private val context: Context) {
         withContext(Dispatchers.IO) {
             runCatching {
                 val file = File(context.filesDir, "iptv_${scope.name.lowercase()}_channels_cache.json")
-                if (!file.exists()) return@runCatching emptyList()
-                decodeChannels(file.readText(), scope)
+                val text = readFileSafely(file) ?: return@runCatching emptyList()
+                decodeChannels(text, scope)
             }.getOrDefault(emptyList())
         }
 
     suspend fun loadThumbnailSize(): String {
-        val raw = context.iptvDataStore.data.map { it[Keys.thumbnailSize] ?: "medium" }.first()
+        val raw = safePrefsFlow().map { it[Keys.thumbnailSize] ?: "medium" }.first()
         return if (raw == "small" || raw == "large") raw else "medium"
     }
 
@@ -861,14 +886,14 @@ class PreferencesRepository(private val context: Context) {
     }
 
     suspend fun loadMaxLatencyMs(): Int =
-        context.iptvDataStore.data.map { it[Keys.maxLatencyMs] ?: 0 }.first()
+        safePrefsFlow().map { it[Keys.maxLatencyMs] ?: 0 }.first()
 
     suspend fun saveMaxLatencyMs(ms: Int) {
         context.iptvDataStore.edit { it[Keys.maxLatencyMs] = ms }
     }
 
     suspend fun loadPlayerStep2Mode(): String =
-        context.iptvDataStore.data.map { it[Keys.playerStep2Mode] }.first()
+        safePrefsFlow().map { it[Keys.playerStep2Mode] }.first()
             ?.takeIf { it == "recent" || it == "frequent" || it == "favorite" }
             ?: "recent"
 
@@ -878,7 +903,7 @@ class PreferencesRepository(private val context: Context) {
     }
 
     suspend fun loadPlayerStep3Mode(): String =
-        context.iptvDataStore.data.map { it[Keys.playerStep3Mode] }.first()
+        safePrefsFlow().map { it[Keys.playerStep3Mode] }.first()
             ?.takeIf { it in setOf("none", "recent", "frequent", "favorite", "category", "all") }
             ?: "category"
 
@@ -888,7 +913,7 @@ class PreferencesRepository(private val context: Context) {
     }
 
     suspend fun loadPlayerStep4Mode(): String =
-        context.iptvDataStore.data.map { it[Keys.playerStep4Mode] }.first()
+        safePrefsFlow().map { it[Keys.playerStep4Mode] }.first()
             ?.takeIf { it in setOf("none", "recent", "frequent", "favorite", "category", "all") }
             ?: "all"
 
@@ -898,7 +923,7 @@ class PreferencesRepository(private val context: Context) {
     }
 
     suspend fun loadPlayerControlsTimeoutSeconds(): Int {
-        val raw = context.iptvDataStore.data.map { it[Keys.playerControlsTimeoutSeconds] ?: 10 }.first()
+        val raw = safePrefsFlow().map { it[Keys.playerControlsTimeoutSeconds] ?: 10 }.first()
         return if (raw in setOf(5, 8, 10, 15, 20, 30, 45, 60)) raw else 10
     }
 
@@ -908,42 +933,42 @@ class PreferencesRepository(private val context: Context) {
     }
 
     suspend fun loadShowHomeFavorites(): Boolean =
-        context.iptvDataStore.data.map { it[Keys.showHomeFavorites] ?: true }.first()
+        safePrefsFlow().map { it[Keys.showHomeFavorites] ?: true }.first()
 
     suspend fun saveShowHomeFavorites(enabled: Boolean) {
         context.iptvDataStore.edit { it[Keys.showHomeFavorites] = enabled }
     }
 
     suspend fun loadShowHomeFrequent(): Boolean =
-        context.iptvDataStore.data.map { it[Keys.showHomeFrequent] ?: true }.first()
+        safePrefsFlow().map { it[Keys.showHomeFrequent] ?: true }.first()
 
     suspend fun saveShowHomeFrequent(enabled: Boolean) {
         context.iptvDataStore.edit { it[Keys.showHomeFrequent] = enabled }
     }
 
     suspend fun loadShowHomeRecent(): Boolean =
-        context.iptvDataStore.data.map { it[Keys.showHomeRecent] ?: true }.first()
+        safePrefsFlow().map { it[Keys.showHomeRecent] ?: true }.first()
 
     suspend fun saveShowHomeRecent(enabled: Boolean) {
         context.iptvDataStore.edit { it[Keys.showHomeRecent] = enabled }
     }
 
     suspend fun loadShowHomeCategories(): Boolean =
-        context.iptvDataStore.data.map { it[Keys.showHomeCategories] ?: true }.first()
+        safePrefsFlow().map { it[Keys.showHomeCategories] ?: true }.first()
 
     suspend fun saveShowHomeCategories(enabled: Boolean) {
         context.iptvDataStore.edit { it[Keys.showHomeCategories] = enabled }
     }
 
     suspend fun loadCustomBrandRowsEnabled(): Boolean =
-        context.iptvDataStore.data.map { it[Keys.customBrandRowsEnabled] ?: true }.first()
+        safePrefsFlow().map { it[Keys.customBrandRowsEnabled] ?: true }.first()
 
     suspend fun saveCustomBrandRowsEnabled(enabled: Boolean) {
         context.iptvDataStore.edit { it[Keys.customBrandRowsEnabled] = enabled }
     }
 
     suspend fun loadDisabledBrandGroups(): Set<String> {
-        val raw = context.iptvDataStore.data.map { it[Keys.disabledBrandGroups] }.first() ?: return emptySet()
+        val raw = safePrefsFlow().map { it[Keys.disabledBrandGroups] }.first() ?: return emptySet()
         return decodeStringList(raw).map { it.lowercase() }.toSet()
     }
 
@@ -952,7 +977,7 @@ class PreferencesRepository(private val context: Context) {
     }
 
     suspend fun loadDisabledCategories(): Set<String> {
-        val raw = context.iptvDataStore.data.map { it[Keys.disabledCategories] }.first() ?: return emptySet()
+        val raw = safePrefsFlow().map { it[Keys.disabledCategories] }.first() ?: return emptySet()
         return decodeStringList(raw).map { it.lowercase() }.toSet()
     }
 
@@ -961,7 +986,7 @@ class PreferencesRepository(private val context: Context) {
     }
 
     suspend fun loadSidebarPinned(): List<String> {
-        val raw = context.iptvDataStore.data.map { it[Keys.sidebarPinned] }.first() ?: return emptyList()
+        val raw = safePrefsFlow().map { it[Keys.sidebarPinned] }.first() ?: return emptyList()
         return decodeStringList(raw).distinct()
     }
 
@@ -970,7 +995,7 @@ class PreferencesRepository(private val context: Context) {
     }
 
     suspend fun loadErrorSkipSeconds(): Int {
-        val raw = context.iptvDataStore.data.map { it[Keys.errorSkipSeconds] ?: 3 }.first()
+        val raw = safePrefsFlow().map { it[Keys.errorSkipSeconds] ?: 3 }.first()
         return if (raw in setOf(0, 1, 2, 3, 5, 8, 10)) raw else 3
     }
 
@@ -980,14 +1005,14 @@ class PreferencesRepository(private val context: Context) {
     }
 
     suspend fun loadShowSkipNowButton(): Boolean =
-        context.iptvDataStore.data.map { it[Keys.showSkipNowButton] ?: true }.first()
+        safePrefsFlow().map { it[Keys.showSkipNowButton] ?: true }.first()
 
     suspend fun saveShowSkipNowButton(enabled: Boolean) {
         context.iptvDataStore.edit { it[Keys.showSkipNowButton] = enabled }
     }
 
     suspend fun loadShowStayHereButton(): Boolean =
-        context.iptvDataStore.data.map { it[Keys.showStayHereButton] ?: true }.first()
+        safePrefsFlow().map { it[Keys.showStayHereButton] ?: true }.first()
 
     suspend fun saveShowStayHereButton(enabled: Boolean) {
         context.iptvDataStore.edit { it[Keys.showStayHereButton] = enabled }
@@ -995,7 +1020,7 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun loadPlaylists(scope: PlaylistScope): List<IptvPlaylist> {
         val key = if (scope == PlaylistScope.INCOGNITO) Keys.incPlaylists else Keys.playlists
-        val raw = context.iptvDataStore.data.map { it[key] }.first()
+        val raw = safePrefsFlow().map { it[key] }.first()
         if (raw.isNullOrBlank()) {
             return if (scope == PlaylistScope.STANDARD) CatalogData.defaultPlaylists else emptyList()
         }
@@ -1011,7 +1036,7 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun loadFavorites(scope: PlaylistScope): Set<String> {
         val key = if (scope == PlaylistScope.INCOGNITO) Keys.incFavorites else Keys.favorites
-        val raw = context.iptvDataStore.data.map { it[key] }.first() ?: return emptySet()
+        val raw = safePrefsFlow().map { it[key] }.first() ?: return emptySet()
         return decodeStringList(raw).toSet()
     }
 
@@ -1022,7 +1047,7 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun loadRecent(scope: PlaylistScope): List<String> {
         val key = if (scope == PlaylistScope.INCOGNITO) Keys.incRecent else Keys.recent
-        val raw = context.iptvDataStore.data.map { it[key] }.first() ?: return emptyList()
+        val raw = safePrefsFlow().map { it[key] }.first() ?: return emptyList()
         return decodeStringList(raw)
     }
 
@@ -1033,7 +1058,7 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun loadWatchCounts(scope: PlaylistScope): Map<String, Int> {
         val key = if (scope == PlaylistScope.INCOGNITO) Keys.incWatchCounts else Keys.watchCounts
-        val raw = context.iptvDataStore.data.map { it[key] }.first() ?: return emptyMap()
+        val raw = safePrefsFlow().map { it[key] }.first() ?: return emptyMap()
         return runCatching {
             val obj = JSONObject(raw)
             val out = HashMap<String, Int>()
@@ -1057,18 +1082,20 @@ class PreferencesRepository(private val context: Context) {
     }
 
     suspend fun saveChannelSyncOffsets(scope: PlaylistScope, offsets: Map<String, Int>) {
-        val key = if (scope == PlaylistScope.INCOGNITO) Keys.incChannelSyncOffsets else Keys.channelSyncOffsets
-        val obj = JSONObject()
-        offsets.forEach { (k, v) ->
-            val clamped = v.coerceIn(-2000, 2000)
-            if (k.isNotBlank() && clamped != 0) obj.put(k, clamped)
+        runCatching {
+            val key = if (scope == PlaylistScope.INCOGNITO) Keys.incChannelSyncOffsets else Keys.channelSyncOffsets
+            val obj = JSONObject()
+            offsets.forEach { (k, v) ->
+                val clamped = v.coerceIn(-2000, 2000)
+                if (k.isNotBlank() && clamped != 0) obj.put(k, clamped)
+            }
+            context.iptvDataStore.edit { it[key] = obj.toString() }
         }
-        context.iptvDataStore.edit { it[key] = obj.toString() }
     }
 
     suspend fun loadHiddenIds(scope: PlaylistScope): Set<String> {
         val key = if (scope == PlaylistScope.INCOGNITO) Keys.incHiddenIds else Keys.hiddenIds
-        val raw = context.iptvDataStore.data.map { it[key] }.first() ?: return emptySet()
+        val raw = safePrefsFlow().map { it[key] }.first() ?: return emptySet()
         return decodeStringList(raw).toSet()
     }
 
@@ -1078,7 +1105,7 @@ class PreferencesRepository(private val context: Context) {
     }
 
     suspend fun loadSelectedLanguages(): Set<String> {
-        val prefs = context.iptvDataStore.data.first()
+        val prefs = safePrefsFlow().first()
         val configured = prefs[Keys.languagesConfigured] ?: false
         val v2 = prefs[Keys.languagesSentinelV2] ?: false
         val raw = prefs[Keys.selectedLanguages]
@@ -1098,7 +1125,7 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun loadFileChannels(scope: PlaylistScope): List<IptvChannel> {
         val key = if (scope == PlaylistScope.INCOGNITO) Keys.incFileChannels else Keys.stdFileChannels
-        val raw = context.iptvDataStore.data.map { it[key] }.first() ?: return emptyList()
+        val raw = safePrefsFlow().map { it[key] }.first() ?: return emptyList()
         return decodeChannels(raw, scope)
     }
 
@@ -1109,7 +1136,7 @@ class PreferencesRepository(private val context: Context) {
     }
 
     suspend fun loadIncognitoPinHash(): String? =
-        context.iptvDataStore.data.map { it[Keys.incPinHash] }.first()?.ifBlank { null }
+        safePrefsFlow().map { it[Keys.incPinHash] }.first()?.ifBlank { null }
 
     suspend fun saveIncognitoPinHash(hash: String?) {
         context.iptvDataStore.edit {
@@ -1119,9 +1146,9 @@ class PreferencesRepository(private val context: Context) {
     }
 
     suspend fun loadProfile2Enabled(): Boolean {
-        val explicit = context.iptvDataStore.data.map { it[Keys.profile2Enabled] }.first()
+        val explicit = safePrefsFlow().map { it[Keys.profile2Enabled] }.first()
         if (explicit != null) return explicit
-        val raw = context.iptvDataStore.data.map { it[Keys.incPlaylists] }.first()
+        val raw = safePrefsFlow().map { it[Keys.incPlaylists] }.first()
         return !raw.isNullOrBlank() && raw != "[]"
     }
 
@@ -1130,21 +1157,21 @@ class PreferencesRepository(private val context: Context) {
     }
 
     suspend fun loadProfile2Name(): String =
-        context.iptvDataStore.data.map { it[Keys.profile2Name] }.first()?.ifBlank { "Profile 2" } ?: "Profile 2"
+        safePrefsFlow().map { it[Keys.profile2Name] }.first()?.ifBlank { "Profile 2" } ?: "Profile 2"
 
     suspend fun saveProfile2Name(name: String) {
         context.iptvDataStore.edit { it[Keys.profile2Name] = name.trim().ifBlank { "Profile 2" } }
     }
 
     suspend fun loadProfile2AutoDeleteDays(): Int =
-        context.iptvDataStore.data.map { it[Keys.profile2AutoDeleteDays] ?: 0 }.first()
+        safePrefsFlow().map { it[Keys.profile2AutoDeleteDays] ?: 0 }.first()
 
     suspend fun saveProfile2AutoDeleteDays(days: Int) {
         context.iptvDataStore.edit { it[Keys.profile2AutoDeleteDays] = days }
     }
 
     suspend fun loadProfile2LastUsedAt(): Long =
-        context.iptvDataStore.data.map { it[Keys.profile2LastUsedAt] }.first()?.toLongOrNull() ?: 0L
+        safePrefsFlow().map { it[Keys.profile2LastUsedAt] }.first()?.toLongOrNull() ?: 0L
 
     suspend fun saveProfile2LastUsedAt(ms: Long) {
         context.iptvDataStore.edit { it[Keys.profile2LastUsedAt] = ms.toString() }

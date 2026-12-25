@@ -1,6 +1,9 @@
 package com.cinemahub.tv.ui.screens
 
+import android.app.ActivityManager
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.view.KeyEvent
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
@@ -68,6 +71,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -76,11 +80,13 @@ import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.ui.PlayerView
 import androidx.tv.material3.Text
 import coil.compose.AsyncImage
@@ -97,6 +103,19 @@ import java.nio.ByteBuffer
 
 private const val STRIP_WINDOW_RADIUS = 16
 
+private const val MAX_AUDIO_DELAY_RING_BYTES = 1_536_000 // ~1.5 MB hard cap for low-RAM TV boxes
+
+private fun canSafelyPreload(context: Context): Boolean = runCatching {
+    val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return false
+    val memInfo = ActivityManager.MemoryInfo()
+    am.getMemoryInfo(memInfo)
+    if (memInfo.lowMemory) return false
+    val availMb = memInfo.availMem / (1024L * 1024L)
+    val runtime = Runtime.getRuntime()
+    val freeHeapMb = (runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory())) / (1024L * 1024L)
+    availMb >= 180L && freeHeapMb >= 40L
+}.getOrDefault(false)
+
 @OptIn(UnstableApi::class)
 private class ChannelAudioDelayProcessor : BaseAudioProcessor() {
     @Volatile
@@ -111,18 +130,28 @@ private class ChannelAudioDelayProcessor : BaseAudioProcessor() {
     }
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
+        // Safely bypass non-PCM-16BIT or unusual formats instead of throwing UnhandledAudioFormatException
         if (
-            inputAudioFormat.encoding == AudioProcessor.AudioFormat.NOT_SET.encoding ||
-            inputAudioFormat.channelCount <= 0 ||
-            inputAudioFormat.sampleRate <= 0
+            inputAudioFormat.encoding != C.ENCODING_PCM_16BIT ||
+            inputAudioFormat.channelCount !in 1..8 ||
+            inputAudioFormat.sampleRate !in 8000..192000
         ) {
+            sampleRate = 0
+            bytesPerFrame = 0
+            ring = ByteArray(0)
+            writePos = 0
             return AudioProcessor.AudioFormat.NOT_SET
         }
-        if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) {
-            throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
+        val frameBytes = inputAudioFormat.bytesPerFrame.takeIf { it in 1..64 } ?: (inputAudioFormat.channelCount * 2)
+        if (frameBytes !in 1..64) {
+            sampleRate = 0
+            bytesPerFrame = 0
+            ring = ByteArray(0)
+            writePos = 0
+            return AudioProcessor.AudioFormat.NOT_SET
         }
         sampleRate = inputAudioFormat.sampleRate
-        bytesPerFrame = inputAudioFormat.bytesPerFrame.takeIf { it > 0 } ?: (inputAudioFormat.channelCount * 2)
+        bytesPerFrame = frameBytes
         ring = ByteArray(0)
         writePos = 0
         return inputAudioFormat
@@ -133,7 +162,9 @@ private class ChannelAudioDelayProcessor : BaseAudioProcessor() {
         if (remaining <= 0) return
 
         val activeDelayMs = delayMs
-        if (activeDelayMs <= 0 || sampleRate <= 0 || bytesPerFrame <= 0) {
+        val curSampleRate = sampleRate
+        val curFrameBytes = bytesPerFrame
+        if (activeDelayMs <= 0 || curSampleRate <= 0 || curFrameBytes <= 0) {
             if (ring.isNotEmpty()) {
                 ring = ByteArray(0)
                 writePos = 0
@@ -144,41 +175,70 @@ private class ChannelAudioDelayProcessor : BaseAudioProcessor() {
             return
         }
 
-        val targetFrames = ((sampleRate.toLong() * activeDelayMs) / 1000L).toInt().coerceAtLeast(1)
-        val targetBytes = targetFrames * bytesPerFrame
-        if (ring.size != targetBytes) {
-            val next = ByteArray(targetBytes)
-            if (ring.isNotEmpty()) {
-                val keep = minOf(ring.size, targetBytes)
-                val alignedKeep = keep - (keep % bytesPerFrame)
-                if (alignedKeep > 0) {
-                    val skip = ring.size - alignedKeep
-                    val src = (writePos + skip) % ring.size
-                    val firstPart = minOf(alignedKeep, ring.size - src)
-                    val dstStart = targetBytes - alignedKeep
-                    System.arraycopy(ring, src, next, dstStart, firstPart)
-                    if (alignedKeep > firstPart) {
-                        System.arraycopy(ring, 0, next, dstStart + firstPart, alignedKeep - firstPart)
+        try {
+            val targetFrames = ((curSampleRate.toLong() * activeDelayMs.toLong()) / 1000L).coerceAtLeast(1L)
+            val rawBytes = (targetFrames * curFrameBytes.toLong()).coerceIn(
+                curFrameBytes.toLong(),
+                MAX_AUDIO_DELAY_RING_BYTES.toLong()
+            ).toInt()
+            val targetBytes = (rawBytes / curFrameBytes) * curFrameBytes
+            if (targetBytes < curFrameBytes) {
+                val out = replaceOutputBuffer(remaining)
+                out.put(inputBuffer)
+                out.flip()
+                return
+            }
+
+            if (ring.size != targetBytes) {
+                val next = ByteArray(targetBytes)
+                if (ring.isNotEmpty() && writePos in 0 until ring.size) {
+                    val keep = minOf(ring.size, targetBytes)
+                    val alignedKeep = (keep / curFrameBytes) * curFrameBytes
+                    if (alignedKeep > 0) {
+                        val skip = ring.size - alignedKeep
+                        val src = (writePos + skip) % ring.size
+                        val firstPart = minOf(alignedKeep, ring.size - src)
+                        val dstStart = targetBytes - alignedKeep
+                        System.arraycopy(ring, src, next, dstStart, firstPart)
+                        if (alignedKeep > firstPart) {
+                            System.arraycopy(ring, 0, next, dstStart + firstPart, alignedKeep - firstPart)
+                        }
                     }
                 }
+                ring = next
+                writePos = 0
             }
-            ring = next
-            writePos = 0
-        }
 
-        val out = replaceOutputBuffer(remaining)
-        val ringSize = ring.size
-        var left = remaining
-        while (left > 0) {
-            val space = ringSize - writePos
-            val chunk = minOf(left, space)
-            out.put(ring, writePos, chunk)
-            inputBuffer.get(ring, writePos, chunk)
-            writePos += chunk
-            if (writePos >= ringSize) writePos = 0
-            left -= chunk
+            val out = replaceOutputBuffer(remaining)
+            val ringSize = ring.size
+            if (ringSize <= 0) {
+                out.put(inputBuffer)
+                out.flip()
+                return
+            }
+            if (writePos !in 0 until ringSize) writePos = 0
+
+            var left = remaining
+            while (left > 0) {
+                val space = ringSize - writePos
+                val chunk = minOf(left, space)
+                out.put(ring, writePos, chunk)
+                inputBuffer.get(ring, writePos, chunk)
+                writePos += chunk
+                if (writePos >= ringSize) writePos = 0
+                left -= chunk
+            }
+            out.flip()
+        } catch (_: Throwable) {
+            // Fall back to direct passthrough on OOM or any buffer error so playback never crashes
+            ring = ByteArray(0)
+            writePos = 0
+            if (inputBuffer.hasRemaining()) {
+                val out = replaceOutputBuffer(inputBuffer.remaining())
+                out.put(inputBuffer)
+                out.flip()
+            }
         }
-        out.flip()
     }
 
     override fun onFlush() {
@@ -200,6 +260,7 @@ private class PlayerHolder {
     var preload: ExoPlayer? = null
     var preloadAudioDelay: ChannelAudioDelayProcessor? = null
     var preloadListener: Player.Listener? = null
+    var playerView: PlayerView? = null
     var token: Int = 0
 }
 
@@ -316,23 +377,59 @@ fun IptvPlayerScreen(
         syncStatusTick++
     }
 
-    fun createExoPlayer(audioDelayProcessor: ChannelAudioDelayProcessor): ExoPlayer {
-        val renderersFactory = object : DefaultRenderersFactory(context) {
-            override fun buildAudioSink(
-                context: Context,
-                enableFloatOutput: Boolean,
-                enableAudioTrackPlaybackParams: Boolean
-            ): AudioSink {
-                return DefaultAudioSink.Builder(context)
-                    .setEnableFloatOutput(enableFloatOutput)
-                    .setAudioProcessors(arrayOf<AudioProcessor>(audioDelayProcessor))
-                    .build()
-            }
-        }.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
-        return ExoPlayer.Builder(context, renderersFactory).build()
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+
+    fun createExoPlayer(audioDelayProcessor: ChannelAudioDelayProcessor): ExoPlayer? {
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                4_000,   // minBufferMs
+                15_000,  // maxBufferMs (much leaner than default 50s for TV boxes)
+                1_500,   // bufferForPlaybackMs
+                2_500    // bufferForPlaybackAfterRebufferMs
+            )
+            .setTargetBufferBytes(12 * 1024 * 1024)
+            .setPrioritizeTimeOverSizeThresholds(false)
+            .build()
+        val audioAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
+
+        return runCatching {
+            val renderersFactory = object : DefaultRenderersFactory(context) {
+                override fun buildAudioSink(
+                    context: Context,
+                    enableFloatOutput: Boolean,
+                    enableAudioTrackPlaybackParams: Boolean
+                ): AudioSink? {
+                    return try {
+                        DefaultAudioSink.Builder(context)
+                            .setEnableFloatOutput(enableFloatOutput)
+                            .setAudioProcessors(arrayOf<AudioProcessor>(audioDelayProcessor))
+                            .build()
+                    } catch (_: Throwable) {
+                        super.buildAudioSink(context, enableFloatOutput, enableAudioTrackPlaybackParams)
+                    }
+                }
+            }.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
+                .setEnableDecoderFallback(true)
+
+            ExoPlayer.Builder(context, renderersFactory)
+                .setLoadControl(loadControl)
+                .setAudioAttributes(audioAttributes, true)
+                .setHandleAudioBecomingNoisy(true)
+                .build()
+        }.recoverCatching {
+            // Secondary fallback with default ExoPlayer renderers if custom sink fails on vendor TV firmware
+            ExoPlayer.Builder(context)
+                .setLoadControl(loadControl)
+                .setAudioAttributes(audioAttributes, true)
+                .setHandleAudioBecomingNoisy(true)
+                .build()
+        }.getOrNull()
     }
 
-    fun buildMediaSource(channel: IptvChannel) = run {
+    fun buildMediaSource(channel: IptvChannel): MediaSource? = runCatching {
         val headers = HashMap<String, String>()
         if (!channel.httpReferrer.isNullOrBlank()) {
             headers["Referer"] = channel.httpReferrer
@@ -346,6 +443,14 @@ fun IptvPlayerScreen(
             httpFactory.setDefaultRequestProperties(headers)
         }
         DefaultMediaSourceFactory(httpFactory).createMediaSource(MediaItem.fromUri(channel.streamUrl))
+    }.getOrNull()
+
+    fun releasePlayerSafely(player: ExoPlayer?, listener: Player.Listener? = null) {
+        if (player == null) return
+        if (listener != null) runCatching { player.removeListener(listener) }
+        runCatching { player.stop() }
+        runCatching { player.clearMediaItems() }
+        runCatching { player.release() }
     }
 
     val playerHolder = remember { PlayerHolder() }
@@ -353,27 +458,22 @@ fun IptvPlayerScreen(
         val initProcessor = ChannelAudioDelayProcessor().apply {
             setDelayMs((syncOffsets[initialChannel.id] ?: 0).coerceIn(0, 2000))
         }
-        mutableStateOf(
-            createExoPlayer(initProcessor).apply {
-                playWhenReady = true
-                playerHolder.active = this
-                playerHolder.activeAudioDelay = initProcessor
-            }
-        )
+        val created = createExoPlayer(initProcessor)?.apply {
+            playWhenReady = true
+        }
+        playerHolder.active = created
+        playerHolder.activeAudioDelay = if (created != null) initProcessor else null
+        mutableStateOf<ExoPlayer?>(created)
     }
 
     fun releasePreloadPlayer() {
         playerHolder.token++
         val p = playerHolder.preload
         val l = playerHolder.preloadListener
-        if (p != null) {
-            if (l != null) runCatching { p.removeListener(l) }
-            runCatching { p.stop() }
-            runCatching { p.release() }
-        }
         playerHolder.preload = null
         playerHolder.preloadAudioDelay = null
         playerHolder.preloadListener = null
+        releasePlayerSafely(p, l)
     }
 
     fun clearPendingSwitch() {
@@ -681,12 +781,46 @@ fun IptvPlayerScreen(
         clearPendingSwitch()
         hasRenderedOnce = false
         applyChannelMetadata(channel, keepStep, showToastIfHidden, updateTapeFromJump, sourceMode, sourceCategory)
-        val player = playerHolder.active ?: activePlayer
-        playerHolder.activeAudioDelay?.setDelayMs((syncOffsets[channel.id] ?: 0).coerceIn(0, 2000))
-        player.setMediaSource(buildMediaSource(channel))
-        player.prepare()
-        player.volume = 1f
-        player.playWhenReady = true
+        var player = playerHolder.active ?: activePlayer
+        if (player == null) {
+            val freshProcessor = ChannelAudioDelayProcessor().apply {
+                setDelayMs((syncOffsets[channel.id] ?: 0).coerceIn(0, 2000))
+            }
+            player = createExoPlayer(freshProcessor)
+            if (player == null) {
+                playerError = "Could not initialize video player on this TV."
+                autoSkipCancelled = true
+                if (downStep == 0) downStep = 1
+                return
+            }
+            playerHolder.active = player
+            playerHolder.activeAudioDelay = freshProcessor
+            activePlayer = player
+        } else {
+            playerHolder.activeAudioDelay?.setDelayMs((syncOffsets[channel.id] ?: 0).coerceIn(0, 2000))
+        }
+
+        val source = buildMediaSource(channel)
+        if (source == null) {
+            playerError = "Stream link could not be opened."
+            autoSkipCancelled = false
+            if (downStep == 0) downStep = 1
+            return
+        }
+
+        val prepared = runCatching {
+            player.stop()
+            player.clearMediaItems()
+            player.setMediaSource(source)
+            player.prepare()
+            player.volume = 1f
+            player.playWhenReady = true
+        }
+        if (prepared.isFailure) {
+            playerError = "Stream could not be played."
+            autoSkipCancelled = false
+            if (downStep == 0) downStep = 1
+        }
     }
 
     fun switchToChannel(
@@ -703,7 +837,11 @@ fun IptvPlayerScreen(
         errorSkipCountdown = null
         autoSkipCancelled = false
 
-        val canPreload = playerError == null && hasRenderedOnce && channel.id != currentChannel.id
+        val canPreload = playerError == null &&
+            hasRenderedOnce &&
+            channel.id != currentChannel.id &&
+            activePlayer != null &&
+            canSafelyPreload(context)
         if (!canPreload) {
             playDirect(channel, keepStep, showToastIfHidden, updateTapeFromJump, sourceMode, sourceCategory)
             return
@@ -728,10 +866,20 @@ fun IptvPlayerScreen(
         lastSourceStep = keepStep
         if (keepStep > 0) interactionTick++
 
+        val candidateSource = buildMediaSource(channel)
+        if (candidateSource == null) {
+            pendingError = "Unavailable (INVALID_URL)"
+            if (errorSkipSeconds > 0) {
+                pendingCountdown = errorSkipSeconds
+                pendingHasCountdown = true
+            }
+            return
+        }
+
         val candidateAudioDelay = ChannelAudioDelayProcessor().apply {
             setDelayMs((syncOffsets[channel.id] ?: 0).coerceIn(0, 2000))
         }
-        val candidate = runCatching { createExoPlayer(candidateAudioDelay) }.getOrNull()
+        val candidate = createExoPlayer(candidateAudioDelay)
         if (candidate == null) {
             playDirect(channel, keepStep, showToastIfHidden, updateTapeFromJump, sourceMode, sourceCategory)
             return
@@ -746,16 +894,17 @@ fun IptvPlayerScreen(
                 if (playbackState == Player.STATE_READY) {
                     val oldActive = playerHolder.active
                     runCatching { candidate.removeListener(this) }
-                    candidate.volume = 1f
+                    runCatching { candidate.volume = 1f }
                     playerHolder.preload = null
                     playerHolder.preloadListener = null
                     playerHolder.active = candidate
                     playerHolder.activeAudioDelay = candidateAudioDelay
                     playerHolder.preloadAudioDelay = null
                     activePlayer = candidate
+                    runCatching { playerHolder.playerView?.player = candidate }
                     if (oldActive != null && oldActive !== candidate) {
-                        runCatching { oldActive.stop() }
-                        runCatching { oldActive.release() }
+                        // Release old player after surface swap and listener dispatch return to avoid native codec crashes
+                        mainHandler.post { releasePlayerSafely(oldActive) }
                     }
                     hasRenderedOnce = true
                     isPlaying = true
@@ -782,14 +931,16 @@ fun IptvPlayerScreen(
                 releasePreloadPlayer()
                 if (isDecoderConflict) {
                     // Single-decoder TV box fallback: release Channel A and load X directly
-                    playDirect(
-                        channel,
-                        pendingKeepStep,
-                        pendingShowToast,
-                        pendingUpdateTape,
-                        pendingSourceMode,
-                        pendingSourceCategory
-                    )
+                    mainHandler.post {
+                        playDirect(
+                            channel,
+                            pendingKeepStep,
+                            pendingShowToast,
+                            pendingUpdateTape,
+                            pendingSourceMode,
+                            pendingSourceCategory
+                        )
+                    }
                 } else {
                     pendingError = "Unavailable (${error.errorCodeName})"
                     if (errorSkipSeconds > 0) {
@@ -806,9 +957,15 @@ fun IptvPlayerScreen(
         playerHolder.preload = candidate
         playerHolder.preloadAudioDelay = candidateAudioDelay
         playerHolder.preloadListener = listener
-        candidate.addListener(listener)
-        candidate.setMediaSource(buildMediaSource(channel))
-        candidate.prepare()
+        val started = runCatching {
+            candidate.addListener(listener)
+            candidate.setMediaSource(candidateSource)
+            candidate.prepare()
+        }
+        if (started.isFailure) {
+            releasePreloadPlayer()
+            playDirect(channel, keepStep, showToastIfHidden, updateTapeFromJump, sourceMode, sourceCategory)
+        }
     }
 
     fun zapAll(delta: Int, keepStep: Int, showToast: Boolean = false) {
@@ -1150,7 +1307,7 @@ fun IptvPlayerScreen(
 
     // Attach listener to whichever ExoPlayer is currently active
     DisposableEffect(activePlayer) {
-        val player = activePlayer
+        val player = activePlayer ?: return@DisposableEffect onDispose { }
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
@@ -1171,19 +1328,19 @@ fun IptvPlayerScreen(
         }
         player.addListener(listener)
         onDispose {
-            player.removeListener(listener)
+            runCatching { player.removeListener(listener) }
         }
     }
 
-    // Release both active and preload players on leaving the screen
+    // Release PlayerView surface first, then both active and preload players on leaving the screen
     DisposableEffect(Unit) {
         onDispose {
+            runCatching { playerHolder.playerView?.player = null }
+            playerHolder.playerView = null
             releasePreloadPlayer()
-            playerHolder.active?.let { p ->
-                runCatching { p.stop() }
-                runCatching { p.release() }
-            }
+            releasePlayerSafely(playerHolder.active)
             playerHolder.active = null
+            playerHolder.activeAudioDelay = null
         }
     }
 
@@ -1229,7 +1386,7 @@ fun IptvPlayerScreen(
                         true
                     }
                     KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
-                        activePlayer.playWhenReady = !activePlayer.playWhenReady
+                        activePlayer?.let { it.playWhenReady = !it.playWhenReady }
                         if (downStep == 0) downStep = 1
                         interactionTick++
                         true
@@ -1325,11 +1482,14 @@ fun IptvPlayerScreen(
                 PlayerView(ctx).apply {
                     player = activePlayer
                     useController = false
+                    keepScreenOn = true
                     isFocusable = false
                     isFocusableInTouchMode = false
+                    playerHolder.playerView = this
                 }
             },
             update = { view ->
+                playerHolder.playerView = view
                 if (view.player !== activePlayer) {
                     view.player = activePlayer
                 }
@@ -1549,7 +1709,8 @@ fun IptvPlayerScreen(
         }
 
         // Error card with configurable auto-skip countdown + overlay button visibility
-        if (playerError != null) {
+        val errText = playerError
+        if (errText != null) {
             val sec = errorSkipCountdown
             val safeErrorMax = errorSkipSeconds.coerceAtLeast(1).toFloat()
             Box(
@@ -1564,7 +1725,7 @@ fun IptvPlayerScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text(text = playerError!!, color = CinemaText, fontSize = 14.sp)
+                    Text(text = errText, color = CinemaText, fontSize = 14.sp)
                     if (sec != null && !autoSkipCancelled && errorSkipSeconds > 0 && errorSkipTarget != null) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -1759,9 +1920,11 @@ fun IptvPlayerScreen(
                                         onSetSyncOffset(currentChannel.id, 0)
                                         playerHolder.activeAudioDelay?.setDelayMs(0)
                                         runCatching {
-                                            activePlayer.seekToDefaultPosition()
-                                            activePlayer.prepare()
-                                            activePlayer.playWhenReady = true
+                                            activePlayer?.let { p ->
+                                                p.seekToDefaultPosition()
+                                                p.prepare()
+                                                p.playWhenReady = true
+                                            }
                                         }
                                         showSyncToast("Auto-synced live stream. Fine-tune if still off.")
                                         interactionTick++
@@ -1882,7 +2045,7 @@ fun IptvPlayerScreen(
                                 primary = true,
                                 accent = accent,
                                 onClick = {
-                                    activePlayer.playWhenReady = !activePlayer.playWhenReady
+                                    activePlayer?.let { it.playWhenReady = !it.playWhenReady }
                                     interactionTick++
                                 },
                                 modifier = Modifier.focusRequester(firstControlFocus)
@@ -1961,7 +2124,7 @@ fun IptvPlayerScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        itemsIndexed(windowedStripChannels, key = { _, ch -> "s${downStep}_${activeMode}_${ch.id}" }) { localIdx, ch ->
+                        itemsIndexed(windowedStripChannels.distinctBy { it.id }, key = { _, ch -> "s${downStep}_${activeMode}_${ch.id}" }) { localIdx, ch ->
                             val globalIdx = windowStart + localIdx
                             val isRunning = ch.id == currentChannel.id
                             val badge = when (activeMode) {
