@@ -23,6 +23,7 @@ import {
   EmptyNoticeCard,
   ScanProgressBanner,
   TvActionButton,
+  TvFixedGridTile,
   TvTextField,
 } from './components/TvControls';
 import { WatchView } from './components/WatchView';
@@ -33,6 +34,7 @@ import {
   REPO_URL,
   buildDisplayCategories,
   detectBrandGroups,
+  extractChannelBrandKey,
   getChannelInitials,
   getDisplayCategory,
 } from './data/defaultPlaylists';
@@ -113,15 +115,21 @@ export default function App() {
   const [voiceActive, setVoiceActive] = useState(false);
   const [newProfileName, setNewProfileName] = useState('');
   const [settingsConfirmDeleteProfile, setSettingsConfirmDeleteProfile] = useState(false);
+  const [backupMessage, setBackupMessage] = useState<string | null>(null);
+  const [backupError, setBackupError] = useState<string | null>(null);
+  const [backExitToast, setBackExitToast] = useState<string | null>(null);
   const [channelMenu, setChannelMenu] = useState<ChannelMenuState | null>(null);
 
   const railRef = useRef<HTMLElement | null>(null);
   const mainRef = useRef<HTMLElement | null>(null);
   const railItemRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const overflowPinnedFirstRef = useRef<HTMLButtonElement | null>(null);
+  const backupInputRef = useRef<HTMLInputElement | null>(null);
   const sidebarFocusGuardRef = useRef(false);
   const focusTimerRef = useRef<number | null>(null);
   const menuActionHandledRef = useRef(false);
+  const backExitAtRef = useRef(0);
+  const backExitTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (!sidebarExpanded) setSidebarMoreOpen(false);
@@ -239,6 +247,47 @@ export default function App() {
     return detectBrandGroups(working.length > 0 ? working : visible);
   }, [store.channels, store.hiddenIds]);
 
+  const sidebarBrandCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const ch of latencyFilteredWorking) {
+      const key = extractChannelBrandKey(ch.name);
+      if (key) counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    return counts;
+  }, [latencyFilteredWorking]);
+
+  const sidebarBrandOptions = useMemo(
+    () =>
+      settingsBrandGroups.map((g) => ({
+        key: g.key,
+        name: g.name,
+        count: sidebarBrandCounts.get(g.key) ?? 0,
+      })),
+    [settingsBrandGroups, sidebarBrandCounts]
+  );
+
+  const sidebarCategoryCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const ch of latencyFilteredWorking) {
+      const key = (ch.category || '').trim().toLowerCase() || 'other';
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    return counts;
+  }, [latencyFilteredWorking]);
+
+  const sidebarCategoryOptions = useMemo(
+    () =>
+      store.availableCategories.map((cat) => {
+        const key = cat.name.trim().toLowerCase() || 'other';
+        return {
+          name: cat.name,
+          key,
+          count: sidebarCategoryCounts.get(key) ?? 0,
+        };
+      }),
+    [sidebarCategoryCounts, store.availableCategories]
+  );
+
   const pinnedSidebarItems = useMemo(() => {
     const brandMap = new Map<string, string>();
     for (const g of settingsBrandGroups) brandMap.set(g.key.toLowerCase(), g.name);
@@ -267,16 +316,14 @@ export default function App() {
   const pinnedFilteredChannels = useMemo(() => {
     if (!activeSidebarFilter) return [];
     if (activeSidebarFilter.type === 'brand') {
-      const match = detectedBrandGroups.find(
-        (g) => g.key.toLowerCase() === activeSidebarFilter.key.toLowerCase()
-      );
-      return match ? match.channels : [];
+      const targetBrand = activeSidebarFilter.key.toLowerCase();
+      return latencyFilteredWorking.filter((ch) => extractChannelBrandKey(ch.name) === targetBrand);
     }
     const targetKey = activeSidebarFilter.key.trim().toLowerCase() || 'other';
     return latencyFilteredWorking.filter(
       (ch) => (ch.category.trim().toLowerCase() || 'other') === targetKey
     );
-  }, [activeSidebarFilter, detectedBrandGroups, latencyFilteredWorking]);
+  }, [activeSidebarFilter, latencyFilteredWorking]);
 
   const orderedShelves = useMemo(() => {
     const out: Array<{ key: string; ids: string[] }> = [];
@@ -486,6 +533,77 @@ export default function App() {
       setNav('home');
     }
   }, [nav, store.profile2Enabled]);
+
+  // Global Back / Escape handling with double-press exit confirmation at root Home
+  useEffect(() => {
+    const onGlobalKey = (e: globalThis.KeyboardEvent) => {
+      if (activeWatch || channelMenu) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement
+      ) {
+        return;
+      }
+      if (e.key !== 'Escape' && e.key !== 'Backspace' && e.key !== 'BrowserBack') return;
+      e.preventDefault();
+
+      if (sidebarExpanded) {
+        if (sidebarMoreOpen) setSidebarMoreOpen(false);
+        else {
+          setSidebarExpanded(false);
+          focusMainPaneFirst();
+        }
+        return;
+      }
+      if (nav === 'home' && activeSidebarFilter) {
+        setActiveSidebarFilter(null);
+        return;
+      }
+      if (nav === 'home' && searchQuery.trim().length > 0) {
+        setSearchQuery('');
+        return;
+      }
+      if (nav !== 'home') {
+        setNav('home');
+        return;
+      }
+
+      const now = Date.now();
+      if (now - backExitAtRef.current <= 2500) {
+        backExitAtRef.current = 0;
+        if (backExitTimerRef.current !== null) window.clearTimeout(backExitTimerRef.current);
+        setBackExitToast('Exiting session…');
+        backExitTimerRef.current = window.setTimeout(() => setBackExitToast(null), 1200);
+        try {
+          window.history.back();
+        } catch {
+          // Ignore
+        }
+      } else {
+        backExitAtRef.current = now;
+        setBackExitToast('Press Back again to exit');
+        if (backExitTimerRef.current !== null) window.clearTimeout(backExitTimerRef.current);
+        backExitTimerRef.current = window.setTimeout(() => {
+          backExitAtRef.current = 0;
+          setBackExitToast(null);
+        }, 2500);
+      }
+    };
+
+    window.addEventListener('keydown', onGlobalKey);
+    return () => window.removeEventListener('keydown', onGlobalKey);
+  }, [
+    activeSidebarFilter,
+    activeWatch,
+    channelMenu,
+    focusMainPaneFirst,
+    nav,
+    searchQuery,
+    sidebarExpanded,
+    sidebarMoreOpen,
+  ]);
 
   const handleVoiceSearch = () => {
     const win = window as unknown as {
@@ -1044,6 +1162,8 @@ export default function App() {
                       title={
                         allRowsDisabled
                           ? 'All Home rows are turned off'
+                          : store.isBootLoading
+                          ? 'Loading your saved channels...'
                           : store.scanProgress.active
                           ? 'Scanning playlists for live channels...'
                           : store.filteredOutByLanguage > 0
@@ -1057,6 +1177,8 @@ export default function App() {
                       message={
                         allRowsDisabled
                           ? 'Turn on Favorites, Frequently Watched, Recently Watched, Brand Rows, or Category Rows in Settings.'
+                          : store.isBootLoading
+                          ? 'Restoring cached playlists and live stream statuses.'
                           : store.scanProgress.active
                           ? 'Fastest working channels appear here first. Live show schedules appear directly on each thumbnail.'
                           : store.filteredOutByLanguage > 0
@@ -1068,7 +1190,7 @@ export default function App() {
                           : 'Scan your playlists or open Playlists to inspect offline streams.'
                       }
                       actionLabel={
-                        store.scanProgress.active
+                        store.isBootLoading || store.scanProgress.active
                           ? undefined
                           : allRowsDisabled || store.filteredOutByLanguage > 0 || store.filteredOutByCategory > 0
                           ? 'Open Settings'
@@ -1077,7 +1199,7 @@ export default function App() {
                           : 'Scan playlists'
                       }
                       onAction={
-                        store.scanProgress.active
+                        store.isBootLoading || store.scanProgress.active
                           ? undefined
                           : allRowsDisabled || store.filteredOutByLanguage > 0 || store.filteredOutByCategory > 0
                           ? () => handleNavigate('settings')
@@ -1555,62 +1677,69 @@ export default function App() {
               </div>
             </section>
 
-            {/* Languages (counts dynamically reflect active Categories) */}
-            <section className="space-y-2 rounded-[10px] border border-white/6 bg-[#141418] p-3.5">
-              <h2 className="text-sm font-semibold text-[#f5f5f7]">Languages</h2>
-              <p className="text-xs text-[#b4b4be]">
-                Active:{' '}
-                <span className="font-semibold text-white">
-                  {store.isAllLanguagesSelected
-                    ? 'All Languages'
-                    : store.selectedLanguages.length === 0
-                    ? 'None (All OFF)'
-                    : store.selectedLanguages
-                        .filter((l) => l !== ALL_LANGUAGES_SENTINEL)
-                        .slice()
-                        .sort()
-                        .join(', ')}
-                </span>{' '}
-                · Default: Bangla, Hindi. Counts update based on enabled categories.
-              </p>
+            {/* Languages (fixed multi-column grid; counts dynamically reflect active Categories) */}
+            <section className="space-y-2.5 rounded-[10px] border border-white/6 bg-[#141418] p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-semibold text-[#f5f5f7]">Languages</h2>
+                  <p className="mt-0.5 text-xs text-[#b4b4be]">
+                    Active:{' '}
+                    <span className="font-semibold text-white">
+                      {store.isAllLanguagesSelected
+                        ? 'All Languages'
+                        : store.selectedLanguages.length === 0
+                        ? 'None (All OFF)'
+                        : store.selectedLanguages
+                            .filter((l) => l !== ALL_LANGUAGES_SENTINEL)
+                            .slice()
+                            .sort()
+                            .join(', ')}
+                    </span>{' '}
+                    · Default: Bangla, Hindi. Counts update based on enabled categories.
+                  </p>
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  <TvActionButton
+                    label="All Languages"
+                    primary={store.isAllLanguagesSelected}
+                    compact
+                    dataFocusKey="settings_all_langs"
+                    onClick={() => store.clearLanguages()}
+                  />
+                  <TvActionButton
+                    label="Turn All OFF"
+                    compact
+                    disabled={store.selectedLanguages.length === 0}
+                    onClick={() => store.turnAllLanguagesOff()}
+                  />
+                </div>
+              </div>
               {store.availableLanguages.length === 0 && (
                 <p className="text-[11px] text-[#b4b4be]">
                   Scan playlists to detect all channel languages. Your defaults are already selected below:
                 </p>
               )}
-              <div className="flex flex-wrap gap-2">
-                <TvActionButton
-                  label="All Languages"
-                  primary={store.isAllLanguagesSelected}
-                  compact
-                  dataFocusKey="settings_all_langs"
-                  onClick={() => store.clearLanguages()}
-                />
-                {store.selectedLanguages.length > 0 && (
-                  <TvActionButton
-                    label="Turn All OFF"
-                    compact
-                    onClick={() => store.turnAllLanguagesOff()}
-                  />
-                )}
+              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-4">
                 {(store.availableLanguages.length > 0
                   ? store.availableLanguages
-                  : [{ name: 'Bangla', count: 0 }, { name: 'Hindi', count: 0 }]
-                ).map((lang) => (
-                  <TvActionButton
-                    key={lang.name}
-                    label={
-                      store.availableLanguages.length > 0
-                        ? `${lang.name} · ${lang.count}`
-                        : lang.name
-                    }
-                    primary={
-                      !store.isAllLanguagesSelected && store.selectedLanguages.includes(lang.name)
-                    }
-                    compact
-                    onClick={() => store.toggleLanguage(lang.name)}
-                  />
-                ))}
+                  : [
+                      { name: 'Bangla', count: 0 },
+                      { name: 'Hindi', count: 0 },
+                    ]
+                ).map((lang) => {
+                  const enabled =
+                    !store.isAllLanguagesSelected && store.selectedLanguages.includes(lang.name);
+                  return (
+                    <TvFixedGridTile
+                      key={lang.name}
+                      title={lang.name}
+                      subtitle={store.availableLanguages.length > 0 ? `${lang.count} ch` : 'Default'}
+                      statusText={enabled ? 'ON' : 'OFF'}
+                      active={enabled}
+                      onClick={() => store.toggleLanguage(lang.name)}
+                    />
+                  );
+                })}
               </div>
               {store.otherLanguageBreakdown.length > 0 && (
                 <p className="text-[11px] text-[#b4b4be]">
@@ -1621,54 +1750,61 @@ export default function App() {
               )}
             </section>
 
-            {/* Categories & small areas filter (counts dynamically reflect active Languages) */}
-            <section className="space-y-2 rounded-[10px] border border-white/6 bg-[#141418] p-3.5">
-              <h2 className="text-sm font-semibold text-[#f5f5f7]">
-                Categories &amp; areas ({store.availableCategories.length})
-              </h2>
-              <p className="text-xs text-[#b4b4be]">
-                Every playlist category and small area (e.g. Tamil, Marathi, Kids, Sports) appears below.
-                Counts update live when you change Languages above.
-              </p>
-              {(store.disabledCategories.length > 0 ||
-                store.availableCategories.some(
-                  (c) => !store.disabledCategories.includes(c.name.trim().toLowerCase() || 'other')
-                )) && (
-                <div className="flex flex-wrap gap-2">
-                  {store.disabledCategories.length > 0 && (
+            {/* Categories & small areas filter (fixed multi-column grid; counts dynamically reflect active Languages) */}
+            <section className="space-y-2.5 rounded-[10px] border border-white/6 bg-[#141418] p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-semibold text-[#f5f5f7]">
+                    Categories &amp; areas ({store.availableCategories.length})
+                  </h2>
+                  <p className="mt-0.5 text-xs text-[#b4b4be]">
+                    Every playlist category and small area (e.g. Tamil, Marathi, Kids, Sports) stays fixed in place. Counts update live when you change Languages above.
+                  </p>
+                </div>
+                {store.availableCategories.length > 0 && (
+                  <div className="flex shrink-0 items-center gap-2">
                     <TvActionButton
-                      label={`Turn All ON (${store.disabledCategories.length} off)`}
+                      label={
+                        store.disabledCategories.length > 0
+                          ? `Turn All ON (${store.disabledCategories.length} off)`
+                          : 'Turn All ON'
+                      }
                       compact
+                      disabled={store.disabledCategories.length === 0}
                       onClick={store.enableAllCategories}
                     />
-                  )}
-                  {store.availableCategories.some(
-                    (c) =>
-                      !store.disabledCategories.includes(c.name.trim().toLowerCase() || 'other')
-                  ) && (
                     <TvActionButton
                       label="Turn All OFF"
                       compact
+                      disabled={
+                        !store.availableCategories.some(
+                          (c) =>
+                            !store.disabledCategories.includes(
+                              c.name.trim().toLowerCase() || 'other'
+                            )
+                        )
+                      }
                       onClick={store.disableAllCategories}
                     />
-                  )}
-                </div>
-              )}
+                  </div>
+                )}
+              </div>
               {store.availableCategories.length === 0 ? (
                 <p className="text-[11px] text-[#b4b4be]">
                   Scan playlists to detect all categories and regional areas.
                 </p>
               ) : (
-                <div className="flex flex-wrap gap-2">
+                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-4">
                   {store.availableCategories.map((cat) => {
                     const key = cat.name.trim().toLowerCase() || 'other';
                     const enabled = !store.disabledCategories.includes(key);
                     return (
-                      <TvActionButton
+                      <TvFixedGridTile
                         key={cat.name}
-                        label={`${cat.name} · ${cat.count}: ${enabled ? 'ON' : 'OFF'}`}
-                        primary={enabled}
-                        compact
+                        title={cat.name}
+                        subtitle={`${cat.count} ch`}
+                        statusText={enabled ? 'ON' : 'OFF'}
+                        active={enabled}
                         onClick={() => store.toggleCategoryEnabled(cat.name)}
                       />
                     );
@@ -1677,51 +1813,51 @@ export default function App() {
               )}
             </section>
 
-            {/* Sidebar brand & category shortcuts (max 5 direct + "More" for overflow) */}
-            <section className="space-y-2 rounded-[10px] border border-white/6 bg-[#141418] p-3.5">
-              <h2 className="text-sm font-semibold text-[#f5f5f7]">
-                Sidebar brand &amp; category shortcuts ({store.sidebarPinned.length} pinned)
-              </h2>
-              <p className="text-xs text-[#b4b4be]">
-                Choose which brands or categories appear in the left sidebar. Up to 5 show directly; any extra pinned items move inside &ldquo;More&rdquo;.
-              </p>
-              {store.sidebarPinned.length > 0 && (
-                <div className="flex flex-wrap gap-2">
+            {/* Sidebar brand & category shortcuts (fixed multi-column grid + live available counts) */}
+            <section className="space-y-2.5 rounded-[10px] border border-white/6 bg-[#141418] p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-semibold text-[#f5f5f7]">
+                    Sidebar brand &amp; category shortcuts ({store.sidebarPinned.length} pinned)
+                  </h2>
+                  <p className="mt-0.5 text-xs text-[#b4b4be]">
+                    Choose which brands or categories appear in the left sidebar. Up to 5 show directly; extra pinned items open under &ldquo;More&rdquo;. Channel numbers reflect available channels matching active filters.
+                  </p>
+                </div>
+                {(sidebarBrandOptions.length > 0 || sidebarCategoryOptions.length > 0) && (
                   <TvActionButton
                     label={`Clear all (${store.sidebarPinned.length})`}
                     compact
+                    disabled={store.sidebarPinned.length === 0}
                     onClick={() => {
                       store.clearSidebarPinned();
                       setActiveSidebarFilter(null);
                     }}
                   />
-                </div>
-              )}
-              {settingsBrandGroups.length === 0 && store.availableCategories.length === 0 ? (
+                )}
+              </div>
+              {sidebarBrandOptions.length === 0 && sidebarCategoryOptions.length === 0 ? (
                 <p className="text-[11px] text-[#b4b4be]">
                   Scan playlists first to pick brands and categories for your sidebar.
                 </p>
               ) : (
-                <div className="space-y-2 pt-0.5">
-                  {settingsBrandGroups.length > 0 && (
+                <div className="space-y-3 pt-0.5">
+                  {sidebarBrandOptions.length > 0 && (
                     <div className="space-y-1.5">
                       <p className="text-[11px] font-semibold text-[#b4b4be]">
-                        Brands ({settingsBrandGroups.length}):
+                        Brands ({sidebarBrandOptions.length}):
                       </p>
-                      <div className="flex flex-wrap gap-2">
-                        {settingsBrandGroups.map((group) => {
+                      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-4">
+                        {sidebarBrandOptions.map((group) => {
                           const token = `brand:${group.key}`;
                           const pinned = store.sidebarPinned.includes(token);
                           return (
-                            <TvActionButton
+                            <TvFixedGridTile
                               key={token}
-                              label={
-                                pinned
-                                  ? `${group.name} (${group.channels.length}) · Pinned`
-                                  : `${group.name} (${group.channels.length})`
-                              }
-                              primary={pinned}
-                              compact
+                              title={group.name}
+                              subtitle={`${group.count} ch`}
+                              statusText={pinned ? 'PINNED' : 'PIN'}
+                              active={pinned}
                               onClick={() => store.toggleSidebarPinned(token)}
                             />
                           );
@@ -1729,24 +1865,22 @@ export default function App() {
                       </div>
                     </div>
                   )}
-                  {store.availableCategories.length > 0 && (
+                  {sidebarCategoryOptions.length > 0 && (
                     <div className="space-y-1.5">
                       <p className="text-[11px] font-semibold text-[#b4b4be]">
-                        Categories ({store.availableCategories.length}):
+                        Categories ({sidebarCategoryOptions.length}):
                       </p>
-                      <div className="flex flex-wrap gap-2">
-                        {store.availableCategories.map((cat) => {
-                          const key = cat.name.trim().toLowerCase() || 'other';
-                          const token = `cat:${key}`;
+                      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-4">
+                        {sidebarCategoryOptions.map((cat) => {
+                          const token = `cat:${cat.key}`;
                           const pinned = store.sidebarPinned.includes(token);
                           return (
-                            <TvActionButton
+                            <TvFixedGridTile
                               key={token}
-                              label={
-                                pinned ? `${cat.name} (${cat.count}) · Pinned` : `${cat.name} (${cat.count})`
-                              }
-                              primary={pinned}
-                              compact
+                              title={cat.name}
+                              subtitle={`${cat.count} ch`}
+                              statusText={pinned ? 'PINNED' : 'PIN'}
+                              active={pinned}
                               onClick={() => store.toggleSidebarPinned(token)}
                             />
                           );
@@ -1953,6 +2087,88 @@ export default function App() {
                 compact
                 onClick={() => void store.refreshAllEpg('standard')}
               />
+            </section>
+
+            {/* Backup & Restore Full App Data */}
+            <section className="space-y-2.5 rounded-[10px] border border-white/6 bg-[#141418] p-3.5">
+              <div>
+                <h2 className="text-sm font-semibold text-[#f5f5f7]">
+                  Backup &amp; Restore Data
+                </h2>
+                <p className="mt-0.5 text-xs text-[#b4b4be]">
+                  Export playlists ({store.playlists.length}), channels, favorites ({store.favoriteChannels.length}), hidden list ({store.hiddenChannels.length}), settings{store.profile2Enabled ? `, and ${store.profile2Name} data` : ''} into one JSON file (`iptv-data-backup-...`) so everything runs smoothly after reset.
+                </p>
+              </div>
+              <input
+                ref={backupInputRef}
+                type="file"
+                accept=".json,application/json"
+                className="hidden"
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (!file) return;
+                  try {
+                    const text = await file.text();
+                    const res = store.importBackupData(text, 'standard');
+                    if (res.ok) {
+                      setBackupError(null);
+                      const parts = [
+                        res.playlistCount > 0 ? `${res.playlistCount} playlist(s)` : '',
+                        `${res.favCount} favorite(s)`,
+                        `${res.hiddenCount} hidden`,
+                        res.restoredSettings ? 'settings' : '',
+                        res.restoredProfile2 ? '2nd profile' : '',
+                      ].filter(Boolean);
+                      setBackupMessage(`Imported ${parts.join(', ')}.`);
+                    } else {
+                      setBackupMessage(null);
+                      setBackupError(res.error ?? 'Could not import backup file.');
+                    }
+                  } catch {
+                    setBackupMessage(null);
+                    setBackupError('Failed to read the selected backup file.');
+                  }
+                }}
+              />
+              <div className="flex flex-wrap gap-2">
+                <TvActionButton
+                  label={`Export Data (${store.playlists.length} pl · ${store.favoriteChannels.length} fav)`}
+                  primary
+                  compact
+                  onClick={() => {
+                    const json = store.exportBackupData('standard');
+                    const blob = new Blob([json], { type: 'application/json' });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `iptv-data-backup-${new Date().toISOString().slice(0, 10)}.json`;
+                    document.body.appendChild(a);
+                    a.click();
+                    document.body.removeChild(a);
+                    URL.revokeObjectURL(url);
+                    setBackupError(null);
+                    setBackupMessage(
+                      `Exported ${store.playlists.length} playlist(s), ${store.favoriteChannels.length} favorite(s), ${store.hiddenChannels.length} hidden, settings${store.profile2Enabled ? `, and ${store.profile2Name}` : ''}.`
+                    );
+                  }}
+                />
+                <TvActionButton
+                  label="Import Data"
+                  compact
+                  onClick={() => backupInputRef.current?.click()}
+                />
+              </div>
+              {backupMessage && (
+                <p className="rounded-lg border border-emerald-500/30 bg-emerald-950/30 px-3 py-1.5 text-xs text-emerald-300">
+                  {backupMessage}
+                </p>
+              )}
+              {backupError && (
+                <p className="rounded-lg border border-[#e50914]/35 bg-[#e50914]/15 px-3 py-1.5 text-xs text-red-200">
+                  {backupError}
+                </p>
+              )}
             </section>
 
             {/* Reset defaults */}
@@ -2407,6 +2623,16 @@ export default function App() {
             }
           }}
         />
+      )}
+
+      {backExitToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-full border border-white/15 bg-black/75 px-4 py-2 text-xs font-medium text-[#f5f5f7] backdrop-blur-md"
+        >
+          {backExitToast}
+        </div>
       )}
     </div>
   );

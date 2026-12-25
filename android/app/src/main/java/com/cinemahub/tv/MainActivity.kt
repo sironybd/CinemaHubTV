@@ -13,6 +13,10 @@ import com.cinemahub.tv.data.MediaServerClient
 import com.cinemahub.tv.data.PreferencesRepository
 import com.cinemahub.tv.ui.screens.CinemaHubApp
 import com.cinemahub.tv.ui.theme.CinemaHubTheme
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * CinemaHub IPTV Android TV Entry Point (optimized for physical Xiaomi TV Box remote).
@@ -20,6 +24,9 @@ import com.cinemahub.tv.ui.theme.CinemaHubTheme
 class MainActivity : ComponentActivity() {
     private var voiceQueryCallback: ((String) -> Unit)? = null
     private var filePickedCallback: ((List<Pair<String, String>>) -> Unit)? = null
+    private var pendingBackupJson: String? = null
+    private var backupExportCallback: ((Boolean, String) -> Unit)? = null
+    private var backupImportCallback: ((String?) -> Unit)? = null
 
     private val voiceLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -52,6 +59,42 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val backupExportLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri: Uri? ->
+        val json = pendingBackupJson
+        pendingBackupJson = null
+        if (uri == null || json == null) return@registerForActivityResult
+        val saved = runCatching {
+            contentResolver.openOutputStream(uri)?.use { stream ->
+                stream.write(json.toByteArray(Charsets.UTF_8))
+                stream.flush()
+            } ?: error("Cannot open output stream")
+        }
+        if (saved.isSuccess) {
+            backupExportCallback?.invoke(true, "Saved backup file successfully.")
+        } else {
+            backupExportCallback?.invoke(false, "Could not save backup file.")
+        }
+    }
+
+    private val backupImportLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri == null) return@registerForActivityResult
+        val text = runCatching {
+            contentResolver.openInputStream(uri)?.use { stream ->
+                val bytes = stream.readBytes()
+                if (bytes.size > 5 * 1024 * 1024) return@use null
+                String(bytes, Charsets.UTF_8)
+            }
+        }.getOrNull()
+        backupImportCallback?.invoke(text)
+    }
+
+    private fun localFallbackBackupFile(): File =
+        File(getExternalFilesDir(null) ?: filesDir, "iptv-data-backup.json")
+
     private fun resolveFileName(uri: Uri): String? {
         return contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
             if (cursor.moveToFirst()) cursor.getString(0) else null
@@ -74,6 +117,40 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun launchBackupExport(json: String, onDone: (Boolean, String) -> Unit) {
+        pendingBackupJson = json
+        backupExportCallback = onDone
+        val dateStamp = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        val launched = runCatching {
+            backupExportLauncher.launch("iptv-data-backup-$dateStamp.json")
+        }
+        if (launched.isFailure) {
+            pendingBackupJson = null
+            val fallback = localFallbackBackupFile()
+            val wrote = runCatching { fallback.writeText(json, Charsets.UTF_8) }
+            if (wrote.isSuccess) {
+                onDone(true, "Saved backup to ${fallback.absolutePath}")
+            } else {
+                onDone(false, "Could not open file picker or write local backup.")
+            }
+        }
+    }
+
+    private fun launchBackupImport(onLoaded: (String?) -> Unit) {
+        backupImportCallback = onLoaded
+        val launched = runCatching {
+            backupImportLauncher.launch(arrayOf("application/json", "text/*", "*/*"))
+        }
+        if (launched.isFailure) {
+            val fallback = localFallbackBackupFile()
+            if (fallback.exists()) {
+                onLoaded(runCatching { fallback.readText(Charsets.UTF_8) }.getOrNull())
+            } else {
+                onLoaded(null)
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val prefsRepo = PreferencesRepository(applicationContext)
@@ -85,7 +162,9 @@ class MainActivity : ComponentActivity() {
                     prefsRepo = prefsRepo,
                     serverClient = serverClient,
                     onVoiceSearch = { callback -> launchVoiceSearch(callback) },
-                    onPickPlaylistFile = { callback -> launchPlaylistFilePicker(callback) }
+                    onPickPlaylistFile = { callback -> launchPlaylistFilePicker(callback) },
+                    onExportBackupFile = { json, onDone -> launchBackupExport(json, onDone) },
+                    onImportBackupFile = { onLoaded -> launchBackupImport(onLoaded) }
                 )
             }
         }

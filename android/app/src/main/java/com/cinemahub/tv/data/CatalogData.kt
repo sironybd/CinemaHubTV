@@ -132,6 +132,8 @@ object CatalogData {
         return null
     }
 
+    fun extractBrandKey(channelName: String): String? = extractBrandToken(channelName)?.first
+
     private fun formatBrandLabel(samples: List<String>, key: String): String {
         val upperCount = samples.count { s ->
             s.length <= 4 && s == s.uppercase(Locale.US) && s.any { it.isLetter() }
@@ -661,9 +663,12 @@ object CatalogData {
         return counts.entries
             .map { it.key to it.value }
             .sortedWith { a, b ->
-                if (a.first == "Other") 1
-                else if (b.first == "Other") -1
-                else b.second.compareTo(a.second)
+                when {
+                    a.first == "Other" -> 1
+                    b.first == "Other" -> -1
+                    b.second != a.second -> b.second.compareTo(a.second)
+                    else -> a.first.compareTo(b.first, ignoreCase = true)
+                }
             }
     }
 }

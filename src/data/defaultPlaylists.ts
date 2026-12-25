@@ -572,6 +572,10 @@ function extractBrandToken(channelName: string): { key: string; raw: string } | 
   return null;
 }
 
+export function extractChannelBrandKey(channelName: string): string | null {
+  return extractBrandToken(channelName)?.key ?? null;
+}
+
 function formatBrandLabel(rawSamples: string[], fallbackKey: string): string {
   // Preserve short all-caps acronyms (e.g. BBC, HBO, CNN, ESPN, MTV, ARY, PTV)
   let upperCount = 0;
@@ -791,7 +795,8 @@ export function getAvailableLanguages(
     .sort((a, b) => {
       if (a.name === 'Other') return 1;
       if (b.name === 'Other') return -1;
-      return b.count - a.count;
+      if (b.count !== a.count) return b.count - a.count;
+      return a.name.localeCompare(b.name);
     });
 }
 

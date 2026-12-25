@@ -100,6 +100,57 @@ export const TvFilterChip = forwardRef<HTMLButtonElement, TvFilterChipProps>(fun
   );
 });
 
+interface TvFixedGridTileProps {
+  title: string;
+  subtitle?: string;
+  statusText: string;
+  active: boolean;
+  onClick: () => void;
+  disabled?: boolean;
+  className?: string;
+  dataFocusKey?: string;
+}
+
+export const TvFixedGridTile = forwardRef<HTMLButtonElement, TvFixedGridTileProps>(function TvFixedGridTile(
+  { title, subtitle, statusText, active, onClick, disabled = false, className = '', dataFocusKey },
+  ref
+) {
+  return (
+    <button
+      ref={ref}
+      type="button"
+      disabled={disabled}
+      data-focus-key={dataFocusKey}
+      onClick={onClick}
+      className={`group flex min-h-[54px] w-full items-center justify-between gap-2.5 rounded-lg border px-3.5 py-2.5 text-left outline-none transition-all duration-150 ease-out hover:z-10 hover:scale-[1.02] hover:border-white hover:bg-[#f1f1f1] hover:text-[#0f0f0f] focus-visible:z-10 focus-visible:scale-[1.02] focus-visible:border-white focus-visible:bg-[#f1f1f1] focus-visible:text-[#0f0f0f] disabled:pointer-events-none disabled:opacity-45 ${
+        active
+          ? 'border-[#e50914]/70 bg-[#271619] text-white'
+          : 'border-white/10 bg-[#1c1c23] text-[#d6d6e2]'
+      } ${className}`}
+    >
+      <div className="min-w-0 flex-1">
+        <div className="truncate text-[13.5px] font-semibold leading-snug">{title}</div>
+        {subtitle && (
+          <div
+            className={`truncate text-[12px] font-medium tabular-nums leading-tight group-hover:text-[#3f3f46] group-focus-visible:text-[#3f3f46] ${
+              active ? 'text-white/80' : 'text-[#9e9eaa]'
+            }`}
+          >
+            {subtitle}
+          </div>
+        )}
+      </div>
+      <span
+        className={`w-[64px] shrink-0 rounded-md py-1 text-center text-[11px] font-bold uppercase tracking-wide transition-colors group-hover:bg-[#111116] group-hover:text-white group-focus-visible:bg-[#111116] group-focus-visible:text-white ${
+          active ? 'bg-[#e50914] text-white' : 'bg-[#2c2c36] text-[#9e9eaa]'
+        }`}
+      >
+        {statusText}
+      </span>
+    </button>
+  );
+});
+
 interface TvTextFieldProps {
   value: string;
   onValueChange: (next: string) => void;

@@ -79,6 +79,7 @@ fun HomeIptvScreen(
     epgMap: Map<String, List<EpgProgram>>,
     selectedCategory: String,
     scanProgress: ScanProgress,
+    isLoadingInitial: Boolean = false,
     nowTick: Long,
     showFavoritesRow: Boolean = true,
     showFrequentRow: Boolean = true,
@@ -298,11 +299,13 @@ fun HomeIptvScreen(
         restoreTick++
     }
 
-    val pinnedFilteredChannels = remember(activeFilterType, activeFilterKey, workingChannels, brandGroups) {
+    val pinnedFilteredChannels = remember(activeFilterType, activeFilterKey, workingChannels) {
         when (activeFilterType) {
             "brand" -> {
-                val matchGroup = brandGroups.firstOrNull { it.key.equals(activeFilterKey, ignoreCase = true) }
-                matchGroup?.channels ?: emptyList()
+                val targetKey = (activeFilterKey ?: "").trim().lowercase()
+                workingChannels.filter {
+                    CatalogData.extractBrandKey(it.name)?.equals(targetKey, ignoreCase = true) == true
+                }
             }
             "cat" -> {
                 val targetKey = (activeFilterKey ?: "").trim().lowercase().ifBlank { "other" }
@@ -687,24 +690,26 @@ fun HomeIptvScreen(
                             Box(modifier = Modifier.padding(start = 24.dp, end = 28.dp)) {
                                 EmptyNoticeCard(
                                     title = when {
+                                        isLoadingInitial -> "Loading your saved channels..."
                                         scanProgress.active -> "Scanning playlists for live channels..."
                                         filteredByLanguageCount > 0 -> "No channels match your selected languages"
                                         filteredByLatencyCount > 0 -> "No channels meet your latency limit"
                                         else -> "No working channels ready yet"
                                     },
                                     message = when {
+                                        isLoadingInitial -> "Restoring cached playlists and live stream statuses."
                                         scanProgress.active -> "Fastest working channels appear here first. Live show schedules appear directly on each thumbnail."
                                         filteredByLanguageCount > 0 -> "Open Settings → Languages to include more languages or show All Languages."
                                         filteredByLatencyCount > 0 -> "Adjust your channel latency limit in Settings to display more working channels."
                                         else -> "Scan your playlists or open Playlists to inspect offline streams."
                                     },
                                     actionLabel = when {
-                                        scanProgress.active -> null
+                                        isLoadingInitial || scanProgress.active -> null
                                         filteredByLanguageCount > 0 || filteredByLatencyCount > 0 -> "Open Settings"
                                         else -> "Scan playlists"
                                     },
                                     onAction = when {
-                                        scanProgress.active -> null
+                                        isLoadingInitial || scanProgress.active -> null
                                         filteredByLanguageCount > 0 || filteredByLatencyCount > 0 -> onOpenSettings
                                         else -> onRescanAll
                                     }

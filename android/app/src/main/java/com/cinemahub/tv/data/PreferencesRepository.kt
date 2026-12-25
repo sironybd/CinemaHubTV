@@ -7,6 +7,8 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
@@ -15,6 +17,101 @@ import org.json.JSONObject
 import java.io.File
 
 private val Context.iptvDataStore by preferencesDataStore(name = "cinemahub_iptv_prefs")
+
+data class StartupData(
+    val scanMode: String,
+    val scanIntervalDays: Int,
+    val lastScanAt: Long,
+    val thumbnailSize: String,
+    val maxLatencyMs: Int,
+    val playerStep2Mode: String,
+    val playerStep3Mode: String,
+    val playerStep4Mode: String,
+    val playerControlsTimeoutSeconds: Int,
+    val showHomeFavorites: Boolean,
+    val showHomeFrequent: Boolean,
+    val showHomeRecent: Boolean,
+    val showHomeCategories: Boolean,
+    val customBrandRowsEnabled: Boolean,
+    val disabledBrandGroups: Set<String>,
+    val disabledCategories: Set<String>,
+    val sidebarPinned: List<String>,
+    val errorSkipSeconds: Int,
+    val showSkipNowButton: Boolean,
+    val showStayHereButton: Boolean,
+    val playlists: List<IptvPlaylist>,
+    val favoriteIds: Set<String>,
+    val favoriteSnapshots: Map<String, IptvChannel>,
+    val recentIds: List<String>,
+    val watchCounts: Map<String, Int>,
+    val hiddenIds: Set<String>,
+    val hiddenSnapshots: Map<String, IptvChannel>,
+    val selectedLanguages: Set<String>,
+    val cachedStdChannels: List<IptvChannel>,
+    val fileStdChannels: List<IptvChannel>,
+    val profile2Enabled: Boolean,
+    val profile2Name: String,
+    val profile2AutoDeleteDays: Int,
+    val profile2LastUsedAt: Long,
+    val incPlaylists: List<IptvPlaylist>,
+    val incFavoriteIds: Set<String>,
+    val incFavoriteSnapshots: Map<String, IptvChannel>,
+    val incHiddenIds: Set<String>,
+    val incHiddenSnapshots: Map<String, IptvChannel>,
+    val incWatchCounts: Map<String, Int>,
+    val incPinHash: String?,
+    val cachedIncChannels: List<IptvChannel>,
+    val fileIncChannels: List<IptvChannel>
+)
+
+data class FullBackupSettings(
+    val selectedLanguages: Set<String>?,
+    val disabledCategories: Set<String>?,
+    val disabledBrandGroups: Set<String>?,
+    val sidebarPinned: List<String>?,
+    val scanMode: String?,
+    val scanIntervalDays: Int?,
+    val thumbnailSize: String?,
+    val maxLatencyMs: Int?,
+    val playerStep2Mode: String?,
+    val playerStep3Mode: String?,
+    val playerStep4Mode: String?,
+    val playerControlsTimeoutSeconds: Int?,
+    val showHomeFavorites: Boolean?,
+    val showHomeFrequent: Boolean?,
+    val showHomeRecent: Boolean?,
+    val showHomeCategories: Boolean?,
+    val customBrandRowsEnabled: Boolean?,
+    val errorSkipSeconds: Int?,
+    val showSkipNowButton: Boolean?,
+    val showStayHereButton: Boolean?
+)
+
+data class FullBackupProfile2(
+    val enabled: Boolean,
+    val name: String,
+    val autoDeleteDays: Int,
+    val lastUsedAt: Long,
+    val pinHash: String?,
+    val playlists: List<IptvPlaylist>,
+    val channels: List<IptvChannel>,
+    val favorites: List<IptvChannel>,
+    val hidden: List<IptvChannel>,
+    val watchCounts: Map<String, Int>
+)
+
+data class FullBackupData(
+    val isFullBackup: Boolean,
+    val playlists: List<IptvPlaylist>,
+    val channels: List<IptvChannel>,
+    val favorites: List<IptvChannel>,
+    val hidden: List<IptvChannel>,
+    val recentIds: List<String>?,
+    val watchCounts: Map<String, Int>?,
+    val lastScanAt: Long?,
+    val settings: FullBackupSettings?,
+    val profile2: FullBackupProfile2?
+)
 
 class PreferencesRepository(private val context: Context) {
     private object Keys {
@@ -113,6 +210,124 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun loadAllStartupData(): StartupData = withContext(Dispatchers.IO) {
+        coroutineScope {
+            val cachedStdDef = async { loadCachedChannels(PlaylistScope.STANDARD) }
+            val cachedIncDef = async { loadCachedChannels(PlaylistScope.INCOGNITO) }
+            val favSnapStdDef = async { loadFavoriteSnapshots(PlaylistScope.STANDARD) }
+            val favSnapIncDef = async { loadFavoriteSnapshots(PlaylistScope.INCOGNITO) }
+            val hidSnapStdDef = async { loadHiddenSnapshots(PlaylistScope.STANDARD) }
+            val hidSnapIncDef = async { loadHiddenSnapshots(PlaylistScope.INCOGNITO) }
+
+            val prefs = context.iptvDataStore.data.first()
+
+            val rawScanMode = prefs[Keys.scanMode]
+            val scanModeVal = if (rawScanMode == "first_time" || rawScanMode == "on_launch" || rawScanMode == "every_n_days") rawScanMode else "first_time"
+            val scanIntervalVal = (prefs[Keys.scanIntervalDays] ?: 7).coerceIn(1, 365)
+            val lastScanVal = prefs[Keys.lastScanAt]?.toLongOrNull() ?: 0L
+            val rawThumb = prefs[Keys.thumbnailSize] ?: "medium"
+            val thumbVal = if (rawThumb == "small" || rawThumb == "large") rawThumb else "medium"
+            val maxLatVal = prefs[Keys.maxLatencyMs] ?: 0
+            val rawStep2 = prefs[Keys.playerStep2Mode]
+            val step2Val = if (rawStep2 == "recent" || rawStep2 == "frequent" || rawStep2 == "favorite") rawStep2 else "recent"
+            val rawStep3 = prefs[Keys.playerStep3Mode]
+            val step3Val = if (rawStep3 in setOf("none", "recent", "frequent", "favorite", "category", "all")) rawStep3!! else "category"
+            val rawStep4 = prefs[Keys.playerStep4Mode]
+            val step4Val = if (rawStep4 in setOf("none", "recent", "frequent", "favorite", "category", "all")) rawStep4!! else "all"
+            val rawTimeout = prefs[Keys.playerControlsTimeoutSeconds] ?: 10
+            val timeoutVal = if (rawTimeout in setOf(5, 8, 10, 15, 20, 30, 45, 60)) rawTimeout else 10
+            val rawErrSkip = prefs[Keys.errorSkipSeconds] ?: 3
+            val errSkipVal = if (rawErrSkip in setOf(0, 1, 2, 3, 5, 8, 10)) rawErrSkip else 3
+
+            val disabledBrandsVal = prefs[Keys.disabledBrandGroups]?.let { decodeStringList(it).map { s -> s.lowercase() }.toSet() } ?: emptySet()
+            val disabledCatsVal = prefs[Keys.disabledCategories]?.let { decodeStringList(it).map { s -> s.lowercase() }.toSet() } ?: emptySet()
+            val pinnedVal = prefs[Keys.sidebarPinned]?.let { decodeStringList(it).distinct() } ?: emptyList()
+
+            val stdPlsRaw = prefs[Keys.playlists]
+            val stdPlaylistsVal = if (stdPlsRaw.isNullOrBlank()) {
+                CatalogData.defaultPlaylists
+            } else {
+                decodePlaylists(stdPlsRaw, PlaylistScope.STANDARD).ifEmpty { CatalogData.defaultPlaylists }
+            }
+            val stdFavsVal = prefs[Keys.favorites]?.let { decodeStringList(it).toSet() } ?: emptySet()
+            val stdRecentVal = prefs[Keys.recent]?.let { decodeStringList(it) } ?: emptyList()
+            val stdCountsVal = prefs[Keys.watchCounts]?.let { decodeWatchCounts(it) } ?: emptyMap()
+            val stdHiddenVal = prefs[Keys.hiddenIds]?.let { decodeStringList(it).toSet() } ?: emptySet()
+
+            val langsConfigured = prefs[Keys.languagesConfigured] ?: false
+            val langsV2 = prefs[Keys.languagesSentinelV2] ?: false
+            val langsRaw = prefs[Keys.selectedLanguages]
+            val langsVal = if (!langsConfigured || langsRaw == null) {
+                CatalogData.DEFAULT_SELECTED_LANGUAGES
+            } else {
+                val decoded = decodeStringList(langsRaw).toSet()
+                if (!langsV2 && decoded.isEmpty()) setOf(CatalogData.ALL_LANGUAGES_SENTINEL) else decoded
+            }
+
+            val stdFileChs = prefs[Keys.stdFileChannels]?.let { decodeChannels(it, PlaylistScope.STANDARD) } ?: emptyList()
+            val incFileChs = prefs[Keys.incFileChannels]?.let { decodeChannels(it, PlaylistScope.INCOGNITO) } ?: emptyList()
+
+            val incPlsRaw = prefs[Keys.incPlaylists]
+            val incPlaylistsVal = if (incPlsRaw.isNullOrBlank()) emptyList() else decodePlaylists(incPlsRaw, PlaylistScope.INCOGNITO)
+            val explicitP2 = prefs[Keys.profile2Enabled]
+            val p2EnabledVal = explicitP2 ?: (!incPlsRaw.isNullOrBlank() && incPlsRaw != "[]")
+            val p2NameVal = prefs[Keys.profile2Name]?.ifBlank { "Profile 2" } ?: "Profile 2"
+            val p2AutoDelVal = prefs[Keys.profile2AutoDeleteDays] ?: 0
+            val p2LastUsedVal = prefs[Keys.profile2LastUsedAt]?.toLongOrNull() ?: 0L
+
+            val incFavsVal = prefs[Keys.incFavorites]?.let { decodeStringList(it).toSet() } ?: emptySet()
+            val incHiddenVal = prefs[Keys.incHiddenIds]?.let { decodeStringList(it).toSet() } ?: emptySet()
+            val incCountsVal = prefs[Keys.incWatchCounts]?.let { decodeWatchCounts(it) } ?: emptyMap()
+            val incPinVal = prefs[Keys.incPinHash]?.ifBlank { null }
+
+            StartupData(
+                scanMode = scanModeVal,
+                scanIntervalDays = scanIntervalVal,
+                lastScanAt = lastScanVal,
+                thumbnailSize = thumbVal,
+                maxLatencyMs = maxLatVal,
+                playerStep2Mode = step2Val,
+                playerStep3Mode = step3Val,
+                playerStep4Mode = step4Val,
+                playerControlsTimeoutSeconds = timeoutVal,
+                showHomeFavorites = prefs[Keys.showHomeFavorites] ?: true,
+                showHomeFrequent = prefs[Keys.showHomeFrequent] ?: true,
+                showHomeRecent = prefs[Keys.showHomeRecent] ?: true,
+                showHomeCategories = prefs[Keys.showHomeCategories] ?: true,
+                customBrandRowsEnabled = prefs[Keys.customBrandRowsEnabled] ?: true,
+                disabledBrandGroups = disabledBrandsVal,
+                disabledCategories = disabledCatsVal,
+                sidebarPinned = pinnedVal,
+                errorSkipSeconds = errSkipVal,
+                showSkipNowButton = prefs[Keys.showSkipNowButton] ?: true,
+                showStayHereButton = prefs[Keys.showStayHereButton] ?: true,
+                playlists = stdPlaylistsVal,
+                favoriteIds = stdFavsVal,
+                favoriteSnapshots = favSnapStdDef.await(),
+                recentIds = stdRecentVal,
+                watchCounts = stdCountsVal,
+                hiddenIds = stdHiddenVal,
+                hiddenSnapshots = hidSnapStdDef.await(),
+                selectedLanguages = langsVal,
+                cachedStdChannels = cachedStdDef.await(),
+                fileStdChannels = stdFileChs,
+                profile2Enabled = p2EnabledVal,
+                profile2Name = p2NameVal,
+                profile2AutoDeleteDays = p2AutoDelVal,
+                profile2LastUsedAt = p2LastUsedVal,
+                incPlaylists = incPlaylistsVal,
+                incFavoriteIds = incFavsVal,
+                incFavoriteSnapshots = favSnapIncDef.await(),
+                incHiddenIds = incHiddenVal,
+                incHiddenSnapshots = hidSnapIncDef.await(),
+                incWatchCounts = incCountsVal,
+                incPinHash = incPinVal,
+                cachedIncChannels = cachedIncDef.await(),
+                fileIncChannels = incFileChs
+            )
+        }
+    }
+
     suspend fun saveFavoriteSnapshots(scope: PlaylistScope, snapshots: Map<String, IptvChannel>) {
         withContext(Dispatchers.IO) {
             runCatching {
@@ -130,6 +345,267 @@ class PreferencesRepository(private val context: Context) {
                 decodeChannels(file.readText(), scope).associateBy { it.id }
             }.getOrDefault(emptyMap())
         }
+
+    suspend fun saveHiddenSnapshots(scope: PlaylistScope, snapshots: Map<String, IptvChannel>) {
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val file = File(context.filesDir, "iptv_${scope.name.lowercase()}_hidden_snapshots.json")
+                file.writeText(encodeChannels(snapshots.values.toList(), includeStatus = true))
+            }
+        }
+    }
+
+    suspend fun loadHiddenSnapshots(scope: PlaylistScope): Map<String, IptvChannel> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val file = File(context.filesDir, "iptv_${scope.name.lowercase()}_hidden_snapshots.json")
+                if (!file.exists()) return@runCatching emptyMap()
+                decodeChannels(file.readText(), scope).associateBy { it.id }
+            }.getOrDefault(emptyMap())
+        }
+
+    fun buildBackupJson(favorites: List<IptvChannel>, hidden: List<IptvChannel>): String {
+        val obj = JSONObject()
+        obj.put("app", "IPTV")
+        obj.put("version", 1)
+        obj.put("exportedAt", System.currentTimeMillis())
+        obj.put("favorites", encodeChannelsJsonArray(favorites, includeStatus = true))
+        obj.put("hidden", encodeChannelsJsonArray(hidden, includeStatus = true))
+        return obj.toString(2)
+    }
+
+    fun buildFullBackupJson(
+        playlists: List<IptvPlaylist>,
+        channels: List<IptvChannel>,
+        favoriteIds: Set<String>,
+        favorites: List<IptvChannel>,
+        hidden: List<IptvChannel>,
+        recentIds: List<String>,
+        watchCounts: Map<String, Int>,
+        lastScanAt: Long,
+        selectedLanguages: Set<String>,
+        disabledCategories: Set<String>,
+        disabledBrandGroups: Set<String>,
+        sidebarPinned: List<String>,
+        scanMode: String,
+        scanIntervalDays: Int,
+        thumbnailSize: String,
+        maxLatencyMs: Int,
+        playerStep2Mode: String,
+        playerStep3Mode: String,
+        playerStep4Mode: String,
+        playerControlsTimeoutSeconds: Int,
+        showHomeFavorites: Boolean,
+        showHomeFrequent: Boolean,
+        showHomeRecent: Boolean,
+        showHomeCategories: Boolean,
+        customBrandRowsEnabled: Boolean,
+        errorSkipSeconds: Int,
+        showSkipNowButton: Boolean,
+        showStayHereButton: Boolean,
+        profile2Enabled: Boolean,
+        profile2Name: String,
+        profile2AutoDeleteDays: Int,
+        profile2LastUsedAt: Long,
+        incPinHash: String?,
+        incPlaylists: List<IptvPlaylist>,
+        incChannels: List<IptvChannel>,
+        incFavoriteIds: Set<String>,
+        incFavorites: List<IptvChannel>,
+        incHidden: List<IptvChannel>,
+        incWatchCounts: Map<String, Int>
+    ): String {
+        val obj = JSONObject()
+        obj.put("app", "IPTV")
+        obj.put("version", 2)
+        obj.put("exportedAt", System.currentTimeMillis())
+
+        val stdFilePlIds = playlists.filter { it.sourceType == "file" }.mapTo(HashSet()) { it.id }
+        val stdBackupChannels = channels.filter {
+            it.status == ChannelStatus.WORKING || favoriteIds.contains(it.id) || stdFilePlIds.contains(it.playlistId)
+        }.take(4000)
+
+        obj.put("playlists", encodePlaylistsJsonArray(playlists))
+        obj.put("channels", encodeChannelsJsonArray(stdBackupChannels, includeStatus = true))
+        obj.put("favorites", encodeChannelsJsonArray(favorites, includeStatus = true))
+        obj.put("hidden", encodeChannelsJsonArray(hidden, includeStatus = true))
+        obj.put("recentIds", JSONArray(recentIds))
+        obj.put("watchCounts", JSONObject().apply {
+            watchCounts.forEach { (k, v) -> if (v > 0) put(k, v) }
+        })
+        obj.put("lastScanAt", lastScanAt)
+
+        val settingsObj = JSONObject().apply {
+            put("selectedLanguages", JSONArray(selectedLanguages.toList()))
+            put("disabledCategories", JSONArray(disabledCategories.toList()))
+            put("disabledBrandGroups", JSONArray(disabledBrandGroups.toList()))
+            put("sidebarPinned", JSONArray(sidebarPinned))
+            put("scanMode", scanMode)
+            put("scanIntervalDays", scanIntervalDays)
+            put("thumbnailSize", thumbnailSize)
+            put("maxLatencyMs", maxLatencyMs)
+            put("playerStep2Mode", playerStep2Mode)
+            put("playerStep3Mode", playerStep3Mode)
+            put("playerStep4Mode", playerStep4Mode)
+            put("playerControlsTimeoutSeconds", playerControlsTimeoutSeconds)
+            put("showHomeFavorites", showHomeFavorites)
+            put("showHomeFrequent", showHomeFrequent)
+            put("showHomeRecent", showHomeRecent)
+            put("showHomeCategories", showHomeCategories)
+            put("customBrandRowsEnabled", customBrandRowsEnabled)
+            put("errorSkipSeconds", errorSkipSeconds)
+            put("showSkipNowButton", showSkipNowButton)
+            put("showStayHereButton", showStayHereButton)
+        }
+        obj.put("settings", settingsObj)
+
+        val incFilePlIds = incPlaylists.filter { it.sourceType == "file" }.mapTo(HashSet()) { it.id }
+        val incBackupChannels = incChannels.filter {
+            it.status == ChannelStatus.WORKING || incFavoriteIds.contains(it.id) || incFilePlIds.contains(it.playlistId)
+        }.take(2000)
+
+        val p2Obj = JSONObject().apply {
+            put("enabled", profile2Enabled)
+            put("name", profile2Name)
+            put("autoDeleteDays", profile2AutoDeleteDays)
+            put("lastUsedAt", profile2LastUsedAt)
+            if (!incPinHash.isNullOrBlank()) put("pinHash", incPinHash)
+            put("playlists", encodePlaylistsJsonArray(incPlaylists))
+            put("channels", encodeChannelsJsonArray(incBackupChannels, includeStatus = true))
+            put("favorites", encodeChannelsJsonArray(incFavorites, includeStatus = true))
+            put("hidden", encodeChannelsJsonArray(incHidden, includeStatus = true))
+            put("watchCounts", JSONObject().apply {
+                incWatchCounts.forEach { (k, v) -> if (v > 0) put(k, v) }
+            })
+        }
+        obj.put("profile2", p2Obj)
+
+        return obj.toString(2)
+    }
+
+    fun parseFullBackupJson(rawJson: String): FullBackupData? = runCatching {
+        val obj = JSONObject(rawJson)
+        val playlistsArr = obj.optJSONArray("playlists")
+        val playlists = if (playlistsArr != null) decodePlaylistsJsonArray(playlistsArr, PlaylistScope.STANDARD) else emptyList()
+        val channelsArr = obj.optJSONArray("channels")
+        val channels = if (channelsArr != null) decodeChannelsJsonArray(channelsArr, PlaylistScope.STANDARD) else emptyList()
+        val favs = decodeChannelsJsonArray(obj.optJSONArray("favorites") ?: JSONArray(), PlaylistScope.STANDARD)
+        val hid = decodeChannelsJsonArray(obj.optJSONArray("hidden") ?: JSONArray(), PlaylistScope.STANDARD)
+
+        val recentArr = obj.optJSONArray("recentIds")
+        val recentList = if (recentArr != null) {
+            ArrayList<String>(recentArr.length()).apply {
+                for (i in 0 until recentArr.length()) {
+                    val v = recentArr.optString(i)
+                    if (v.isNotBlank()) add(v)
+                }
+            }
+        } else null
+
+        val wcObj = obj.optJSONObject("watchCounts")
+        val wcMap = if (wcObj != null) {
+            HashMap<String, Int>().apply {
+                val keys = wcObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = wcObj.optInt(k, 0)
+                    if (v > 0) put(k, v)
+                }
+            }
+        } else null
+
+        val lastScan = if (obj.has("lastScanAt") && !obj.isNull("lastScanAt")) obj.optLong("lastScanAt", 0L) else null
+
+        val sObj = obj.optJSONObject("settings")
+        val parsedSettings = if (sObj != null) {
+            fun strList(key: String): List<String>? {
+                val arr = sObj.optJSONArray(key) ?: return null
+                return ArrayList<String>(arr.length()).apply {
+                    for (i in 0 until arr.length()) {
+                        val s = arr.optString(i)
+                        if (s.isNotBlank()) add(s)
+                    }
+                }
+            }
+            FullBackupSettings(
+                selectedLanguages = strList("selectedLanguages")?.toSet(),
+                disabledCategories = strList("disabledCategories")?.map { it.trim().lowercase() }?.toSet(),
+                disabledBrandGroups = strList("disabledBrandGroups")?.map { it.trim().lowercase() }?.toSet(),
+                sidebarPinned = strList("sidebarPinned")?.distinct(),
+                scanMode = if (sObj.has("scanMode")) sObj.optString("scanMode").ifBlank { null } else null,
+                scanIntervalDays = if (sObj.has("scanIntervalDays")) sObj.optInt("scanIntervalDays", 7) else null,
+                thumbnailSize = if (sObj.has("thumbnailSize")) sObj.optString("thumbnailSize").ifBlank { null } else null,
+                maxLatencyMs = if (sObj.has("maxLatencyMs")) sObj.optInt("maxLatencyMs", 0) else null,
+                playerStep2Mode = if (sObj.has("playerStep2Mode")) sObj.optString("playerStep2Mode").ifBlank { null } else null,
+                playerStep3Mode = if (sObj.has("playerStep3Mode")) sObj.optString("playerStep3Mode").ifBlank { null } else null,
+                playerStep4Mode = if (sObj.has("playerStep4Mode")) sObj.optString("playerStep4Mode").ifBlank { null } else null,
+                playerControlsTimeoutSeconds = if (sObj.has("playerControlsTimeoutSeconds")) sObj.optInt("playerControlsTimeoutSeconds", 10) else null,
+                showHomeFavorites = if (sObj.has("showHomeFavorites")) sObj.optBoolean("showHomeFavorites", true) else null,
+                showHomeFrequent = if (sObj.has("showHomeFrequent")) sObj.optBoolean("showHomeFrequent", true) else null,
+                showHomeRecent = if (sObj.has("showHomeRecent")) sObj.optBoolean("showHomeRecent", true) else null,
+                showHomeCategories = if (sObj.has("showHomeCategories")) sObj.optBoolean("showHomeCategories", true) else null,
+                customBrandRowsEnabled = if (sObj.has("customBrandRowsEnabled")) sObj.optBoolean("customBrandRowsEnabled", true) else null,
+                errorSkipSeconds = if (sObj.has("errorSkipSeconds")) sObj.optInt("errorSkipSeconds", 3) else null,
+                showSkipNowButton = if (sObj.has("showSkipNowButton")) sObj.optBoolean("showSkipNowButton", true) else null,
+                showStayHereButton = if (sObj.has("showStayHereButton")) sObj.optBoolean("showStayHereButton", true) else null
+            )
+        } else null
+
+        val p2Obj = obj.optJSONObject("profile2")
+        val parsedP2 = if (p2Obj != null) {
+            val p2Pls = decodePlaylistsJsonArray(p2Obj.optJSONArray("playlists") ?: JSONArray(), PlaylistScope.INCOGNITO)
+            val p2Chs = decodeChannelsJsonArray(p2Obj.optJSONArray("channels") ?: JSONArray(), PlaylistScope.INCOGNITO)
+            val p2Favs = decodeChannelsJsonArray(p2Obj.optJSONArray("favorites") ?: JSONArray(), PlaylistScope.INCOGNITO)
+            val p2Hid = decodeChannelsJsonArray(p2Obj.optJSONArray("hidden") ?: JSONArray(), PlaylistScope.INCOGNITO)
+            val p2WcObj = p2Obj.optJSONObject("watchCounts")
+            val p2Wc = HashMap<String, Int>().apply {
+                if (p2WcObj != null) {
+                    val keys = p2WcObj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        val v = p2WcObj.optInt(k, 0)
+                        if (v > 0) put(k, v)
+                    }
+                }
+            }
+            FullBackupProfile2(
+                enabled = p2Obj.optBoolean("enabled", p2Pls.isNotEmpty()) || p2Pls.isNotEmpty(),
+                name = p2Obj.optString("name", "Profile 2").ifBlank { "Profile 2" },
+                autoDeleteDays = p2Obj.optInt("autoDeleteDays", 0),
+                lastUsedAt = p2Obj.optLong("lastUsedAt", System.currentTimeMillis()),
+                pinHash = p2Obj.optString("pinHash").ifBlank { null },
+                playlists = p2Pls,
+                channels = p2Chs,
+                favorites = p2Favs,
+                hidden = p2Hid,
+                watchCounts = p2Wc
+            )
+        } else null
+
+        val isFull = playlists.isNotEmpty() || channels.isNotEmpty() || parsedSettings != null || parsedP2 != null
+        FullBackupData(
+            isFullBackup = isFull,
+            playlists = playlists,
+            channels = channels,
+            favorites = favs,
+            hidden = hid,
+            recentIds = recentList,
+            watchCounts = wcMap,
+            lastScanAt = lastScan,
+            settings = parsedSettings,
+            profile2 = parsedP2
+        )
+    }.getOrNull()
+
+    fun parseBackupJson(rawJson: String, targetScope: PlaylistScope): Pair<List<IptvChannel>, List<IptvChannel>>? =
+        runCatching {
+            val obj = JSONObject(rawJson)
+            val favArr = obj.optJSONArray("favorites") ?: JSONArray()
+            val hidArr = obj.optJSONArray("hidden") ?: JSONArray()
+            val favs = decodeChannelsJsonArray(favArr, targetScope)
+            val hid = decodeChannelsJsonArray(hidArr, targetScope)
+            favs to hid
+        }.getOrNull()
 
     suspend fun loadCachedChannels(scope: PlaylistScope): List<IptvChannel> =
         withContext(Dispatchers.IO) {
@@ -442,6 +918,7 @@ class PreferencesRepository(private val context: Context) {
         }
         runCatching {
             File(context.filesDir, "iptv_incognito_favorite_snapshots.json").delete()
+            File(context.filesDir, "iptv_incognito_hidden_snapshots.json").delete()
         }
     }
 
@@ -462,6 +939,7 @@ class PreferencesRepository(private val context: Context) {
         runCatching {
             File(context.filesDir, "iptv_incognito_channels_cache.json").delete()
             File(context.filesDir, "iptv_incognito_favorite_snapshots.json").delete()
+            File(context.filesDir, "iptv_incognito_hidden_snapshots.json").delete()
         }
     }
 
@@ -481,7 +959,7 @@ class PreferencesRepository(private val context: Context) {
         out
     }.getOrDefault(emptyList())
 
-    private fun encodePlaylists(list: List<IptvPlaylist>): String {
+    private fun encodePlaylistsJsonArray(list: List<IptvPlaylist>): JSONArray {
         val arr = JSONArray()
         for (p in list) {
             val obj = JSONObject()
@@ -498,44 +976,66 @@ class PreferencesRepository(private val context: Context) {
             obj.put("isDefault", p.isDefault)
             arr.put(obj)
         }
-        return arr.toString()
+        return arr
     }
 
+    private fun encodePlaylists(list: List<IptvPlaylist>): String =
+        encodePlaylistsJsonArray(list).toString()
+
     private fun decodePlaylists(raw: String, scope: PlaylistScope): List<IptvPlaylist> = runCatching {
-        val arr = JSONArray(raw)
+        decodePlaylistsJsonArray(JSONArray(raw), scope)
+    }.getOrDefault(emptyList())
+
+    private fun decodePlaylistsJsonArray(arr: JSONArray, scope: PlaylistScope): List<IptvPlaylist> {
         val out = ArrayList<IptvPlaylist>(arr.length())
         for (i in 0 until arr.length()) {
             val obj = arr.optJSONObject(i) ?: continue
             val id = obj.optString("id")
             val name = obj.optString("name")
             if (id.isBlank() || name.isBlank()) continue
+            val sourceType = if (obj.optString("sourceType") == "file") "file" else "url"
+            val url = obj.optString("url")
+            if (sourceType == "url" && !isSafeHttpUrl(url)) continue
             val epgArr = obj.optJSONArray("detectedEpgUrls")
             val detected = ArrayList<String>()
             if (epgArr != null) {
                 for (j in 0 until epgArr.length()) {
                     val u = epgArr.optString(j)
-                    if (u.isNotBlank()) detected.add(u)
+                    if (u.isNotBlank() && isSafeHttpUrl(u)) detected.add(u)
                 }
             }
+            val cleanEpg = obj.optString("epgUrl").ifBlank { null }?.takeIf { isSafeHttpUrl(it) }
             out.add(
                 IptvPlaylist(
                     id = id,
                     name = name,
-                    url = obj.optString("url"),
-                    sourceType = obj.optString("sourceType", "url"),
+                    url = if (sourceType == "file") "" else url,
+                    sourceType = sourceType,
                     fileName = obj.optString("fileName").ifBlank { null },
                     scope = scope,
                     enabled = obj.optBoolean("enabled", true),
-                    epgUrl = obj.optString("epgUrl").ifBlank { null },
+                    epgUrl = cleanEpg,
                     detectedEpgUrls = detected,
                     isDefault = obj.optBoolean("isDefault", false)
                 )
             )
         }
-        out
-    }.getOrDefault(emptyList())
+        return out
+    }
 
-    private fun encodeChannels(list: List<IptvChannel>, includeStatus: Boolean = false): String {
+    private fun decodeWatchCounts(raw: String): Map<String, Int> = runCatching {
+        val obj = JSONObject(raw)
+        val out = HashMap<String, Int>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val v = obj.optInt(k, 0)
+            if (v > 0) out[k] = v
+        }
+        out
+    }.getOrDefault(emptyMap())
+
+    private fun encodeChannelsJsonArray(list: List<IptvChannel>, includeStatus: Boolean = false): JSONArray {
         val arr = JSONArray()
         for (c in list) {
             val obj = JSONObject()
@@ -560,11 +1060,17 @@ class PreferencesRepository(private val context: Context) {
             }
             arr.put(obj)
         }
-        return arr.toString()
+        return arr
     }
 
+    private fun encodeChannels(list: List<IptvChannel>, includeStatus: Boolean = false): String =
+        encodeChannelsJsonArray(list, includeStatus).toString()
+
     private fun decodeChannels(raw: String, scope: PlaylistScope): List<IptvChannel> = runCatching {
-        val arr = JSONArray(raw)
+        decodeChannelsJsonArray(JSONArray(raw), scope)
+    }.getOrDefault(emptyList())
+
+    private fun decodeChannelsJsonArray(arr: JSONArray, scope: PlaylistScope): List<IptvChannel> {
         val out = ArrayList<IptvChannel>(arr.length())
         for (i in 0 until arr.length()) {
             val obj = arr.optJSONObject(i) ?: continue
@@ -597,6 +1103,6 @@ class PreferencesRepository(private val context: Context) {
                 )
             )
         }
-        out
-    }.getOrDefault(emptyList())
+        return out
+    }
 }
