@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.tv.material3.Text
 import com.cinemahub.tv.data.CatalogData
+import com.cinemahub.tv.data.CrashReport
 import com.cinemahub.tv.ui.theme.CinemaMuted
 import com.cinemahub.tv.ui.theme.CinemaRed
 import com.cinemahub.tv.ui.theme.CinemaSurface
@@ -141,7 +142,10 @@ fun SettingsScreen(
     onDeleteProfile2: () -> Unit,
     onRefreshEpg: () -> Unit,
     onRescanAll: () -> Unit,
-    onResetDefaultPlaylists: () -> Unit
+    onResetDefaultPlaylists: () -> Unit,
+    lastCrashReport: CrashReport? = null,
+    onViewCrashReport: () -> Unit = {},
+    onClearCrashReport: () -> Unit = {}
 ) {
     var activeTab by remember { mutableStateOf(SettingsTab.FILTERS) }
     var langVisibleLimit by remember { mutableStateOf(INITIAL_GRID_COUNT) }
@@ -1174,6 +1178,84 @@ fun SettingsScreen(
                 actionLabel = "Reset Defaults",
                 onAction = onResetDefaultPlaylists
             )
+
+            SettingCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = "Crash Code & Diagnostics",
+                            color = CinemaText,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = if (lastCrashReport != null) {
+                                "${lastCrashReport.code}: ${lastCrashReport.summary}"
+                            } else {
+                                "No crashes recorded. If an unexpected exit ever happens, the crash code and reason appear here."
+                            },
+                            color = if (lastCrashReport != null) Color(0xFFFDE68A) else CinemaMuted,
+                            fontSize = 12.sp,
+                            modifier = Modifier.fillMaxWidth().padding(top = 2.dp)
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (lastCrashReport != null) Color(0xFFDC2626) else Color(0xFF14532D))
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = lastCrashReport?.code ?: "HEALTHY",
+                            color = Color.White,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+                if (lastCrashReport != null) {
+                    SettingDivider()
+                    if (lastCrashReport.lastAction.isNotBlank()) {
+                        Text(
+                            text = "Last action: ${lastCrashReport.lastAction}",
+                            color = Color(0xFFBAE6FD),
+                            fontSize = 11.5.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (lastCrashReport.exceptionLine.isNotBlank()) {
+                        Text(
+                            text = "Error: ${lastCrashReport.exceptionLine}",
+                            color = Color(0xFFFCA5A5),
+                            fontSize = 11.5.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        TvActionButton(
+                            label = "View Crash Code & Trace",
+                            primary = true,
+                            compact = true,
+                            onClick = onViewCrashReport
+                        )
+                        TvActionButton(
+                            label = "Clear Log",
+                            compact = true,
+                            onClick = onClearCrashReport
+                        )
+                    }
+                }
+            }
 
             SettingCard {
                 Text(text = "About & Developer", color = CinemaText, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)

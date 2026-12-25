@@ -13,8 +13,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -51,11 +52,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -85,6 +88,7 @@ import androidx.tv.material3.Text
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.cinemahub.tv.data.CatalogData
+import com.cinemahub.tv.data.CrashDiagnostics
 import com.cinemahub.tv.data.EpgProgram
 import com.cinemahub.tv.data.EpgSnapshot
 import com.cinemahub.tv.data.IptvChannel
@@ -336,6 +340,8 @@ fun IptvPlayerScreen(
     val rootFocus = remember { FocusRequester() }
     val firstControlFocus = remember { FocusRequester() }
     val syncAutoFocus = remember { FocusRequester() }
+    val errorRetryFocus = remember { FocusRequester() }
+    var rootLostFocusTick by remember { mutableIntStateOf(0) }
     val stripRowState = rememberLazyListState()
 
     val accent = if (incognito) IncognitoAccent else CinemaRed
@@ -1015,6 +1021,7 @@ fun IptvPlayerScreen(
     }
 
     LaunchedEffect(initialChannel.id) {
+        CrashDiagnostics.recordAction("Open channel ${initialChannel.name}")
         withFrameNanos { }
         runCatching { rootFocus.requestFocus() }
         playDirect(
@@ -1075,23 +1082,28 @@ fun IptvPlayerScreen(
         }
     }
 
-    // Move focus to rootFocus BEFORE unmounting Step 1 buttons and serialize rapid presses so transitions never race
+    // Move focus to sibling leaf rootFocus BEFORE unmounting Step 1 buttons and serialize rapid presses
     fun transitionStep(nextStep: Int) {
-        transitionJob?.cancel()
-        transitionJob = null
-        if (nextStep == downStep) return
-        if (modeForStep(nextStep) == "category") {
-            stripCategory = CatalogData.effectiveCategory(currentChannel, displayCategoryMap, brandByChannelId)
-        }
-        if (downStep == 1 && nextStep != 1) {
-            syncPanelOpen = false
-            transitionJob = scope.launch {
-                runCatching { rootFocus.requestFocus() }
-                withFrameNanos { }
+        runCatching {
+            transitionJob?.cancel()
+            transitionJob = null
+            if (nextStep == downStep) return
+            CrashDiagnostics.recordAction("Player step $downStep->$nextStep (${currentChannel.name})")
+            if (modeForStep(nextStep) == "category") {
+                stripCategory = CatalogData.effectiveCategory(currentChannel, displayCategoryMap, brandByChannelId)
+            }
+            if (downStep == 1 && nextStep != 1) {
+                syncPanelOpen = false
+                transitionJob = scope.launch {
+                    runCatching { rootFocus.requestFocus() }
+                    withFrameNanos { }
+                    downStep = nextStep
+                }
+            } else {
                 downStep = nextStep
             }
-        } else {
-            downStep = nextStep
+        }.onFailure { err ->
+            CrashDiagnostics.recordCaughtDiagnostic("transitionStep", err)
         }
     }
 
@@ -1103,15 +1115,22 @@ fun IptvPlayerScreen(
         }
     }
 
-    // Safe deferred focus management across steps (consolidated so initial launch and step shifts never race)
-    LaunchedEffect(downStep) {
+    // Safe deferred focus management across steps and error cards (sibling leaf rootFocus avoids parent-child conflicts)
+    LaunchedEffect(downStep, playerError, rootLostFocusTick) {
         withFrameNanos { }
         withFrameNanos { }
-        if (downStep == 1) {
-            delay(32)
-            runCatching { firstControlFocus.requestFocus() }
-        } else {
-            runCatching { rootFocus.requestFocus() }
+        when {
+            playerError != null && downStep != 1 -> {
+                delay(24)
+                runCatching { errorRetryFocus.requestFocus() }
+            }
+            downStep == 1 -> {
+                delay(28)
+                runCatching { firstControlFocus.requestFocus() }
+            }
+            else -> {
+                runCatching { rootFocus.requestFocus() }
+            }
         }
     }
 
@@ -1210,9 +1229,11 @@ fun IptvPlayerScreen(
         }
     }
 
-    // Release PlayerView surface first, then the single active player on leaving the screen
+    // Release transition job, PlayerView surface, then active player on leaving the screen
     DisposableEffect(Unit) {
         onDispose {
+            transitionJob?.cancel()
+            transitionJob = null
             runCatching { playerHolder.playerView?.player = null }
             playerHolder.playerView = null
             releasePlayerSafely(playerHolder.active)
@@ -1227,131 +1248,150 @@ fun IptvPlayerScreen(
             .fillMaxSize()
             .background(Color.Black)
             .onPreviewKeyEvent { keyEvent ->
-                val native = keyEvent.nativeKeyEvent
-                val code = native.keyCode
+                runCatching {
+                    val native = keyEvent.nativeKeyEvent
+                    val code = native.keyCode
 
-                // Consume matching ACTION_UP events when player navigation owns the key so Android TV View fallback never fires
-                if (native.action == KeyEvent.ACTION_UP) {
-                    return@onPreviewKeyEvent when (code) {
-                        KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_UP -> !syncPanelOpen
-                        KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> downStep != 1
-                        KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_CHANNEL_DOWN -> true
+                    // Consume matching ACTION_UP events when player navigation owns the key so Android TV View fallback never fires
+                    if (native.action == KeyEvent.ACTION_UP) {
+                        return@onPreviewKeyEvent when (code) {
+                            KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_UP -> !syncPanelOpen
+                            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> downStep != 1
+                            KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_CHANNEL_DOWN -> true
+                            else -> false
+                        }
+                    }
+                    if (native.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
+                    CrashDiagnostics.recordAction("Player key=$code step=$downStep ch=${currentChannel.name}")
+                    if (downStep > 0) interactionTick++
+
+                    when (code) {
+                        KeyEvent.KEYCODE_BACK -> {
+                            when {
+                                syncPanelOpen -> {
+                                    syncPanelOpen = false
+                                    interactionTick++
+                                    scope.launch {
+                                        withFrameNanos { }
+                                        runCatching { firstControlFocus.requestFocus() }
+                                    }
+                                    true
+                                }
+                                downStep > 0 -> {
+                                    transitionStep(0)
+                                    true
+                                }
+                                else -> {
+                                    onClose()
+                                    true
+                                }
+                            }
+                        }
+                        KeyEvent.KEYCODE_CHANNEL_UP -> {
+                            zapAll(-1, keepStep = downStep, showToast = downStep == 0)
+                            true
+                        }
+                        KeyEvent.KEYCODE_CHANNEL_DOWN -> {
+                            zapAll(1, keepStep = downStep, showToast = downStep == 0)
+                            true
+                        }
+                        KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                            activePlayer?.let { it.playWhenReady = !it.playWhenReady }
+                            if (downStep == 0) transitionStep(1)
+                            interactionTick++
+                            true
+                        }
+                        KeyEvent.KEYCODE_DPAD_UP -> {
+                            when (downStep) {
+                                0 -> true
+                                1 -> {
+                                    transitionStep(0)
+                                    true
+                                }
+                                else -> {
+                                    val steps = computeEnabledStepNumbers(currentStep3Mode, currentStep4Mode)
+                                    val pos = steps.indexOf(downStep)
+                                    transitionStep(if (pos > 0) steps[pos - 1] else 0)
+                                    true
+                                }
+                            }
+                        }
+                        KeyEvent.KEYCODE_DPAD_DOWN -> {
+                            if (syncPanelOpen) return@onPreviewKeyEvent false
+                            zapToastVisible = false
+                            val steps = computeEnabledStepNumbers(currentStep3Mode, currentStep4Mode)
+                            if (downStep == 0) {
+                                transitionStep(1)
+                            } else {
+                                val pos = steps.indexOf(downStep)
+                                val nextStep = if (pos >= 0 && pos < steps.lastIndex) steps[pos + 1] else downStep
+                                transitionStep(nextStep)
+                            }
+                            true
+                        }
+                        KeyEvent.KEYCODE_DPAD_LEFT -> {
+                            when (downStep) {
+                                0 -> {
+                                    zapAll(-1, keepStep = 0, showToast = true)
+                                    true
+                                }
+                                1 -> false
+                                else -> {
+                                    stepInActiveStrip(-1)
+                                    true
+                                }
+                            }
+                        }
+                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                            when (downStep) {
+                                0 -> {
+                                    zapAll(1, keepStep = 0, showToast = true)
+                                    true
+                                }
+                                1 -> false
+                                else -> {
+                                    stepInActiveStrip(1)
+                                    true
+                                }
+                            }
+                        }
+                        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                            when (downStep) {
+                                0 -> {
+                                    zapToastVisible = false
+                                    transitionStep(1)
+                                    true
+                                }
+                                1 -> false
+                                else -> {
+                                    transitionStep(0)
+                                    true
+                                }
+                            }
+                        }
                         else -> false
                     }
-                }
-                if (native.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
-                if (downStep > 0) interactionTick++
-
-                when (code) {
-                    KeyEvent.KEYCODE_BACK -> {
-                        when {
-                            syncPanelOpen -> {
-                                syncPanelOpen = false
-                                interactionTick++
-                                scope.launch {
-                                    withFrameNanos { }
-                                    runCatching { firstControlFocus.requestFocus() }
-                                }
-                                true
-                            }
-                            downStep > 0 -> {
-                                transitionStep(0)
-                                true
-                            }
-                            else -> {
-                                onClose()
-                                true
-                            }
-                        }
-                    }
-                    KeyEvent.KEYCODE_CHANNEL_UP -> {
-                        zapAll(-1, keepStep = downStep, showToast = downStep == 0)
-                        true
-                    }
-                    KeyEvent.KEYCODE_CHANNEL_DOWN -> {
-                        zapAll(1, keepStep = downStep, showToast = downStep == 0)
-                        true
-                    }
-                    KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
-                        activePlayer?.let { it.playWhenReady = !it.playWhenReady }
-                        if (downStep == 0) transitionStep(1)
-                        interactionTick++
-                        true
-                    }
-                    KeyEvent.KEYCODE_DPAD_UP -> {
-                        when (downStep) {
-                            0 -> true
-                            1 -> {
-                                transitionStep(0)
-                                true
-                            }
-                            else -> {
-                                val steps = computeEnabledStepNumbers(currentStep3Mode, currentStep4Mode)
-                                val pos = steps.indexOf(downStep)
-                                transitionStep(if (pos > 0) steps[pos - 1] else 0)
-                                true
-                            }
-                        }
-                    }
-                    KeyEvent.KEYCODE_DPAD_DOWN -> {
-                        if (syncPanelOpen) return@onPreviewKeyEvent false
-                        zapToastVisible = false
-                        val steps = computeEnabledStepNumbers(currentStep3Mode, currentStep4Mode)
-                        if (downStep == 0) {
-                            transitionStep(1)
-                        } else {
-                            val pos = steps.indexOf(downStep)
-                            val nextStep = if (pos >= 0 && pos < steps.lastIndex) steps[pos + 1] else downStep
-                            transitionStep(nextStep)
-                        }
-                        true
-                    }
-                    KeyEvent.KEYCODE_DPAD_LEFT -> {
-                        when (downStep) {
-                            0 -> {
-                                zapAll(-1, keepStep = 0, showToast = true)
-                                true
-                            }
-                            1 -> false
-                            else -> {
-                                stepInActiveStrip(-1)
-                                true
-                            }
-                        }
-                    }
-                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                        when (downStep) {
-                            0 -> {
-                                zapAll(1, keepStep = 0, showToast = true)
-                                true
-                            }
-                            1 -> false
-                            else -> {
-                                stepInActiveStrip(1)
-                                true
-                            }
-                        }
-                    }
-                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
-                        when (downStep) {
-                            0 -> {
-                                zapToastVisible = false
-                                transitionStep(1)
-                                true
-                            }
-                            1 -> false
-                            else -> {
-                                transitionStep(0)
-                                true
-                            }
-                        }
-                    }
-                    else -> false
+                }.getOrElse { err ->
+                    CrashDiagnostics.recordCaughtDiagnostic("PlayerKeyEvent", err)
+                    true
                 }
             }
-            .focusRequester(rootFocus)
-            .focusable()
     ) {
+        // Dedicated 1dp sibling leaf focus anchor so rootFocus is NEVER an ancestor of Step 1 or Error buttons
+        Box(
+            modifier = Modifier
+                .size(1.dp)
+                .align(Alignment.TopStart)
+                .focusRequester(rootFocus)
+                .focusProperties { canFocus = (downStep != 1 && playerError == null) }
+                .onFocusChanged { state ->
+                    if (!state.hasFocus && downStep != 1 && playerError == null) {
+                        rootLostFocusTick++
+                    }
+                }
+                .focusable()
+        )
+
         // Video surface binds to the single active ExoPlayer and blocks Compose/View D-pad focus stealing
         AndroidView(
             factory = { ctx ->
@@ -1519,6 +1559,7 @@ fun IptvPlayerScreen(
                             label = "Retry",
                             primary = true,
                             accent = accent,
+                            modifier = Modifier.focusRequester(errorRetryFocus),
                             onClick = {
                                 autoSkipCancelled = true
                                 errorSkipCountdown = null
@@ -1650,7 +1691,8 @@ fun IptvPlayerScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
+                                    .horizontalScroll(rememberScrollState())
+                                    .focusGroup(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -1763,10 +1805,16 @@ fun IptvPlayerScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .horizontalScroll(rememberScrollState())
+                                .focusGroup(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                             TvActionButton(
                                 label = if (isPlaying) "Pause" else "Play",
                                 primary = true,
+                                compact = true,
                                 accent = accent,
                                 onClick = {
                                     activePlayer?.let { it.playWhenReady = !it.playWhenReady }
@@ -1781,6 +1829,7 @@ fun IptvPlayerScreen(
                                     else -> "Vid +${kotlin.math.abs(currentSyncMs)}ms"
                                 },
                                 primary = syncPanelOpen || currentSyncMs != 0,
+                                compact = true,
                                 accent = accent,
                                 onClick = {
                                     syncPanelOpen = !syncPanelOpen
@@ -1790,6 +1839,7 @@ fun IptvPlayerScreen(
                             TvActionButton(
                                 label = if (isFav) "Favorited" else "Favorite",
                                 primary = isFav,
+                                compact = true,
                                 accent = Color(0xFFD97706),
                                 iconTint = if (isFav) Color(0xFFFDE68A) else Color.White,
                                 leadingIcon = { tint -> StarVectorIcon(filled = isFav, color = tint) },
@@ -1800,10 +1850,11 @@ fun IptvPlayerScreen(
                             )
                             TvActionButton(
                                 label = "Hide Channel",
+                                compact = true,
                                 leadingIcon = { tint -> EyeOffVectorIcon(color = tint) },
                                 onClick = { hideCurrentAndGoNext() }
                             )
-                            TvActionButton(label = "Exit", onClick = onClose)
+                            TvActionButton(label = "Exit", compact = true, onClick = onClose)
                         }
                     }
 
@@ -1983,8 +2034,7 @@ private fun StepIndicatorDot(
         modifier = Modifier
             .padding(horizontal = 8.dp)
             .clip(RoundedCornerShape(6.dp))
-            .focusProperties { canFocus = false }
-            .clickable(onClick = onClick)
+            .pointerInput(onClick) { detectTapGestures { onClick() } }
             .padding(horizontal = 6.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp)
@@ -2103,8 +2153,7 @@ private fun StripChannelCard(
     Column(
         modifier = Modifier
             .width(156.dp)
-            .focusProperties { canFocus = false }
-            .clickable(onClick = onClick)
+            .pointerInput(onClick) { detectTapGestures { onClick() } }
     ) {
         Box(
             modifier = Modifier

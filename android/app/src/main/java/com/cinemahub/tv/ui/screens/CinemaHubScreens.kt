@@ -71,6 +71,8 @@ import androidx.tv.material3.Text
 import com.cinemahub.tv.R
 import com.cinemahub.tv.data.CatalogData
 import com.cinemahub.tv.data.ChannelStatus
+import com.cinemahub.tv.data.CrashDiagnostics
+import com.cinemahub.tv.data.CrashReport
 import com.cinemahub.tv.data.EpgProgram
 import com.cinemahub.tv.data.IptvChannel
 import com.cinemahub.tv.data.IptvPlaylist
@@ -95,6 +97,8 @@ import kotlinx.coroutines.withContext
 fun CinemaHubApp(
     prefsRepo: PreferencesRepository,
     serverClient: MediaServerClient,
+    initialCrashReport: CrashReport? = null,
+    onClearCrashReport: () -> Unit = {},
     onVoiceSearch: ((String) -> Unit) -> Unit,
     onPickPlaylistFile: ((List<Pair<String, String>>) -> Unit) -> Unit,
     onExportBackupFile: (String, (Boolean, String) -> Unit) -> Unit = { _, _ -> },
@@ -102,6 +106,8 @@ fun CinemaHubApp(
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    var latestCrashReport by remember { mutableStateOf(initialCrashReport) }
+    var showCrashDialog by remember { mutableStateOf(initialCrashReport != null) }
 
     var nav by remember { mutableStateOf(NavSection.HOME) }
     var selectedCategory by remember { mutableStateOf("All") }
@@ -1119,6 +1125,7 @@ fun CinemaHubApp(
 
     LaunchedEffect(nav) {
         sidebarFocusGuard = false
+        CrashDiagnostics.recordAction("Nav=${nav.name}")
     }
 
     LaunchedEffect(activeWatch) {
@@ -1126,6 +1133,10 @@ fun CinemaHubApp(
             sidebarFocusGuard = false
             sidebarExpanded = false
             sidebarMoreOpen = false
+            CrashDiagnostics.recordAction("Home/Menu active")
+            latestCrashReport = CrashDiagnostics.loadLatestReport(context.filesDir)
+        } else {
+            CrashDiagnostics.recordAction("Watch=${activeWatch?.first?.name}")
         }
     }
 
@@ -2006,6 +2017,13 @@ fun CinemaHubApp(
                         epgMap = emptyMap()
                         scope.launch { prefsRepo.savePlaylists(PlaylistScope.STANDARD, playlists) }
                         startScan(PlaylistScope.STANDARD)
+                    },
+                    lastCrashReport = latestCrashReport,
+                    onViewCrashReport = { showCrashDialog = true },
+                    onClearCrashReport = {
+                        onClearCrashReport()
+                        latestCrashReport = null
+                        showCrashDialog = false
                     }
                 )
             }
@@ -2357,6 +2375,19 @@ fun CinemaHubApp(
                     fontWeight = FontWeight.Medium
                 )
             }
+        }
+
+        val activeReport = latestCrashReport
+        if (showCrashDialog && activeReport != null) {
+            CrashReportDialog(
+                report = activeReport,
+                onClearLog = {
+                    onClearCrashReport()
+                    latestCrashReport = null
+                    showCrashDialog = false
+                },
+                onDismiss = { showCrashDialog = false }
+            )
         }
     }
     }

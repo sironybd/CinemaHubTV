@@ -13,6 +13,8 @@ import coil.Coil
 import coil.ImageLoader
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import com.cinemahub.tv.data.CrashDiagnostics
+import com.cinemahub.tv.data.CrashReport
 import com.cinemahub.tv.data.MediaServerClient
 import com.cinemahub.tv.data.PreferencesRepository
 import com.cinemahub.tv.ui.screens.CinemaHubApp
@@ -158,16 +160,7 @@ class MainActivity : ComponentActivity() {
     private fun installCrashLogger() {
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
-            runCatching {
-                val logFile = File(filesDir, "last_crash.txt")
-                val timestamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
-                val body = buildString {
-                    appendLine("Time: $timestamp")
-                    appendLine("Thread: ${thread.name}")
-                    appendLine(throwable.stackTraceToString().take(8000))
-                }
-                logFile.writeText(body, Charsets.UTF_8)
-            }
+            CrashDiagnostics.saveUncaughtCrash(filesDir, thread, throwable)
             previous?.uncaughtException(thread, throwable)
         }
     }
@@ -196,8 +189,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CrashDiagnostics.init(filesDir)
         installCrashLogger()
         configureCoilImageLoader()
+        val initialCrashReport: CrashReport? = CrashDiagnostics.loadLatestReport(filesDir)
         val prefsRepo = PreferencesRepository(applicationContext)
         val serverClient = MediaServerClient()
 
@@ -206,6 +201,8 @@ class MainActivity : ComponentActivity() {
                 CinemaHubApp(
                     prefsRepo = prefsRepo,
                     serverClient = serverClient,
+                    initialCrashReport = initialCrashReport,
+                    onClearCrashReport = { CrashDiagnostics.clearReport(filesDir) },
                     onVoiceSearch = { callback -> launchVoiceSearch(callback) },
                     onPickPlaylistFile = { callback -> launchPlaylistFilePicker(callback) },
                     onExportBackupFile = { json, onDone -> launchBackupExport(json, onDone) },

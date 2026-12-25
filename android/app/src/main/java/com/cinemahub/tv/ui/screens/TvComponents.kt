@@ -56,6 +56,9 @@ import com.cinemahub.tv.data.CatalogData
 import com.cinemahub.tv.data.ChannelStatus
 import com.cinemahub.tv.data.EpgSnapshot
 import com.cinemahub.tv.data.IptvChannel
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import com.cinemahub.tv.data.CrashReport
 import com.cinemahub.tv.ui.theme.CinemaMuted
 import com.cinemahub.tv.ui.theme.CinemaRed
 import com.cinemahub.tv.ui.theme.CinemaSurface
@@ -711,6 +714,7 @@ fun StarVectorIcon(
     androidx.compose.foundation.Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
+        if (w <= 0f || h <= 0f) return@Canvas
         val cx = w / 2f
         val cy = h / 2f
         val outerR = minOf(w, h) * 0.48f
@@ -744,11 +748,12 @@ fun EyeOffVectorIcon(
     androidx.compose.foundation.Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
+        if (w <= 0f || h <= 0f) return@Canvas
         val stroke = 1.7.dp.toPx()
         val path = androidx.compose.ui.graphics.Path().apply {
             moveTo(w * 0.08f, h * 0.50f)
-            quadraticBezierTo(w * 0.50f, h * 0.14f, w * 0.92f, h * 0.50f)
-            quadraticBezierTo(w * 0.50f, h * 0.86f, w * 0.08f, h * 0.50f)
+            quadraticTo(w * 0.50f, h * 0.14f, w * 0.92f, h * 0.50f)
+            quadraticTo(w * 0.50f, h * 0.86f, w * 0.08f, h * 0.50f)
             close()
         }
         drawPath(
@@ -855,6 +860,167 @@ fun EmptyNoticeCard(
         if (actionLabel != null && onAction != null) {
             Box(modifier = Modifier.width(4.dp).height(4.dp))
             TvActionButton(label = actionLabel, primary = true, onClick = onAction)
+        }
+    }
+}
+
+@Composable
+fun CrashReportDialog(
+    report: CrashReport,
+    onClearLog: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val dismissFocus = remember { FocusRequester() }
+    var showTrace by remember { mutableStateOf(false) }
+
+    LaunchedEffect(report.timestamp, report.code) {
+        kotlinx.coroutines.delay(90)
+        runCatching { dismissFocus.requestFocus() }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .zIndex(70f)
+            .background(Color(0xB8000000))
+            .onPreviewKeyEvent { keyEvent ->
+                val native = keyEvent.nativeKeyEvent
+                if (native.action == KeyEvent.ACTION_DOWN && native.keyCode == KeyEvent.KEYCODE_BACK) {
+                    onDismiss()
+                    return@onPreviewKeyEvent true
+                }
+                false
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            modifier = Modifier
+                .width(620.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(Color(0xFF15151E))
+                .border(1.5.dp, Color(0x66EF4444), RoundedCornerShape(16.dp))
+                .padding(22.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color(0xFFDC2626))
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = "CRASH CODE: ${report.code}",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                if (report.timestamp.isNotBlank()) {
+                    Text(
+                        text = report.timestamp,
+                        color = CinemaMuted,
+                        fontSize = 11.sp
+                    )
+                }
+            }
+
+            Text(
+                text = "Previous App Crash Detected",
+                color = CinemaText,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold
+            )
+
+            Text(
+                text = report.summary,
+                color = Color(0xFFFDE68A),
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium
+            )
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xFF0D0D14))
+                    .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(10.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                if (report.lastAction.isNotBlank()) {
+                    Text(
+                        text = "Last action: ${report.lastAction}",
+                        color = Color(0xFFBAE6FD),
+                        fontSize = 11.5.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (report.exceptionLine.isNotBlank()) {
+                    Text(
+                        text = "Error: ${report.exceptionLine}",
+                        color = Color(0xFFFCA5A5),
+                        fontSize = 11.5.sp,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (report.appFrame.isNotBlank()) {
+                    Text(
+                        text = "Location: ${report.appFrame}",
+                        color = CinemaMuted,
+                        fontSize = 10.5.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            if (showTrace) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(150.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xFF09090D))
+                        .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(8.dp))
+                        .verticalScroll(rememberScrollState())
+                        .padding(10.dp)
+                ) {
+                    Text(
+                        text = report.fullTrace,
+                        color = Color(0xFFD1D5DB),
+                        fontSize = 10.sp
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                TvActionButton(
+                    label = "Dismiss",
+                    primary = true,
+                    onClick = onDismiss,
+                    modifier = Modifier.focusRequester(dismissFocus)
+                )
+                TvActionButton(
+                    label = if (showTrace) "Hide Technical Trace" else "Show Technical Trace",
+                    translucent = true,
+                    onClick = { showTrace = !showTrace }
+                )
+                TvActionButton(
+                    label = "Clear Log",
+                    translucent = true,
+                    onClick = onClearLog
+                )
+            }
         }
     }
 }
