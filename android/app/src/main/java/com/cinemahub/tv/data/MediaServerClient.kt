@@ -59,7 +59,7 @@ class MediaServerClient {
             require(isSafeHttpUrl(playlist.url)) { "Invalid playlist link" }
             val req = Request.Builder()
                 .url(playlist.url)
-                .header("User-Agent", "CinemaHubIPTV/2.0 (Android TV)")
+                .header("User-Agent", "IPTV/2.2 (Android TV)")
                 .build()
             val bodyText = httpClient.newCall(req).execute().use { res ->
                 if (!res.isSuccessful) {
@@ -239,7 +239,7 @@ class MediaServerClient {
             return@withContext ProbeResult(url, ChannelStatus.OFFLINE, null, "Invalid link")
         }
         val startedAt = System.currentTimeMillis()
-        val ua = userAgent ?: "CinemaHubIPTV/2.0 (Android TV)"
+        val ua = userAgent ?: "IPTV/2.2 (Android TV)"
 
         // First try lightweight HEAD; fall back to Range GET if server rejects HEAD
         val headResult = runCatching {
@@ -303,7 +303,7 @@ class MediaServerClient {
         runCatching {
             val req = Request.Builder()
                 .url(epgUrl)
-                .header("User-Agent", "CinemaHubIPTV/2.0 (Android TV)")
+                .header("User-Agent", "IPTV/2.2 (Android TV)")
                 .build()
             epgClient.newCall(req).execute().use { res ->
                 if (!res.isSuccessful) return@use

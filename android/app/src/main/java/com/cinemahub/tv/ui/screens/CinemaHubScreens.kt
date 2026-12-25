@@ -2055,14 +2055,13 @@ fun CinemaHubApp(
             sidebarRequesters.getOrPut(entryKey) { FocusRequester() }
         fun sidebarItemMod(entryKey: String): Modifier {
             val idx = sidebarEntries.indexOf(entryKey)
-            val prevReq = if (idx > 0) sidebarReq(sidebarEntries[idx - 1]) else FocusRequester.Cancel
-            val nextReq = if (idx >= 0 && idx < sidebarEntries.lastIndex) sidebarReq(sidebarEntries[idx + 1]) else FocusRequester.Cancel
+            val prevReq = if (idx > 0) sidebarReq(sidebarEntries[idx - 1]) else null
+            val nextReq = if (idx >= 0 && idx < sidebarEntries.lastIndex) sidebarReq(sidebarEntries[idx + 1]) else null
             return Modifier
                 .focusRequester(sidebarReq(entryKey))
                 .focusProperties {
-                    up = prevReq
-                    down = nextReq
-                    left = FocusRequester.Cancel
+                    if (prevReq != null) up = prevReq
+                    if (nextReq != null) down = nextReq
                 }
                 .onFocusChanged { state ->
                     if (state.hasFocus) {

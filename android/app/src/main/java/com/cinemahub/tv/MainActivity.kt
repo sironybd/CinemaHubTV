@@ -23,7 +23,7 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * CinemaHub IPTV Android TV Entry Point (optimized for physical Xiaomi TV Box remote).
+ * IPTV Android TV Entry Point (optimized for physical Xiaomi TV Box remote).
  */
 class MainActivity : ComponentActivity() {
     private var voiceQueryCallback: ((String) -> Unit)? = null

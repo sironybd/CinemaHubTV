@@ -1,4 +1,4 @@
-name: Deploy CinemaHub Static Landing Page to GitHub Pages
+name: Deploy IPTV Static Landing Page to GitHub Pages
 
 on:
   push:

@@ -13,5 +13,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "CinemaHub"
+rootProject.name = "IPTV"
 include(":app")
