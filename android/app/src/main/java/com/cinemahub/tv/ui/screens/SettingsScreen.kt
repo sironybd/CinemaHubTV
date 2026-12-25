@@ -145,7 +145,8 @@ fun SettingsScreen(
     onResetDefaultPlaylists: () -> Unit,
     lastCrashReport: CrashReport? = null,
     onViewCrashReport: () -> Unit = {},
-    onClearCrashReport: () -> Unit = {}
+    onClearCrashReport: () -> Unit = {},
+    entryFocusTick: Int = 0
 ) {
     var activeTab by remember { mutableStateOf(SettingsTab.FILTERS) }
     var langVisibleLimit by remember { mutableStateOf(INITIAL_GRID_COUNT) }
@@ -188,10 +189,19 @@ fun SettingsScreen(
         (step2Options + optionalStepOptions).firstOrNull { it.first == value }?.second ?: "Off (Skip)"
     val skipDelayOptions = listOf(0, 1, 2, 3, 5, 8, 10)
     val controlsTimeoutOptions = listOf(5, 8, 10, 15, 20, 30, 45, 60)
+    val firstTabFocus = remember { FocusRequester() }
     val allLangsFocus = remember { FocusRequester() }
+    val brandRowsToggleFocus = remember { FocusRequester() }
     val profileActionFocus = remember { FocusRequester() }
     var pendingFocus by remember { mutableStateOf<FocusRequester?>(null) }
     var focusTick by remember { mutableStateOf(0) }
+
+    LaunchedEffect(entryFocusTick) {
+        if (entryFocusTick > 0) {
+            androidx.compose.runtime.withFrameNanos { }
+            runCatching { firstTabFocus.requestFocus() }
+        }
+    }
 
     LaunchedEffect(focusTick) {
         if (focusTick == 0) return@LaunchedEffect
@@ -250,6 +260,7 @@ fun SettingsScreen(
                     SettingsCategoryTabButton(
                         label = tab.label,
                         selected = activeTab == tab,
+                        modifier = if (tab == SettingsTab.FILTERS) Modifier.focusRequester(firstTabFocus) else Modifier,
                         onClick = { activeTab = tab }
                     )
                 }
@@ -617,13 +628,18 @@ fun SettingsScreen(
                             label = "Brand Rows: ${if (customBrandRowsEnabled) "ON" else "OFF"}",
                             primary = customBrandRowsEnabled,
                             compact = true,
-                            onClick = onToggleCustomBrandRows
+                            onClick = onToggleCustomBrandRows,
+                            modifier = Modifier.focusRequester(brandRowsToggleFocus)
                         )
                         if (customBrandRowsEnabled && disabledBrandGroups.isNotEmpty()) {
                             TvActionButton(
                                 label = "Turn All ON",
                                 compact = true,
-                                onClick = onEnableAllBrandGroups
+                                onClick = {
+                                    onEnableAllBrandGroups()
+                                    pendingFocus = brandRowsToggleFocus
+                                    focusTick++
+                                }
                             )
                         }
                     }
@@ -1082,7 +1098,15 @@ fun SettingsScreen(
                                 }
                             )
                         } else {
-                            TvActionButton(label = "Delete Profile", compact = true, onClick = { confirmDeleteProfile = true })
+                            TvActionButton(
+                                label = "Delete Profile",
+                                compact = true,
+                                onClick = {
+                                    confirmDeleteProfile = true
+                                    pendingFocus = profileActionFocus
+                                    focusTick++
+                                }
+                            )
                         }
                     }
                     SettingDivider()
@@ -1269,6 +1293,7 @@ fun SettingsScreen(
 private fun SettingsCategoryTabButton(
     label: String,
     selected: Boolean,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     var focused by remember { mutableStateOf(false) }
@@ -1297,7 +1322,7 @@ private fun SettingsCategoryTabButton(
     )
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .zIndex(if (focused) 2f else 0f)
             .graphicsLayer {
                 scaleX = scale
@@ -1330,6 +1355,21 @@ private fun GridPaginationBar(
     if (totalCount <= INITIAL_GRID_COUNT) return
     val remaining = (totalCount - shownCount).coerceAtLeast(0)
     val nextBatch = minOf(GRID_MORE_STEP, remaining)
+    val lessFocus = remember { FocusRequester() }
+    val moreFocus = remember { FocusRequester() }
+    var handoffTarget by remember { mutableStateOf<String?>(null) }
+    var handoffTick by remember { mutableStateOf(0) }
+
+    LaunchedEffect(handoffTick) {
+        if (handoffTick == 0) return@LaunchedEffect
+        val target = handoffTarget
+        handoffTarget = null
+        kotlinx.coroutines.delay(40)
+        when (target) {
+            "more" -> runCatching { moreFocus.requestFocus() }
+            "less" -> runCatching { lessFocus.requestFocus() }
+        }
+    }
 
     SettingDivider()
     Row(
@@ -1351,7 +1391,12 @@ private fun GridPaginationBar(
                 TvActionButton(
                     label = "Show less",
                     compact = true,
-                    onClick = onLess
+                    onClick = {
+                        onLess()
+                        handoffTarget = "more"
+                        handoffTick++
+                    },
+                    modifier = Modifier.focusRequester(lessFocus)
                 )
             }
             if (remaining > 0) {
@@ -1359,7 +1404,15 @@ private fun GridPaginationBar(
                     label = "More (+$nextBatch)",
                     compact = true,
                     translucent = true,
-                    onClick = onMore
+                    onClick = {
+                        val willExhaust = shownCount + nextBatch >= totalCount
+                        onMore()
+                        if (willExhaust) {
+                            handoffTarget = "less"
+                            handoffTick++
+                        }
+                    },
+                    modifier = Modifier.focusRequester(moreFocus)
                 )
             }
         }

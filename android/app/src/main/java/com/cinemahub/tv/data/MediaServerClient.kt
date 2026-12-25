@@ -31,17 +31,26 @@ data class ProbeResult(
 
 class MediaServerClient {
     private val probeDispatcher = Dispatcher().apply {
-        maxRequests = 12
-        maxRequestsPerHost = 4
+        maxRequests = 24
+        maxRequestsPerHost = 8
     }
 
-    private val httpClient = OkHttpClient.Builder()
-        .dispatcher(probeDispatcher)
-        .connectionPool(ConnectionPool(8, 30, TimeUnit.SECONDS))
+    private val playlistHttpClient = OkHttpClient.Builder()
+        .connectionPool(ConnectionPool(4, 30, TimeUnit.SECONDS))
         .followRedirects(true)
         .followSslRedirects(true)
-        .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(6, TimeUnit.SECONDS)
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .build()
+
+    private val probeHttpClient = OkHttpClient.Builder()
+        .dispatcher(probeDispatcher)
+        .connectionPool(ConnectionPool(20, 30, TimeUnit.SECONDS))
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .connectTimeout(2500, TimeUnit.MILLISECONDS)
+        .readTimeout(3000, TimeUnit.MILLISECONDS)
+        .callTimeout(4500, TimeUnit.MILLISECONDS)
         .build()
 
     private val epgClient = OkHttpClient.Builder()
@@ -61,7 +70,7 @@ class MediaServerClient {
                 .url(playlist.url)
                 .header("User-Agent", "IPTV/2.2 (Android TV)")
                 .build()
-            val bodyText = httpClient.newCall(req).execute().use { res ->
+            val bodyText = playlistHttpClient.newCall(req).execute().use { res ->
                 if (!res.isSuccessful) {
                     throw IllegalStateException("HTTP ${res.code}")
                 }
@@ -204,7 +213,7 @@ class MediaServerClient {
 
     suspend fun probeChannelsBatch(
         channels: List<IptvChannel>,
-        concurrency: Int = 6,
+        concurrency: Int = 16,
         onResult: suspend (ProbeResult) -> Unit
     ) = withContext(Dispatchers.IO) {
         val semaphore = Semaphore(concurrency)
@@ -240,44 +249,47 @@ class MediaServerClient {
         }
         val startedAt = System.currentTimeMillis()
         val ua = userAgent ?: "IPTV/2.2 (Android TV)"
+        val safeRef = httpReferrer?.takeIf { isSafeHttpUrl(it) }
 
-        // First try lightweight HEAD; fall back to Range GET if server rejects HEAD
-        val headResult = runCatching {
-            val req = Request.Builder().url(url).head().header("User-Agent", ua).apply {
-                if (httpReferrer != null && isSafeHttpUrl(httpReferrer)) header("Referer", httpReferrer)
-            }.build()
-            httpClient.newCall(req).execute().use { res ->
-                val contentType = (res.header("Content-Type") ?: "").lowercase(Locale.US)
-                val isHtml = contentType.contains("text/html")
-                val ok = res.code in 200..399 && !isHtml
-                Triple(ok, res.code, isHtml)
-            }
-        }.getOrNull()
-
-        if (headResult != null && headResult.first) {
-            val ms = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
-            return@withContext ProbeResult(url, ChannelStatus.WORKING, ms)
-        }
-
-        // Fall back to small byte-range GET
-        runCatching {
+        // Single fast Range GET avoids HEAD rejections and prevents double connect-timeouts on dead hosts
+        val getOutcome = runCatching {
             val req = Request.Builder()
                 .url(url)
                 .get()
                 .header("User-Agent", ua)
                 .header("Range", "bytes=0-511")
-                .apply {
-                    if (httpReferrer != null && isSafeHttpUrl(httpReferrer)) header("Referer", httpReferrer)
-                }
+                .apply { if (safeRef != null) header("Referer", safeRef) }
                 .build()
-            httpClient.newCall(req).execute().use { res ->
+            probeHttpClient.newCall(req).execute().use { res ->
                 val ms = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
                 val contentType = (res.header("Content-Type") ?: "").lowercase(Locale.US)
                 val looksHtml = contentType.contains("text/html")
-                if (res.code in 200..299 && !looksHtml) {
+                when {
+                    res.code in 200..299 && !looksHtml -> ProbeResult(url, ChannelStatus.WORKING, ms)
+                    res.code == 416 || res.code == 405 -> null // retry lightweight HEAD below since host is reachable
+                    res.code == 401 || res.code == 403 -> ProbeResult(url, ChannelStatus.OFFLINE, ms, "HTTP ${res.code}")
+                    else -> ProbeResult(url, ChannelStatus.OFFLINE, null, "HTTP ${res.code}")
+                }
+            }
+        }.getOrElse { err ->
+            return@withContext ProbeResult(url, ChannelStatus.OFFLINE, null, err.javaClass.simpleName)
+        }
+
+        if (getOutcome != null) return@withContext getOutcome
+
+        runCatching {
+            val req = Request.Builder()
+                .url(url)
+                .head()
+                .header("User-Agent", ua)
+                .apply { if (safeRef != null) header("Referer", safeRef) }
+                .build()
+            probeHttpClient.newCall(req).execute().use { res ->
+                val ms = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
+                val contentType = (res.header("Content-Type") ?: "").lowercase(Locale.US)
+                val looksHtml = contentType.contains("text/html")
+                if (res.code in 200..399 && !looksHtml) {
                     ProbeResult(url, ChannelStatus.WORKING, ms)
-                } else if (res.code == 401 || res.code == 403) {
-                    ProbeResult(url, ChannelStatus.OFFLINE, ms, "HTTP ${res.code}")
                 } else {
                     ProbeResult(url, ChannelStatus.OFFLINE, null, "HTTP ${res.code}")
                 }

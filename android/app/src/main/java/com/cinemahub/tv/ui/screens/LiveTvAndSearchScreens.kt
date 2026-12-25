@@ -241,6 +241,9 @@ internal fun TvTextField(
                             isEditing = false
                             return@onPreviewKeyEvent false
                         }
+                        if (native.keyCode == KeyEvent.KEYCODE_DPAD_LEFT || native.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                            return@onPreviewKeyEvent false
+                        }
                     }
                     false
                 },
@@ -286,12 +289,17 @@ fun PlaylistsIptvScreen(
     hiddenChannels: List<IptvChannel> = emptyList(),
     favoriteIds: Set<String>,
     scanProgress: ScanProgress,
+    untestedEnabledCount: Int = 0,
+    enabledTotalCount: Int = 0,
+    entryFocusTick: Int = 0,
     onAddUrl: (name: String, url: String, epgUrl: String) -> Unit,
     onPickFile: () -> Unit,
     onUpdatePlaylist: (id: String, name: String, url: String, epgUrl: String) -> Unit,
     onTogglePlaylistEnabled: (id: String, enabled: Boolean) -> Unit,
     onDeletePlaylist: (id: String) -> Unit,
     onScanAll: () -> Unit,
+    onContinueNext500: () -> Unit = onScanAll,
+    onScanAllRemaining: () -> Unit = onScanAll,
     onScanOne: (String) -> Unit,
     onCancelScan: () -> Unit,
     onRetestChannel: (IptvChannel) -> Unit,
@@ -315,10 +323,12 @@ fun PlaylistsIptvScreen(
     var editUrl by remember { mutableStateOf("") }
     var editEpg by remember { mutableStateOf("") }
 
-    var statusFilter by remember { mutableStateOf("offline") } // "all", "offline", "working", "hidden"
+    var statusFilter by remember { mutableStateOf("offline") } // "all", "offline", "untested", "working", "hidden"
     var searchQuery by remember { mutableStateOf("") }
 
-    val offlineChannels = remember(channels) { channels.filter { it.status != ChannelStatus.WORKING } }
+    val offlineChannels = remember(channels) { channels.filter { it.status == ChannelStatus.OFFLINE || it.status == ChannelStatus.RESTRICTED } }
+    val untestedChannels = remember(channels) { channels.filter { it.status == ChannelStatus.UNTESTED } }
+    val nonWorkingChannels = remember(channels) { channels.filter { it.status != ChannelStatus.WORKING } }
     val workingChannels = remember(channels) { channels.filter { it.status == ChannelStatus.WORKING } }
     val hiddenIdSet = remember(hiddenChannels) { hiddenChannels.map { it.id }.toSet() }
     val allCombinedChannels = remember(channels, hiddenChannels) {
@@ -328,7 +338,7 @@ fun PlaylistsIptvScreen(
         seen.values.toList()
     }
     val trimmedQuery = searchQuery.trim().lowercase()
-    val shownChannels = remember(statusFilter, trimmedQuery, offlineChannels, workingChannels, hiddenChannels, allCombinedChannels) {
+    val shownChannels = remember(statusFilter, trimmedQuery, nonWorkingChannels, untestedChannels, workingChannels, hiddenChannels, allCombinedChannels) {
         if (trimmedQuery.isNotEmpty()) {
             allCombinedChannels.filter {
                 it.name.lowercase().contains(trimmedQuery) ||
@@ -340,20 +350,26 @@ fun PlaylistsIptvScreen(
             when (statusFilter) {
                 "all" -> allCombinedChannels
                 "working" -> workingChannels
+                "untested" -> untestedChannels
                 "hidden" -> hiddenChannels
-                else -> offlineChannels
+                else -> nonWorkingChannels
             }
         }
     }
 
     val addLinkFocus = remember { FocusRequester() }
-    val scanAllFocus = remember { FocusRequester() }
+    val scanPrimaryFocus = remember { FocusRequester() }
+    val stopScanFocus = remember { FocusRequester() }
+    val searchFieldFocus = remember { FocusRequester() }
     val hiddenTabFocus = remember { FocusRequester() }
+    val nonWorkingTabFocus = remember { FocusRequester() }
     val editBtnRequesters = remember { HashMap<String, FocusRequester>() }
     val restoreBtnRequesters = remember { HashMap<String, FocusRequester>() }
+    val retestBtnRequesters = remember { HashMap<String, FocusRequester>() }
     var pendingFocusRequester by remember { mutableStateOf<FocusRequester?>(null) }
     var focusTick by remember { mutableStateOf(0) }
     var wasScanning by remember { mutableStateOf(scanProgress.active) }
+    var scanActionInitiated by remember { mutableStateOf(false) }
     var scanStopFocused by remember { mutableStateOf(false) }
 
     fun requestSoon(target: FocusRequester?) {
@@ -361,6 +377,13 @@ fun PlaylistsIptvScreen(
         runCatching { chosen.requestFocus() }
         pendingFocusRequester = chosen
         focusTick++
+    }
+
+    LaunchedEffect(entryFocusTick) {
+        if (entryFocusTick > 0) {
+            androidx.compose.runtime.withFrameNanos { }
+            runCatching { addLinkFocus.requestFocus() }
+        }
     }
 
     LaunchedEffect(focusTick) {
@@ -377,19 +400,34 @@ fun PlaylistsIptvScreen(
     }
 
     LaunchedEffect(scanProgress.active) {
-        if (wasScanning && !scanProgress.active && scanStopFocused) {
-            scanStopFocused = false
+        if (!wasScanning && scanProgress.active && scanActionInitiated) {
+            scanActionInitiated = false
             onLockSidebarFocus(true)
             androidx.compose.runtime.withFrameNanos { }
             kotlinx.coroutines.delay(24)
-            val ok = runCatching { scanAllFocus.requestFocus() }.isSuccess
+            runCatching { stopScanFocus.requestFocus() }
+            kotlinx.coroutines.delay(140)
+            onLockSidebarFocus(false)
+        } else if (wasScanning && !scanProgress.active && (scanStopFocused || scanActionInitiated)) {
+            scanStopFocused = false
+            scanActionInitiated = false
+            onLockSidebarFocus(true)
+            androidx.compose.runtime.withFrameNanos { }
+            kotlinx.coroutines.delay(24)
+            val ok = runCatching { scanPrimaryFocus.requestFocus() }.isSuccess
             if (!ok) runCatching { addLinkFocus.requestFocus() }
             kotlinx.coroutines.delay(180)
             onLockSidebarFocus(false)
         }
         wasScanning = scanProgress.active
-        if (!scanProgress.active) scanStopFocused = false
+        if (!scanProgress.active) {
+            scanStopFocused = false
+            scanActionInitiated = false
+        }
     }
+
+    val hasEnabledPlaylists = playlists.any { it.enabled }
+    val scannedEnabledCount = (enabledTotalCount - untestedEnabledCount).coerceAtLeast(0)
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -418,7 +456,7 @@ fun PlaylistsIptvScreen(
                         text = if (isInc) {
                             "M3U links & files here stay isolated inside $profileLabel."
                         } else {
-                            "Edit M3U links or import local files. Non-working channels stay here, off Home."
+                            "Edit M3U links or import local files. Fast 500-channel batch scan keeps setup quick."
                         },
                         color = CinemaMuted,
                         fontSize = 12.sp
@@ -433,41 +471,138 @@ fun PlaylistsIptvScreen(
                         modifier = Modifier.focusRequester(addLinkFocus)
                     )
                     TvActionButton(label = "Import Files", onClick = onPickFile)
-                    if (scanProgress.active) {
-                        TvActionButton(
-                            label = "Stop",
-                            onClick = {
-                                scanStopFocused = true
-                                onLockSidebarFocus(true)
-                                onCancelScan()
-                            },
-                            modifier = Modifier.onFocusChanged { if (it.hasFocus) scanStopFocused = true }
-                        )
-                    } else {
-                        TvActionButton(
-                            label = "Scan All",
-                            onClick = onScanAll,
-                            modifier = Modifier.focusRequester(scanAllFocus)
-                        )
-                    }
                 }
             }
         }
 
-        if (scanProgress.active) {
+        // Fast 500-channel batch scan bar directly inside Playlists tab
+        if (hasEnabledPlaylists || scanProgress.active) {
             item {
-                ScanProgressBanner(
-                    label = scanProgress.label,
-                    checked = scanProgress.checked,
-                    total = scanProgress.total,
-                    accent = accent,
-                    onCancel = {
-                        scanStopFocused = true
-                        onLockSidebarFocus(true)
-                        onCancelScan()
-                    },
-                    onCancelFocusChanged = { scanStopFocused = it }
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (isInc) IncognitoSurface else CinemaSurface)
+                        .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                text = when {
+                                    scanProgress.active -> scanProgress.label
+                                    untestedEnabledCount > 0 -> "Scanned $scannedEnabledCount of $enabledTotalCount channels · $untestedEnabledCount remaining"
+                                    enabledTotalCount > 0 -> "All $enabledTotalCount enabled channels checked · ${workingChannels.size} working"
+                                    else -> "Ready for fast playlist scan (500 channels max per batch)"
+                                },
+                                color = CinemaText,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = when {
+                                    scanProgress.active -> "Checked ${scanProgress.checked} / ${scanProgress.total} in current batch (${scanProgress.workingFound} live)"
+                                    untestedEnabledCount > 0 -> "Continue with the next 500 unscanned channels or scan all remaining at once."
+                                    else -> "Scan reloads playlists and checks up to 500 channels first, or Scan All checks every channel."
+                                },
+                                color = CinemaMuted,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (scanProgress.active) {
+                                TvActionButton(
+                                    label = "Stop Scan",
+                                    primary = true,
+                                    accent = accent,
+                                    onClick = {
+                                        scanStopFocused = true
+                                        onLockSidebarFocus(true)
+                                        onCancelScan()
+                                    },
+                                    modifier = Modifier
+                                        .focusRequester(stopScanFocus)
+                                        .onFocusChanged { if (it.hasFocus) scanStopFocused = true }
+                                )
+                            } else if (untestedEnabledCount > 0) {
+                                val nextBatch = minOf(500, untestedEnabledCount)
+                                TvActionButton(
+                                    label = "Continue Next $nextBatch",
+                                    primary = true,
+                                    accent = accent,
+                                    onClick = {
+                                        scanActionInitiated = true
+                                        onContinueNext500()
+                                    },
+                                    modifier = Modifier.focusRequester(scanPrimaryFocus)
+                                )
+                                TvActionButton(
+                                    label = "Scan All ($untestedEnabledCount)",
+                                    onClick = {
+                                        scanActionInitiated = true
+                                        onScanAllRemaining()
+                                    }
+                                )
+                                TvActionButton(
+                                    label = "Rescan 500",
+                                    onClick = {
+                                        scanActionInitiated = true
+                                        onScanAll()
+                                    }
+                                )
+                            } else {
+                                TvActionButton(
+                                    label = "Scan 500",
+                                    primary = true,
+                                    accent = accent,
+                                    onClick = {
+                                        scanActionInitiated = true
+                                        onScanAll()
+                                    },
+                                    modifier = Modifier.focusRequester(scanPrimaryFocus)
+                                )
+                                TvActionButton(
+                                    label = "Scan All",
+                                    onClick = {
+                                        scanActionInitiated = true
+                                        onScanAllRemaining()
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    if (scanProgress.active) {
+                        val pct = if (scanProgress.total > 0) {
+                            (scanProgress.checked.toFloat() / scanProgress.total.toFloat()).coerceIn(0.03f, 1f)
+                        } else {
+                            0.08f
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(Color.White.copy(alpha = 0.12f))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .fillMaxWidth(if (pct.isFinite()) pct.coerceIn(0f, 1f) else 0.08f)
+                                    .background(accent)
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -520,7 +655,7 @@ fun PlaylistsIptvScreen(
                         singleLine = false
                     )
                     Text(
-                        text = "Paste multiple http:// or https:// links at once — all detected links will be added and scanned together.",
+                        text = "Paste multiple http:// or https:// links at once — scans up to 500 channels first for speed.",
                         color = CinemaMuted,
                         fontSize = 11.sp
                     )
@@ -531,6 +666,7 @@ fun PlaylistsIptvScreen(
                             accent = accent,
                             onClick = {
                                 if (detectedLinks.isNotEmpty()) {
+                                    scanActionInitiated = true
                                     onAddUrl(newName.trim(), newUrl, newEpg.trim())
                                     newName = ""
                                     newUrl = ""
@@ -562,6 +698,7 @@ fun PlaylistsIptvScreen(
         } else {
             items(playlists, key = { it.id }) { pl ->
                 val isEditing = editingId == pl.id
+                val plUntested = (pl.channelCount - pl.workingCount - pl.offlineCount - pl.restrictedCount).coerceAtLeast(0)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -620,8 +757,12 @@ fun PlaylistsIptvScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "${pl.workingCount} working · ${pl.offlineCount} offline · ${pl.channelCount} total" +
-                                        if (pl.epgUrl != null || pl.detectedEpgUrls.isNotEmpty()) " · EPG linked" else "",
+                                    text = buildString {
+                                        append("${pl.workingCount} working · ${pl.offlineCount} offline")
+                                        if (plUntested > 0) append(" · $plUntested unscanned")
+                                        append(" · ${pl.channelCount} total")
+                                        if (pl.epgUrl != null || pl.detectedEpgUrls.isNotEmpty()) append(" · EPG linked")
+                                    },
                                     color = Color(0xFFC8C8D2),
                                     fontSize = 11.sp,
                                     modifier = Modifier.padding(top = 2.dp)
@@ -636,7 +777,13 @@ fun PlaylistsIptvScreen(
                                     onClick = { onTogglePlaylistEnabled(pl.id, !pl.enabled) }
                                 )
                                 if (pl.sourceType == "url") {
-                                    TvActionButton(label = "Scan", onClick = { onScanOne(pl.id) })
+                                    TvActionButton(
+                                        label = "Scan 500",
+                                        onClick = {
+                                            scanActionInitiated = true
+                                            onScanOne(pl.id)
+                                        }
+                                    )
                                 }
                                 TvActionButton(
                                     label = "Edit",
@@ -664,7 +811,7 @@ fun PlaylistsIptvScreen(
             }
         }
 
-        // Search bar inside Playlists — finds online, offline, LAN, and hidden channels
+        // Search bar inside Playlists — finds online, offline, unscanned, and hidden channels
         item {
             Column(
                 modifier = Modifier.padding(top = 12.dp),
@@ -678,17 +825,24 @@ fun PlaylistsIptvScreen(
                     TvTextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
-                        placeholder = "Search all channels (online, offline, hidden)...",
+                        placeholder = "Search all channels (online, offline, unscanned, hidden)...",
                         imeAction = ImeAction.Search,
+                        focusRequester = searchFieldFocus,
                         modifier = Modifier.weight(1f)
                     )
                     if (searchQuery.isNotEmpty()) {
-                        TvActionButton(label = "Clear", onClick = { searchQuery = "" })
+                        TvActionButton(
+                            label = "Clear",
+                            onClick = {
+                                searchQuery = ""
+                                requestSoon(searchFieldFocus)
+                            }
+                        )
                     }
                 }
                 if (trimmedQuery.isNotEmpty()) {
                     Text(
-                        text = "Searching all channels (online, offline & hidden) · ${shownChannels.size} found",
+                        text = "Searching all channels · ${shownChannels.size} found",
                         color = CinemaMuted,
                         fontSize = 11.sp
                     )
@@ -704,14 +858,26 @@ fun PlaylistsIptvScreen(
                         accent = if (isInc) IncognitoAccent else CinemaText
                     )
                     TvFilterChip(
-                        label = "Non-working (${offlineChannels.size})",
+                        label = "Non-working (${nonWorkingChannels.size})",
                         selected = trimmedQuery.isEmpty() && statusFilter == "offline",
                         onClick = {
                             searchQuery = ""
                             statusFilter = "offline"
                         },
-                        accent = if (isInc) IncognitoAccent else CinemaText
+                        accent = if (isInc) IncognitoAccent else CinemaText,
+                        modifier = Modifier.focusRequester(nonWorkingTabFocus)
                     )
+                    if (untestedChannels.isNotEmpty()) {
+                        TvFilterChip(
+                            label = "Unscanned (${untestedChannels.size})",
+                            selected = trimmedQuery.isEmpty() && statusFilter == "untested",
+                            onClick = {
+                                searchQuery = ""
+                                statusFilter = "untested"
+                            },
+                            accent = if (isInc) IncognitoAccent else CinemaText
+                        )
+                    }
                     TvFilterChip(
                         label = "Working (${workingChannels.size})",
                         selected = trimmedQuery.isEmpty() && statusFilter == "working",
@@ -745,17 +911,20 @@ fun PlaylistsIptvScreen(
                 )
             }
         } else {
-            items(shownChannels.distinctBy { it.id }.take(120), key = { "${if (trimmedQuery.isNotEmpty()) "q" else statusFilter}_${it.id}" }) { ch ->
+            val cappedRows = shownChannels.distinctBy { it.id }.take(120)
+            items(cappedRows, key = { "${if (trimmedQuery.isNotEmpty()) "q" else statusFilter}_${it.id}" }) { ch ->
                 val isFav = favoriteIds.contains(ch.id)
                 val isHidden = hiddenIdSet.contains(ch.id)
                 val statusLabel = when {
                     isHidden -> "HIDDEN"
                     ch.status == ChannelStatus.WORKING -> "LIVE"
+                    ch.status == ChannelStatus.UNTESTED -> "UNSCANNED"
                     else -> "OFFLINE"
                 }
                 val statusColor = when {
                     isHidden -> Color(0xFFF59E0B)
                     ch.status == ChannelStatus.WORKING -> Color(0xFF10B981)
+                    ch.status == ChannelStatus.UNTESTED -> Color(0xFF475569)
                     else -> Color(0xFF6B7280)
                 }
                 Row(
@@ -802,14 +971,13 @@ fun PlaylistsIptvScreen(
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (isHidden) {
-                            val currentList = shownChannels
                             TvActionButton(
                                 label = "Restore",
                                 primary = true,
                                 accent = accent,
                                 onClick = {
-                                    val idx = currentList.indexOfFirst { it.id == ch.id }
-                                    val neighbor = currentList.getOrNull(idx + 1) ?: currentList.getOrNull(idx - 1)
+                                    val idx = cappedRows.indexOfFirst { it.id == ch.id }
+                                    val neighbor = cappedRows.getOrNull(idx + 1) ?: cappedRows.getOrNull(idx - 1)
                                     onUnhideChannel(ch.id)
                                     requestSoon(neighbor?.let { restoreBtnRequesters[it.id] } ?: hiddenTabFocus)
                                 },
@@ -818,7 +986,16 @@ fun PlaylistsIptvScreen(
                             TvActionButton(label = "Play", onClick = { onWatchChannel(ch) })
                         } else {
                             TvActionButton(label = if (isFav) "★" else "☆", onClick = { onToggleFavorite(ch.id) })
-                            TvActionButton(label = "Retest", onClick = { onRetestChannel(ch) })
+                            TvActionButton(
+                                label = "Retest",
+                                onClick = {
+                                    val idx = cappedRows.indexOfFirst { it.id == ch.id }
+                                    val neighbor = cappedRows.getOrNull(idx + 1) ?: cappedRows.getOrNull(idx - 1)
+                                    onRetestChannel(ch)
+                                    requestSoon(neighbor?.let { retestBtnRequesters[it.id] } ?: nonWorkingTabFocus)
+                                },
+                                modifier = Modifier.focusRequester(retestBtnRequesters.getOrPut(ch.id) { FocusRequester() })
+                            )
                             TvActionButton(label = "Play", primary = ch.status == ChannelStatus.WORKING, accent = accent, onClick = { onWatchChannel(ch) })
                         }
                     }
@@ -836,6 +1013,7 @@ fun SearchIptvScreen(
     thumbnailSize: String,
     epgMap: Map<String, List<EpgProgram>>,
     nowTick: Long,
+    entryFocusTick: Int = 0,
     onQueryChange: (String) -> Unit,
     onVoiceSearch: () -> Unit,
     onWatchChannel: (IptvChannel) -> Unit,
@@ -852,6 +1030,13 @@ fun SearchIptvScreen(
         isSmall -> 12.dp
         isLarge -> 20.dp
         else -> 16.dp
+    }
+    val searchFieldFocus = remember { FocusRequester() }
+    LaunchedEffect(entryFocusTick) {
+        if (entryFocusTick > 0) {
+            androidx.compose.runtime.withFrameNanos { }
+            runCatching { searchFieldFocus.requestFocus() }
+        }
     }
 
     val results = remember(query, workingChannels) {
@@ -884,6 +1069,7 @@ fun SearchIptvScreen(
                         onValueChange = onQueryChange,
                         placeholder = "Press OK to type with your TV keyboard...",
                         imeAction = ImeAction.Search,
+                        focusRequester = searchFieldFocus,
                         modifier = Modifier.weight(1f)
                     )
                     TvActionButton(label = "Voice Search", primary = true, onClick = onVoiceSearch)
@@ -928,6 +1114,8 @@ fun IncognitoWorkspaceScreen(
     thumbnailSize: String,
     epgMap: Map<String, List<EpgProgram>>,
     scanProgress: ScanProgress,
+    untestedEnabledCount: Int = 0,
+    enabledTotalCount: Int = 0,
     nowTick: Long,
     pinSet: Boolean,
     unlocked: Boolean,
@@ -945,6 +1133,8 @@ fun IncognitoWorkspaceScreen(
     onTogglePlaylistEnabled: (id: String, enabled: Boolean) -> Unit,
     onDeletePlaylist: (id: String) -> Unit,
     onScanAll: () -> Unit,
+    onContinueNext500: () -> Unit = onScanAll,
+    onScanAllRemaining: () -> Unit = onScanAll,
     onScanOne: (String) -> Unit,
     onCancelScan: () -> Unit,
     onRetestChannel: (IptvChannel) -> Unit,
@@ -1286,12 +1476,16 @@ fun IncognitoWorkspaceScreen(
                     hiddenChannels = hiddenChannels,
                     favoriteIds = favoriteIds,
                     scanProgress = scanProgress,
+                    untestedEnabledCount = untestedEnabledCount,
+                    enabledTotalCount = enabledTotalCount,
                     onAddUrl = onAddUrl,
                     onPickFile = onPickFile,
                     onUpdatePlaylist = onUpdatePlaylist,
                     onTogglePlaylistEnabled = onTogglePlaylistEnabled,
                     onDeletePlaylist = onDeletePlaylist,
                     onScanAll = onScanAll,
+                    onContinueNext500 = onContinueNext500,
+                    onScanAllRemaining = onScanAllRemaining,
                     onScanOne = onScanOne,
                     onCancelScan = onCancelScan,
                     onRetestChannel = onRetestChannel,

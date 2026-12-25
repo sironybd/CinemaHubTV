@@ -1416,564 +1416,768 @@ fun IptvPlayerScreen(
                 .focusProperties { canFocus = false }
         )
 
-        // Minimal corner channel toast when zapping in full screen (no alpha transition over SurfaceView)
+        // Minimal corner channel toast when zapping in full screen
         if (zapToastVisible && downStep == 0 && playerError == null) {
-            Row(
+            PlayerZapToastOverlay(
+                channelName = currentChannel.name,
+                subtitle = "$currentEffectiveCategory · ${inCategoryIdx + 1}/${currentCategoryChannels.size.coerceAtLeast(1)} · All ${activeAllIdx + 1}/${orderedByCategory.size}",
+                accent = accent,
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(24.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xD80A0A10))
-                    .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(12.dp))
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(accent)
-                )
-                Column {
-                    Text(
-                        text = currentChannel.name,
-                        color = CinemaText,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "$currentEffectiveCategory · ${inCategoryIdx + 1}/${currentCategoryChannels.size.coerceAtLeast(1)} · All ${activeAllIdx + 1}/${orderedByCategory.size}",
-                        color = CinemaMuted,
-                        fontSize = 11.sp,
-                        maxLines = 1
-                    )
-                }
-            }
+            )
         }
 
-        // Lightweight directional buffering indicator on LEFT or RIGHT edge (single ExoPlayer)
+        // Lightweight directional buffering indicator on LEFT or RIGHT edge
         if (isBuffering && playerError == null) {
-            val sideAlignment = if (lastSwitchDir >= 0) Alignment.CenterEnd else Alignment.CenterStart
-            Box(
+            PlayerBufferingOverlay(
+                channelName = currentChannel.name,
+                switchDir = lastSwitchDir,
                 modifier = Modifier
-                    .align(sideAlignment)
+                    .align(if (lastSwitchDir >= 0) Alignment.CenterEnd else Alignment.CenterStart)
                     .padding(horizontal = 24.dp)
-            ) {
-                Column(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(Color(0x660A0A12))
-                        .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(16.dp))
-                        .padding(horizontal = 18.dp, vertical = 14.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        LoadingCircleSpinner(size = 40.dp, color = Color.White, trackColor = Color.White.copy(alpha = 0.24f))
-                        Text(
-                            text = if (lastSwitchDir >= 0) "→" else "←",
-                            color = Color.White,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    Text(
-                        text = currentChannel.name,
-                        color = Color.White,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "Loading…",
-                        color = Color.White.copy(alpha = 0.85f),
-                        fontSize = 10.sp
-                    )
-                }
-            }
+            )
         }
 
         // Error card with configurable auto-skip countdown + overlay button visibility
         val errText = playerError
         if (errText != null) {
-            val sec = errorSkipCountdown
-            val safeErrorMax = errorSkipSeconds.coerceAtLeast(1).toFloat()
-            Box(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Color(0x99101016))
-                    .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(14.dp))
-                    .padding(24.dp)
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text(text = errText, color = CinemaText, fontSize = 14.sp)
-                    if (sec != null && !autoSkipCancelled && errorSkipSeconds > 0 && errorSkipTarget != null) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.width(300.dp)
-                        ) {
-                            Text(
-                                text = "Next in $errorListLabel: ${errorSkipTarget.name} in ${sec}s...",
-                                color = Color(0xFFFFB4B8),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(3.dp)
-                                    .clip(RoundedCornerShape(2.dp))
-                                    .background(Color.White.copy(alpha = 0.22f))
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxHeight()
-                                        .fillMaxWidth((sec / safeErrorMax).coerceIn(0f, 1f))
-                                        .background(accent)
-                                )
-                            }
+            PlayerErrorOverlay(
+                errorText = errText,
+                errorListLabel = errorListLabel,
+                nextTargetName = errorSkipTarget?.name,
+                countdownSec = errorSkipCountdown,
+                errorSkipSeconds = errorSkipSeconds,
+                autoSkipCancelled = autoSkipCancelled,
+                showStayHereButton = showStayHereButton,
+                showSkipNowButton = showSkipNowButton,
+                accent = accent,
+                retryFocusRequester = errorRetryFocus,
+                onStayHere = {
+                    autoSkipCancelled = true
+                    errorSkipCountdown = null
+                },
+                onRetry = {
+                    autoSkipCancelled = true
+                    errorSkipCountdown = null
+                    val ctx = resolveErrorContext()
+                    playDirect(
+                        currentChannel,
+                        keepStep = ctx.third,
+                        showToastIfHidden = ctx.third == 0,
+                        updateTapeFromJump = false,
+                        sourceMode = ctx.first,
+                        sourceCategory = ctx.second
+                    )
+                },
+                onSkipNext = {
+                    autoSkipCancelled = true
+                    errorSkipCountdown = null
+                    val ctx = resolveErrorContext()
+                    val nextInfo = getNextInMode(currentChannel, 1, ctx.first, ctx.second)
+                    if (nextInfo != null) {
+                        val (target, nextCat, fromTape) = nextInfo
+                        if (fromTape) {
+                            val idx = recentStripChannels.indexOfFirst { it.id == target.id }
+                            if (idx >= 0) sessionIdx = idx
                         }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        if (showStayHereButton && sec != null && !autoSkipCancelled && errorSkipTarget != null) {
-                            TvActionButton(
-                                label = "Stay here (${sec}s)",
-                                onClick = {
-                                    autoSkipCancelled = true
-                                    errorSkipCountdown = null
-                                }
-                            )
-                        }
-                        TvActionButton(
-                            label = "Retry",
-                            primary = true,
-                            accent = accent,
-                            modifier = Modifier.focusRequester(errorRetryFocus),
-                            onClick = {
-                                autoSkipCancelled = true
-                                errorSkipCountdown = null
-                                val ctx = resolveErrorContext()
-                                playDirect(
-                                    currentChannel,
-                                    keepStep = ctx.third,
-                                    showToastIfHidden = ctx.third == 0,
-                                    updateTapeFromJump = false,
-                                    sourceMode = ctx.first,
-                                    sourceCategory = ctx.second
-                                )
-                            }
+                        playDirect(
+                            target,
+                            keepStep = ctx.third,
+                            showToastIfHidden = ctx.third == 0,
+                            updateTapeFromJump = !fromTape,
+                            sourceMode = ctx.first,
+                            sourceCategory = nextCat
                         )
-                        if (showSkipNowButton) {
-                            TvActionButton(
-                                label = "Next in $errorListLabel",
-                                onClick = {
-                                    autoSkipCancelled = true
-                                    errorSkipCountdown = null
-                                    val ctx = resolveErrorContext()
-                                    val nextInfo = getNextInMode(currentChannel, 1, ctx.first, ctx.second)
-                                    if (nextInfo != null) {
-                                        val (target, nextCat, fromTape) = nextInfo
-                                        if (fromTape) {
-                                            val idx = recentStripChannels.indexOfFirst { it.id == target.id }
-                                            if (idx >= 0) sessionIdx = idx
-                                        }
-                                        playDirect(
-                                            target,
-                                            keepStep = ctx.third,
-                                            showToastIfHidden = ctx.third == 0,
-                                            updateTapeFromJump = !fromTape,
-                                            sourceMode = ctx.first,
-                                            sourceCategory = nextCat
-                                        )
-                                    } else {
-                                        zapAll(1, keepStep = ctx.third, showToast = ctx.third == 0)
-                                    }
-                                }
-                            )
-                        }
-                        TvActionButton(label = "Close", onClick = onClose)
+                    } else {
+                        zapAll(1, keepStep = ctx.third, showToast = ctx.third == 0)
                     }
-                }
-            }
+                },
+                onClose = onClose,
+                modifier = Modifier.align(Alignment.Center)
+            )
         }
 
-        // Stepped Bottom Overlay — direct conditional render avoids exiting-focus-node races and GPU layer spikes over SurfaceView
+        // Stepped Bottom Overlay — modular composables & solid translucent backdrop avoid gradient list allocations and giant-function Compose compiler pressure
         if (downStep > 0) {
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(Color(0x00000000), Color(0x8A07070B), Color(0xC807070B))
+            val step1Meta = "${currentChannel.playlistName} · $currentEffectiveCategory" +
+                if (epg != null) " · ${epg.now.title} (${CatalogData.formatTimeRange(epg.now.startMs, epg.now.stopMs)})"
+                else " · Up: hide · Down: ${modeTitle(modeForStep(2))}"
+
+            val stripTitle = when (activeMode) {
+                "recent" -> "Recent Channels"
+                "frequent" -> "Most Frequently Watched"
+                "favorite" -> "Favorite Channels"
+                "category" -> "Category · $stripCategory"
+                "all" -> "All Channels · $currentEffectiveCategory (${inCategoryIdx + 1}/${currentCategoryChannels.size.coerceAtLeast(1)})"
+                else -> ""
+            }
+            val stripMeta = when (activeMode) {
+                "recent" -> "${activeStripIdx + 1}/${activeStripChannels.size} · ← prev · → next"
+                "category" -> "${activeStripIdx + 1}/${activeStripChannels.size} · ${if (categoryNames.size > 1) "← prev cat · → next cat" else "← prev · → next"}"
+                else -> "${activeStripIdx + 1}/${activeStripChannels.size} · ← / → switch"
+            }
+
+            PlayerBottomOverlay(
+                downStep = downStep,
+                syncPanelOpen = syncPanelOpen,
+                currentChannel = currentChannel,
+                currentSyncMs = currentSyncMs,
+                syncStatusMsg = syncStatusMsg,
+                syncAutoFocus = syncAutoFocus,
+                firstControlFocus = firstControlFocus,
+                isPlaying = isPlaying,
+                isFav = isFav,
+                epgProgress = epg?.progressFraction,
+                step1Meta = step1Meta,
+                activeMode = activeMode,
+                stripTitle = stripTitle,
+                stripMeta = stripMeta,
+                windowedStripChannels = windowedStripChannels,
+                windowStart = windowStart,
+                activeStripIdx = activeStripIdx,
+                activeStripLastIndex = activeStripChannels.lastIndex,
+                watchCounts = watchCounts,
+                favoriteIds = favoriteIds,
+                epgMap = epgMap,
+                displayCategoryMap = displayCategoryMap,
+                brandByChannelId = brandByChannelId,
+                stripRowState = stripRowState,
+                safeStep2Mode = safeStep2Mode,
+                safeStep3Mode = safeStep3Mode,
+                safeStep4Mode = safeStep4Mode,
+                accent = accent,
+                onAutoSyncReset = {
+                    applySyncOffsetForCurrentChannel(0, "Auto-synced live stream. Fine-tune if still off.")
+                    runCatching {
+                        activePlayer?.let { p ->
+                            p.seekToDefaultPosition()
+                            p.prepare()
+                            p.playWhenReady = true
+                        }
+                    }
+                },
+                onAdjustSync = { delta ->
+                    val next = (currentSyncMs + delta).coerceIn(-2000, 2000)
+                    val msg = when {
+                        next > 0 -> "Audio delayed +${next}ms for this channel."
+                        next == 0 -> "Reset sync to 0ms for this channel."
+                        else -> "Saved ${next}ms for this channel. On live TV, try Auto Sync or Audio +ms."
+                    }
+                    applySyncOffsetForCurrentChannel(next, msg)
+                },
+                onResetSync = {
+                    applySyncOffsetForCurrentChannel(0, "Reset sync to 0ms for this channel.")
+                },
+                onDoneSync = {
+                    syncPanelOpen = false
+                    interactionTick++
+                    scope.launch {
+                        withFrameNanos { }
+                        runCatching { firstControlFocus.requestFocus() }
+                    }
+                },
+                onTogglePlay = {
+                    activePlayer?.let { it.playWhenReady = !it.playWhenReady }
+                    interactionTick++
+                },
+                onToggleSyncPanel = {
+                    syncPanelOpen = !syncPanelOpen
+                    interactionTick++
+                },
+                onToggleFavorite = {
+                    onToggleFavorite(currentChannel.id)
+                    interactionTick++
+                },
+                onHideChannel = { hideCurrentAndGoNext() },
+                onClose = onClose,
+                onSelectStripChannel = { ch, globalIdx ->
+                    val clickDir = if (globalIdx < activeStripIdx) -1 else 1
+                    if (activeMode == "recent") {
+                        sessionIdx = globalIdx
+                        switchToChannel(
+                            ch,
+                            keepStep = downStep,
+                            showToastIfHidden = false,
+                            updateTapeFromJump = false,
+                            direction = clickDir,
+                            sourceMode = "recent",
+                            sourceCategory = stripCategory
                         )
-                    )
-                    .padding(horizontal = 24.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                // Step 1: Fixed Menu Bar
-                if (downStep == 1) {
-                    if (syncPanelOpen) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Color(0xD80D0D14))
-                                .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(12.dp))
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Audio / Video Sync · ${currentChannel.name}",
-                                        color = CinemaText,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = syncStatusMsg ?: if (currentSyncMs < 0) {
-                                            "Saved for this channel. On live streams without DVR, try Auto Sync or Audio +ms."
-                                        } else {
-                                            "This channel only · Audio too early: Audio +ms · Audio late: Video +ms"
-                                        },
-                                        color = CinemaMuted,
-                                        fontSize = 10.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(
-                                            when {
-                                                currentSyncMs > 0 -> Color(0x33F59E0B)
-                                                currentSyncMs < 0 -> Color(0x3338BDF8)
-                                                else -> Color.White.copy(alpha = 0.10f)
-                                            }
-                                        )
-                                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                                ) {
-                                    Text(
-                                        text = when {
-                                            currentSyncMs == 0 -> "Synced (0ms)"
-                                            currentSyncMs > 0 -> "Audio +${currentSyncMs}ms"
-                                            else -> "Video +${kotlin.math.abs(currentSyncMs)}ms"
-                                        },
-                                        color = when {
-                                            currentSyncMs > 0 -> Color(0xFFFCD34D)
-                                            currentSyncMs < 0 -> Color(0xFF7DD3FC)
-                                            else -> Color.White
-                                        },
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
+                    } else {
+                        switchToChannel(
+                            ch,
+                            keepStep = downStep,
+                            showToastIfHidden = false,
+                            updateTapeFromJump = true,
+                            direction = clickDir,
+                            sourceMode = activeMode,
+                            sourceCategory = if (activeMode == "all") {
+                                CatalogData.effectiveCategory(ch, displayCategoryMap, brandByChannelId)
+                            } else {
+                                stripCategory
                             }
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState())
-                                    .focusGroup(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                TvActionButton(
-                                    label = "Auto Sync",
-                                    primary = true,
-                                    accent = accent,
-                                    modifier = Modifier.focusRequester(syncAutoFocus),
-                                    onClick = {
-                                        applySyncOffsetForCurrentChannel(0, "Auto-synced live stream. Fine-tune if still off.")
-                                        runCatching {
-                                            activePlayer?.let { p ->
-                                                p.seekToDefaultPosition()
-                                                p.prepare()
-                                                p.playWhenReady = true
-                                            }
-                                        }
-                                    }
-                                )
-                                TvActionButton(
-                                    label = "Video +200ms",
-                                    onClick = {
-                                        val next = (currentSyncMs - 200).coerceIn(-2000, 2000)
-                                        val msg = when {
-                                            next > 0 -> "Audio delayed +${next}ms for this channel."
-                                            next == 0 -> "Reset sync to 0ms for this channel."
-                                            else -> "Saved ${next}ms for this channel. On live TV, try Auto Sync or Audio +ms."
-                                        }
-                                        applySyncOffsetForCurrentChannel(next, msg)
-                                    }
-                                )
-                                TvActionButton(
-                                    label = "Video +50ms",
-                                    onClick = {
-                                        val next = (currentSyncMs - 50).coerceIn(-2000, 2000)
-                                        val msg = when {
-                                            next > 0 -> "Audio delayed +${next}ms for this channel."
-                                            next == 0 -> "Reset sync to 0ms for this channel."
-                                            else -> "Saved ${next}ms for this channel. On live TV, try Auto Sync or Audio +ms."
-                                        }
-                                        applySyncOffsetForCurrentChannel(next, msg)
-                                    }
-                                )
-                                TvActionButton(
-                                    label = "Reset 0ms",
-                                    onClick = {
-                                        applySyncOffsetForCurrentChannel(0, "Reset sync to 0ms for this channel.")
-                                    }
-                                )
-                                TvActionButton(
-                                    label = "Audio +50ms",
-                                    onClick = {
-                                        val next = (currentSyncMs + 50).coerceIn(-2000, 2000)
-                                        val msg = when {
-                                            next > 0 -> "Audio delayed +${next}ms for this channel."
-                                            next == 0 -> "Reset sync to 0ms for this channel."
-                                            else -> "Saved ${next}ms for this channel."
-                                        }
-                                        applySyncOffsetForCurrentChannel(next, msg)
-                                    }
-                                )
-                                TvActionButton(
-                                    label = "Audio +200ms",
-                                    onClick = {
-                                        val next = (currentSyncMs + 200).coerceIn(-2000, 2000)
-                                        val msg = when {
-                                            next > 0 -> "Audio delayed +${next}ms for this channel."
-                                            next == 0 -> "Reset sync to 0ms for this channel."
-                                            else -> "Saved ${next}ms for this channel."
-                                        }
-                                        applySyncOffsetForCurrentChannel(next, msg)
-                                    }
-                                )
-                                TvActionButton(
-                                    label = "Done",
-                                    onClick = {
-                                        syncPanelOpen = false
-                                        interactionTick++
-                                        scope.launch {
-                                            withFrameNanos { }
-                                            runCatching { firstControlFocus.requestFocus() }
-                                        }
-                                    }
-                                )
-                            }
-                        }
+                        )
                     }
+                },
+                onSelectStep = { stepNum ->
+                    transitionStep(stepNum)
+                    interactionTick++
+                },
+                modifier = Modifier.align(Alignment.BottomStart)
+            )
+        }
+    }
+}
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                            Text(
-                                text = currentChannel.name,
-                                color = CinemaText,
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "${currentChannel.playlistName} · $currentEffectiveCategory" +
-                                    if (epg != null) " · ${epg.now.title} (${CatalogData.formatTimeRange(epg.now.startMs, epg.now.stopMs)})"
-                                    else " · Up: hide · Down: ${modeTitle(modeForStep(2))}",
-                                color = CinemaMuted,
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Row(
-                            modifier = Modifier
-                                .horizontalScroll(rememberScrollState())
-                                .focusGroup(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            TvActionButton(
-                                label = if (isPlaying) "Pause" else "Play",
-                                primary = true,
-                                compact = true,
-                                accent = accent,
-                                onClick = {
-                                    activePlayer?.let { it.playWhenReady = !it.playWhenReady }
-                                    interactionTick++
-                                },
-                                modifier = Modifier.focusRequester(firstControlFocus)
-                            )
-                            TvActionButton(
-                                label = when {
-                                    currentSyncMs == 0 -> "Sync"
-                                    currentSyncMs > 0 -> "Aud +${currentSyncMs}ms"
-                                    else -> "Vid +${kotlin.math.abs(currentSyncMs)}ms"
-                                },
-                                primary = syncPanelOpen || currentSyncMs != 0,
-                                compact = true,
-                                accent = accent,
-                                onClick = {
-                                    syncPanelOpen = !syncPanelOpen
-                                    interactionTick++
-                                }
-                            )
-                            TvActionButton(
-                                label = if (isFav) "Favorited" else "Favorite",
-                                primary = isFav,
-                                compact = true,
-                                accent = Color(0xFFD97706),
-                                iconTint = if (isFav) Color(0xFFFDE68A) else Color.White,
-                                leadingIcon = { tint -> StarVectorIcon(filled = isFav, color = tint) },
-                                onClick = {
-                                    onToggleFavorite(currentChannel.id)
-                                    interactionTick++
-                                }
-                            )
-                            TvActionButton(
-                                label = "Hide Channel",
-                                compact = true,
-                                leadingIcon = { tint -> EyeOffVectorIcon(color = tint) },
-                                onClick = { hideCurrentAndGoNext() }
-                            )
-                            TvActionButton(label = "Exit", compact = true, onClick = onClose)
-                        }
-                    }
+@Composable
+private fun PlayerZapToastOverlay(
+    channelName: String,
+    subtitle: String,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0xD80A0A10))
+            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(accent)
+        )
+        Column {
+            Text(
+                text = channelName,
+                color = CinemaText,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                color = CinemaMuted,
+                fontSize = 11.sp,
+                maxLines = 1
+            )
+        }
+    }
+}
 
-                    if (epg != null) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(3.dp)
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(Color.White.copy(alpha = 0.24f))
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxHeight()
-                                    .fillMaxWidth(safeProgressFraction(epg.progressFraction))
-                                    .background(accent)
-                            )
-                        }
-                    }
-                }
-
-                // Steps 2, 3, 4: Dynamic Horizontal Channel Strip
-                if (downStep >= 2 && activeMode != "none") {
-                    val headerTitle = when (activeMode) {
-                        "recent" -> "Recent Channels"
-                        "frequent" -> "Most Frequently Watched"
-                        "favorite" -> "Favorite Channels"
-                        "category" -> "Category · $stripCategory"
-                        "all" -> "All Channels · $currentEffectiveCategory (${inCategoryIdx + 1}/${currentCategoryChannels.size.coerceAtLeast(1)})"
-                        else -> ""
-                    }
-                    val hintMeta = when (activeMode) {
-                        "recent" -> "${activeStripIdx + 1}/${activeStripChannels.size} · ← prev · → next"
-                        "category" -> "${activeStripIdx + 1}/${activeStripChannels.size} · ${if (categoryNames.size > 1) "← prev cat · → next cat" else "← prev · → next"}"
-                        else -> "${activeStripIdx + 1}/${activeStripChannels.size} · ← / → switch"
-                    }
-                    StripHeader(title = headerTitle, meta = hintMeta, accent = accent)
-
-                    LazyRow(
-                        state = stripRowState,
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .focusProperties { canFocus = false }
-                    ) {
-                        itemsIndexed(windowedStripChannels, key = { _, ch -> ch.id }) { localIdx, ch ->
-                            val globalIdx = windowStart + localIdx
-                            val isRunning = ch.id == currentChannel.id
-                            val badge = when (activeMode) {
-                                "recent" -> if (isRunning) "PLAYING" else if (globalIdx < activeStripIdx) "LEFT" else "NEXT"
-                                "frequent" -> {
-                                    val cnt = watchCounts[ch.id] ?: 0
-                                    if (isRunning) "PLAYING" else if (cnt > 0) "${cnt}x" else null
-                                }
-                                "favorite" -> if (isRunning) "PLAYING" else if (favoriteIds.contains(ch.id)) "★ FAV" else null
-                                "category" -> when {
-                                    isRunning -> "PLAYING"
-                                    globalIdx == 0 -> "FIRST"
-                                    globalIdx == activeStripChannels.lastIndex -> "LAST"
-                                    else -> null
-                                }
-                                "all" -> if (isRunning) "PLAYING" else CatalogData.effectiveCategory(ch, displayCategoryMap, brandByChannelId)
-                                else -> null
-                            }
-                            val chEpg = remember(ch.id, epgMap) { CatalogData.findEpgSnapshot(ch, epgMap) }
-                            val clickDir = if (globalIdx < activeStripIdx) -1 else 1
-                            StripChannelCard(
-                                channel = ch,
-                                isRunning = isRunning,
-                                badge = badge,
-                                epg = chEpg,
-                                accent = accent,
-                                onClick = {
-                                    if (activeMode == "recent") {
-                                        sessionIdx = globalIdx
-                                        switchToChannel(
-                                            ch,
-                                            keepStep = downStep,
-                                            showToastIfHidden = false,
-                                            updateTapeFromJump = false,
-                                            direction = clickDir,
-                                            sourceMode = "recent",
-                                            sourceCategory = stripCategory
-                                        )
-                                    } else {
-                                        switchToChannel(
-                                            ch,
-                                            keepStep = downStep,
-                                            showToastIfHidden = false,
-                                            updateTapeFromJump = true,
-                                            direction = clickDir,
-                                            sourceMode = activeMode,
-                                            sourceCategory = if (activeMode == "all") {
-                                                CatalogData.effectiveCategory(ch, displayCategoryMap, brandByChannelId)
-                                            } else {
-                                                stripCategory
-                                            }
-                                        )
-                                    }
-                                }
-                            )
-                        }
-                    }
-                }
-
-                // Explicit step indicator bar (literal 1..4 so no list/register corruption can ever occur)
-                PlayerStepIndicatorBar(
-                    downStep = downStep,
-                    step2Mode = safeStep2Mode,
-                    step3Mode = safeStep3Mode,
-                    step4Mode = safeStep4Mode,
-                    accent = accent,
-                    onSelectStep = { stepNum, _ ->
-                        transitionStep(stepNum)
-                        interactionTick++
-                    }
+@Composable
+private fun PlayerBufferingOverlay(
+    channelName: String,
+    switchDir: Int,
+    modifier: Modifier = Modifier
+) {
+    Box(modifier = modifier) {
+        Column(
+            modifier = Modifier
+                .clip(RoundedCornerShape(16.dp))
+                .background(Color(0x660A0A12))
+                .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(16.dp))
+                .padding(horizontal = 18.dp, vertical = 14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                LoadingCircleSpinner(size = 40.dp, color = Color.White, trackColor = Color.White.copy(alpha = 0.24f))
+                Text(
+                    text = if (switchDir >= 0) "→" else "←",
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold
                 )
             }
+            Text(
+                text = channelName,
+                color = Color.White,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "Loading…",
+                color = Color.White.copy(alpha = 0.85f),
+                fontSize = 10.sp
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlayerErrorOverlay(
+    errorText: String,
+    errorListLabel: String,
+    nextTargetName: String?,
+    countdownSec: Int?,
+    errorSkipSeconds: Int,
+    autoSkipCancelled: Boolean,
+    showStayHereButton: Boolean,
+    showSkipNowButton: Boolean,
+    accent: Color,
+    retryFocusRequester: FocusRequester,
+    onStayHere: () -> Unit,
+    onRetry: () -> Unit,
+    onSkipNext: () -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val safeErrorMax = errorSkipSeconds.coerceAtLeast(1).toFloat()
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color(0x99101016))
+            .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(14.dp))
+            .padding(24.dp)
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(text = errorText, color = CinemaText, fontSize = 14.sp)
+            if (countdownSec != null && !autoSkipCancelled && errorSkipSeconds > 0 && nextTargetName != null) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.width(300.dp)
+                ) {
+                    Text(
+                        text = "Next in $errorListLabel: $nextTargetName in ${countdownSec}s...",
+                        color = Color(0xFFFFB4B8),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(Color.White.copy(alpha = 0.22f))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .fillMaxWidth((countdownSec / safeErrorMax).coerceIn(0f, 1f))
+                                .background(accent)
+                        )
+                    }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (showStayHereButton && countdownSec != null && !autoSkipCancelled && nextTargetName != null) {
+                    TvActionButton(label = "Stay here (${countdownSec}s)", onClick = onStayHere)
+                }
+                TvActionButton(
+                    label = "Retry",
+                    primary = true,
+                    accent = accent,
+                    modifier = Modifier.focusRequester(retryFocusRequester),
+                    onClick = onRetry
+                )
+                if (showSkipNowButton) {
+                    TvActionButton(label = "Next in $errorListLabel", onClick = onSkipNext)
+                }
+                TvActionButton(label = "Close", onClick = onClose)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlayerBottomOverlay(
+    downStep: Int,
+    syncPanelOpen: Boolean,
+    currentChannel: IptvChannel,
+    currentSyncMs: Int,
+    syncStatusMsg: String?,
+    syncAutoFocus: FocusRequester,
+    firstControlFocus: FocusRequester,
+    isPlaying: Boolean,
+    isFav: Boolean,
+    epgProgress: Float?,
+    step1Meta: String,
+    activeMode: String,
+    stripTitle: String,
+    stripMeta: String,
+    windowedStripChannels: List<IptvChannel>,
+    windowStart: Int,
+    activeStripIdx: Int,
+    activeStripLastIndex: Int,
+    watchCounts: Map<String, Int>,
+    favoriteIds: Set<String>,
+    epgMap: Map<String, List<EpgProgram>>,
+    displayCategoryMap: Map<String, String>,
+    brandByChannelId: Map<String, String>,
+    stripRowState: androidx.compose.foundation.lazy.LazyListState,
+    safeStep2Mode: String,
+    safeStep3Mode: String,
+    safeStep4Mode: String,
+    accent: Color,
+    onAutoSyncReset: () -> Unit,
+    onAdjustSync: (Int) -> Unit,
+    onResetSync: () -> Unit,
+    onDoneSync: () -> Unit,
+    onTogglePlay: () -> Unit,
+    onToggleSyncPanel: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onHideChannel: () -> Unit,
+    onClose: () -> Unit,
+    onSelectStripChannel: (IptvChannel, Int) -> Unit,
+    onSelectStep: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(Color(0xD207070B))
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(Color.White.copy(alpha = 0.08f))
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (downStep == 1) {
+                if (syncPanelOpen) {
+                    PlayerSyncPanel(
+                        channelName = currentChannel.name,
+                        currentSyncMs = currentSyncMs,
+                        syncStatusMsg = syncStatusMsg,
+                        accent = accent,
+                        syncAutoFocus = syncAutoFocus,
+                        onAutoSyncReset = onAutoSyncReset,
+                        onAdjustSync = onAdjustSync,
+                        onResetSync = onResetSync,
+                        onDone = onDoneSync
+                    )
+                }
+
+                PlayerStep1MenuBar(
+                    channelName = currentChannel.name,
+                    metaText = step1Meta,
+                    isPlaying = isPlaying,
+                    isFav = isFav,
+                    syncPanelOpen = syncPanelOpen,
+                    currentSyncMs = currentSyncMs,
+                    epgProgress = epgProgress,
+                    accent = accent,
+                    firstControlFocus = firstControlFocus,
+                    onTogglePlay = onTogglePlay,
+                    onToggleSyncPanel = onToggleSyncPanel,
+                    onToggleFavorite = onToggleFavorite,
+                    onHideChannel = onHideChannel,
+                    onClose = onClose
+                )
+            }
+
+            if (downStep >= 2 && activeMode != "none") {
+                PlayerDynamicStripSection(
+                    title = stripTitle,
+                    meta = stripMeta,
+                    windowedStripChannels = windowedStripChannels,
+                    windowStart = windowStart,
+                    activeStripIdx = activeStripIdx,
+                    activeStripLastIndex = activeStripLastIndex,
+                    activeMode = activeMode,
+                    currentChannelId = currentChannel.id,
+                    watchCounts = watchCounts,
+                    favoriteIds = favoriteIds,
+                    epgMap = epgMap,
+                    displayCategoryMap = displayCategoryMap,
+                    brandByChannelId = brandByChannelId,
+                    stripRowState = stripRowState,
+                    accent = accent,
+                    onSelectChannel = onSelectStripChannel
+                )
+            }
+
+            PlayerStepIndicatorBar(
+                downStep = downStep,
+                step2Mode = safeStep2Mode,
+                step3Mode = safeStep3Mode,
+                step4Mode = safeStep4Mode,
+                accent = accent,
+                onSelectStep = { stepNum, _ -> onSelectStep(stepNum) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlayerSyncPanel(
+    channelName: String,
+    currentSyncMs: Int,
+    syncStatusMsg: String?,
+    accent: Color,
+    syncAutoFocus: FocusRequester,
+    onAutoSyncReset: () -> Unit,
+    onAdjustSync: (Int) -> Unit,
+    onResetSync: () -> Unit,
+    onDone: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0xD80D0D14))
+            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Audio / Video Sync · $channelName",
+                    color = CinemaText,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = syncStatusMsg ?: if (currentSyncMs < 0) {
+                        "Saved for this channel. On live streams without DVR, try Auto Sync or Audio +ms."
+                    } else {
+                        "This channel only · Audio too early: Audio +ms · Audio late: Video +ms"
+                    },
+                    color = CinemaMuted,
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(
+                        when {
+                            currentSyncMs > 0 -> Color(0x33F59E0B)
+                            currentSyncMs < 0 -> Color(0x3338BDF8)
+                            else -> Color.White.copy(alpha = 0.10f)
+                        }
+                    )
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = when {
+                        currentSyncMs == 0 -> "Synced (0ms)"
+                        currentSyncMs > 0 -> "Audio +${currentSyncMs}ms"
+                        else -> "Video +${kotlin.math.abs(currentSyncMs)}ms"
+                    },
+                    color = when {
+                        currentSyncMs > 0 -> Color(0xFFFCD34D)
+                        currentSyncMs < 0 -> Color(0xFF7DD3FC)
+                        else -> Color.White
+                    },
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .focusGroup(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            TvActionButton(
+                label = "Auto Sync",
+                primary = true,
+                accent = accent,
+                modifier = Modifier.focusRequester(syncAutoFocus),
+                onClick = onAutoSyncReset
+            )
+            TvActionButton(label = "Video +200ms", onClick = { onAdjustSync(-200) })
+            TvActionButton(label = "Video +50ms", onClick = { onAdjustSync(-50) })
+            TvActionButton(label = "Reset 0ms", onClick = onResetSync)
+            TvActionButton(label = "Audio +50ms", onClick = { onAdjustSync(50) })
+            TvActionButton(label = "Audio +200ms", onClick = { onAdjustSync(200) })
+            TvActionButton(label = "Done", onClick = onDone)
+        }
+    }
+}
+
+@Composable
+private fun PlayerStep1MenuBar(
+    channelName: String,
+    metaText: String,
+    isPlaying: Boolean,
+    isFav: Boolean,
+    syncPanelOpen: Boolean,
+    currentSyncMs: Int,
+    epgProgress: Float?,
+    accent: Color,
+    firstControlFocus: FocusRequester,
+    onTogglePlay: () -> Unit,
+    onToggleSyncPanel: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onHideChannel: () -> Unit,
+    onClose: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(
+                text = channelName,
+                color = CinemaText,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = metaText,
+                color = CinemaMuted,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Row(
+            modifier = Modifier
+                .horizontalScroll(rememberScrollState())
+                .focusGroup(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            TvActionButton(
+                label = if (isPlaying) "Pause" else "Play",
+                primary = true,
+                compact = true,
+                accent = accent,
+                onClick = onTogglePlay,
+                modifier = Modifier.focusRequester(firstControlFocus)
+            )
+            TvActionButton(
+                label = when {
+                    currentSyncMs == 0 -> "Sync"
+                    currentSyncMs > 0 -> "Aud +${currentSyncMs}ms"
+                    else -> "Vid +${kotlin.math.abs(currentSyncMs)}ms"
+                },
+                primary = syncPanelOpen || currentSyncMs != 0,
+                compact = true,
+                accent = accent,
+                onClick = onToggleSyncPanel
+            )
+            TvActionButton(
+                label = if (isFav) "Favorited" else "Favorite",
+                primary = isFav,
+                compact = true,
+                accent = Color(0xFFD97706),
+                iconTint = if (isFav) Color(0xFFFDE68A) else Color.White,
+                leadingIcon = { tint -> StarVectorIcon(filled = isFav, color = tint) },
+                onClick = onToggleFavorite
+            )
+            TvActionButton(
+                label = "Hide Channel",
+                compact = true,
+                leadingIcon = { tint -> EyeOffVectorIcon(color = tint) },
+                onClick = onHideChannel
+            )
+            TvActionButton(label = "Exit", compact = true, onClick = onClose)
+        }
+    }
+
+    if (epgProgress != null) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(3.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(Color.White.copy(alpha = 0.24f))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .fillMaxWidth(safeProgressFraction(epgProgress))
+                    .background(accent)
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlayerDynamicStripSection(
+    title: String,
+    meta: String,
+    windowedStripChannels: List<IptvChannel>,
+    windowStart: Int,
+    activeStripIdx: Int,
+    activeStripLastIndex: Int,
+    activeMode: String,
+    currentChannelId: String,
+    watchCounts: Map<String, Int>,
+    favoriteIds: Set<String>,
+    epgMap: Map<String, List<EpgProgram>>,
+    displayCategoryMap: Map<String, String>,
+    brandByChannelId: Map<String, String>,
+    stripRowState: androidx.compose.foundation.lazy.LazyListState,
+    accent: Color,
+    onSelectChannel: (IptvChannel, Int) -> Unit
+) {
+    StripHeader(title = title, meta = meta, accent = accent)
+
+    LazyRow(
+        state = stripRowState,
+        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .focusProperties { canFocus = false }
+    ) {
+        itemsIndexed(windowedStripChannels, key = { _, ch -> ch.id }) { localIdx, ch ->
+            val globalIdx = windowStart + localIdx
+            val isRunning = ch.id == currentChannelId
+            val badge = when (activeMode) {
+                "recent" -> if (isRunning) "PLAYING" else if (globalIdx < activeStripIdx) "LEFT" else "NEXT"
+                "frequent" -> {
+                    val cnt = watchCounts[ch.id] ?: 0
+                    if (isRunning) "PLAYING" else if (cnt > 0) "${cnt}x" else null
+                }
+                "favorite" -> if (isRunning) "PLAYING" else if (favoriteIds.contains(ch.id)) "★ FAV" else null
+                "category" -> when {
+                    isRunning -> "PLAYING"
+                    globalIdx == 0 -> "FIRST"
+                    globalIdx == activeStripLastIndex -> "LAST"
+                    else -> null
+                }
+                "all" -> if (isRunning) "PLAYING" else CatalogData.effectiveCategory(ch, displayCategoryMap, brandByChannelId)
+                else -> null
+            }
+            val chEpg = remember(ch.id, epgMap) { CatalogData.findEpgSnapshot(ch, epgMap) }
+            StripChannelCard(
+                channel = ch,
+                isRunning = isRunning,
+                badge = badge,
+                epg = chEpg,
+                accent = accent,
+                onClick = { onSelectChannel(ch, globalIdx) }
+            )
         }
     }
 }

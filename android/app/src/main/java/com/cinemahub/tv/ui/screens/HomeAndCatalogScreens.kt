@@ -81,6 +81,7 @@ fun HomeIptvScreen(
     scanProgress: ScanProgress,
     isLoadingInitial: Boolean = false,
     nowTick: Long,
+    entryFocusTick: Int = 0,
     showFavoritesRow: Boolean = true,
     showFrequentRow: Boolean = true,
     showRecentRow: Boolean = true,
@@ -153,6 +154,13 @@ fun HomeIptvScreen(
 
     LaunchedEffect(menuTarget) {
         onLockSidebarFocus(menuTarget != null)
+    }
+
+    LaunchedEffect(entryFocusTick) {
+        if (entryFocusTick > 0) {
+            androidx.compose.runtime.withFrameNanos { }
+            runCatching { voiceFallbackFocus.requestFocus() }
+        }
     }
 
     LaunchedEffect(scanProgress.active) {
@@ -389,7 +397,14 @@ fun HomeIptvScreen(
                         )
 
                         if (searchQuery.isNotEmpty()) {
-                            TvActionButton(label = "Clear", compact = true, onClick = { onSearchQueryChange("") })
+                            TvActionButton(
+                                label = "Clear",
+                                compact = true,
+                                onClick = {
+                                    onSearchQueryChange("")
+                                    runCatching { searchFocusRequester.requestFocus() }
+                                }
+                            )
                         }
                         TvActionButton(
                             label = "Voice",
@@ -517,7 +532,10 @@ fun HomeIptvScreen(
                         TvActionButton(
                             label = "Show All Home",
                             compact = true,
-                            onClick = onClearSidebarFilter
+                            onClick = {
+                                onClearSidebarFilter()
+                                runCatching { voiceFallbackFocus.requestFocus() }
+                            }
                         )
                     }
                 }
@@ -1009,6 +1027,7 @@ fun FavoritesIptvScreen(
     thumbnailSize: String,
     epgMap: Map<String, List<EpgProgram>>,
     nowTick: Long,
+    entryFocusTick: Int = 0,
     onLockSidebarFocus: (Boolean) -> Unit = {},
     onWatchChannel: (IptvChannel) -> Unit,
     onToggleFavorite: (String) -> Unit,
@@ -1071,6 +1090,17 @@ fun FavoritesIptvScreen(
     }
 
     val uniqueFavorites = remember(favoriteChannels) { favoriteChannels.distinctBy { it.id } }
+
+    LaunchedEffect(entryFocusTick) {
+        if (entryFocusTick > 0) {
+            androidx.compose.runtime.withFrameNanos { }
+            val firstId = uniqueFavorites.firstOrNull()?.id
+            val ok = firstId != null && (cardRequesters[firstId]?.let { runCatching { it.requestFocus() }.isSuccess } == true)
+            if (!ok) {
+                runCatching { emptyFallbackFocus.requestFocus() }
+            }
+        }
+    }
 
     Box(
         modifier = Modifier

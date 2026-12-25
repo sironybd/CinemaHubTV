@@ -12,6 +12,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,6 +41,7 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -57,7 +59,9 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
@@ -92,6 +96,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private const val MAX_SCAN_BATCH_SIZE = 500
 
 @Composable
 fun CinemaHubApp(
@@ -134,6 +140,8 @@ fun CinemaHubApp(
     var sidebarExpanded by remember { mutableStateOf(false) }
     var sidebarMoreOpen by remember { mutableStateOf(false) }
     var sidebarFocusGuard by remember { mutableStateOf(false) }
+    var sidebarFocusArmed by remember { mutableStateOf(false) }
+    var contentEntryFocusTick by remember { mutableIntStateOf(0) }
     var lastScanEndedAt by remember { mutableLongStateOf(0L) }
     var activeSidebarFilter by remember { mutableStateOf<Triple<String, String, String>?>(null) }
     var nowTick by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -240,7 +248,12 @@ fun CinemaHubApp(
         }
     }
 
-    fun startScan(targetScope: PlaylistScope, onlyIds: Set<String>? = null) {
+    fun startScan(
+        targetScope: PlaylistScope,
+        onlyIds: Set<String>? = null,
+        maxProbeCount: Int? = MAX_SCAN_BATCH_SIZE,
+        continueUntestedOnly: Boolean = false
+    ) {
         val existingJob = if (targetScope == PlaylistScope.INCOGNITO) incScanJob else stdScanJob
         existingJob?.cancel()
 
@@ -254,73 +267,107 @@ fun CinemaHubApp(
                 if (targetScope == PlaylistScope.INCOGNITO) incScanProgress = p else scanProgress = p
             }
 
-            setProg(ScanProgress(active = true, label = "Loading ${targets.size} playlist(s)...", checked = 0, total = targets.size))
-
-            val replacedIds = HashSet<String>()
-            val loadedList = ArrayList<IptvChannel>()
-            var updatedPls = sourcePls
-
-            for ((idx, pl) in targets.withIndex()) {
-                if (pl.sourceType == "file") {
-                    replacedIds.add(pl.id)
-                    loadedList.addAll(existingChs.filter { it.playlistId == pl.id })
-                } else {
-                    runCatching { serverClient.fetchAndParsePlaylist(pl) }
-                        .onSuccess { res ->
-                            replacedIds.add(pl.id)
-                            loadedList.addAll(res.channels)
-                            updatedPls = updatedPls.map { item ->
-                                if (item.id == pl.id) item.copy(
-                                    detectedEpgUrls = if (res.epgUrls.isNotEmpty()) res.epgUrls else item.detectedEpgUrls,
-                                    lastScannedAt = System.currentTimeMillis(),
-                                    lastError = null
-                                ) else item
-                            }
-                        }
-                        .onFailure { err ->
-                            // Keep existing channels (including favorites) untouched when a playlist server is unreachable
-                            updatedPls = updatedPls.map { item ->
-                                if (item.id == pl.id) item.copy(
-                                    lastScannedAt = System.currentTimeMillis(),
-                                    lastError = err.message ?: "Failed to load"
-                                ) else item
-                            }
-                        }
-                }
-                setProg(ScanProgress(active = true, label = "Loading playlists...", checked = idx + 1, total = targets.size))
-            }
-
             val activeFavs = if (targetScope == PlaylistScope.INCOGNITO) incFavoriteIds else favoriteIds
             val activeSnapshots = if (targetScope == PlaylistScope.INCOGNITO) incFavoriteSnapshots else favoriteSnapshots
-            val baseMerged = existingChs.filterNot { replacedIds.contains(it.playlistId) } + loadedList
-            val presentIds = baseMerged.mapTo(HashSet()) { it.id }
-            val preservedFavs = ArrayList<IptvChannel>()
-            for (favId in activeFavs) {
-                if (presentIds.contains(favId)) continue
-                val kept = existingChs.firstOrNull { it.id == favId } ?: activeSnapshots[favId]
-                if (kept != null) {
-                    preservedFavs.add(kept)
-                    presentIds.add(favId)
+            val recentSet = if (targetScope == PlaylistScope.INCOGNITO) emptySet() else recentIds.toHashSet()
+            var updatedPls = sourcePls
+            val targetIds = targets.mapTo(HashSet()) { it.id }
+            var merged: List<IptvChannel>
+            val probePoolIds: Set<String>
+
+            if (!continueUntestedOnly) {
+                setProg(ScanProgress(active = true, label = "Loading ${targets.size} playlist(s)...", checked = 0, total = targets.size))
+
+                val replacedIds = HashSet<String>()
+                val loadedList = ArrayList<IptvChannel>()
+
+                for ((idx, pl) in targets.withIndex()) {
+                    if (pl.sourceType == "file") {
+                        replacedIds.add(pl.id)
+                        loadedList.addAll(existingChs.filter { it.playlistId == pl.id })
+                    } else {
+                        runCatching { serverClient.fetchAndParsePlaylist(pl) }
+                            .onSuccess { res ->
+                                replacedIds.add(pl.id)
+                                loadedList.addAll(res.channels)
+                                updatedPls = updatedPls.map { item ->
+                                    if (item.id == pl.id) item.copy(
+                                        detectedEpgUrls = if (res.epgUrls.isNotEmpty()) res.epgUrls else item.detectedEpgUrls,
+                                        lastScannedAt = System.currentTimeMillis(),
+                                        lastError = null
+                                    ) else item
+                                }
+                            }
+                            .onFailure { err ->
+                                // Keep existing channels (including favorites) untouched when a playlist server is unreachable
+                                updatedPls = updatedPls.map { item ->
+                                    if (item.id == pl.id) item.copy(
+                                        lastScannedAt = System.currentTimeMillis(),
+                                        lastError = err.message ?: "Failed to load"
+                                    ) else item
+                                }
+                            }
+                    }
+                    setProg(ScanProgress(active = true, label = "Loading playlists...", checked = idx + 1, total = targets.size))
+                }
+
+                val baseMerged = existingChs.filterNot { replacedIds.contains(it.playlistId) } + loadedList
+                val presentIds = baseMerged.mapTo(HashSet()) { it.id }
+                val preservedFavs = ArrayList<IptvChannel>()
+                for (favId in activeFavs) {
+                    if (presentIds.contains(favId)) continue
+                    val kept = existingChs.firstOrNull { it.id == favId } ?: activeSnapshots[favId]
+                    if (kept != null) {
+                        preservedFavs.add(kept)
+                        presentIds.add(favId)
+                    }
+                }
+                merged = withContext(Dispatchers.Default) {
+                    CatalogData.dedupeChannels(baseMerged + preservedFavs, activeFavs).first
+                }
+                if (targetScope == PlaylistScope.INCOGNITO) {
+                    incChannels = merged
+                    incPlaylists = recomputeCounts(updatedPls, merged)
+                    prefsRepo.savePlaylists(PlaylistScope.INCOGNITO, incPlaylists)
+                } else {
+                    channels = merged
+                    playlists = recomputeCounts(updatedPls, merged)
+                    prefsRepo.savePlaylists(PlaylistScope.STANDARD, playlists)
+                }
+
+                // Start EPG fetch in background while probing streams
+                fetchEpgFor(targetScope, updatedPls)
+                probePoolIds = replacedIds
+            } else {
+                merged = existingChs
+                probePoolIds = targetIds
+            }
+
+            val rawCandidates = merged.filter { ch ->
+                probePoolIds.contains(ch.playlistId) && (!continueUntestedOnly || ch.status == ChannelStatus.UNTESTED)
+            }
+            val prioritizedCandidates = rawCandidates.sortedByDescending { ch ->
+                activeFavs.contains(ch.id) || recentSet.contains(ch.id)
+            }
+            val seenProbeUrls = HashSet<String>()
+            val uniqueCandidates = ArrayList<IptvChannel>(prioritizedCandidates.size)
+            for (ch in prioritizedCandidates) {
+                if (seenProbeUrls.add(ch.streamUrl)) {
+                    uniqueCandidates.add(ch)
                 }
             }
-            var merged = withContext(Dispatchers.Default) {
-                CatalogData.dedupeChannels(baseMerged + preservedFavs, activeFavs).first
-            }
-            if (targetScope == PlaylistScope.INCOGNITO) {
-                incChannels = merged
-                incPlaylists = recomputeCounts(updatedPls, merged)
-                prefsRepo.savePlaylists(PlaylistScope.INCOGNITO, incPlaylists)
+            val toProbe = if (maxProbeCount != null && maxProbeCount > 0) {
+                uniqueCandidates.take(maxProbeCount)
             } else {
-                channels = merged
-                playlists = recomputeCounts(updatedPls, merged)
-                prefsRepo.savePlaylists(PlaylistScope.STANDARD, playlists)
+                uniqueCandidates
+            }
+            val totalUnique = toProbe.size
+            val remainingAfterBatch = (uniqueCandidates.size - totalUnique).coerceAtLeast(0)
+            if (totalUnique == 0) {
+                setProg(ScanProgress())
+                return@launch
             }
 
-            // Start EPG fetch in background while probing streams
-            fetchEpgFor(targetScope, updatedPls)
-
-            val toProbe = merged.filter { replacedIds.contains(it.playlistId) }
-            val totalUnique = toProbe.map { it.streamUrl }.distinct().size
             var checked = 0
             var workingFound = 0
             var lastSavedWorking = 0
@@ -329,10 +376,15 @@ fun CinemaHubApp(
             var emittedFirst = false
             val results = HashMap<String, Pair<ChannelStatus, Pair<Long?, String?>>>()
 
-            setProg(ScanProgress(active = true, label = "Checking streams...", checked = 0, total = totalUnique))
+            val initLabel = if (remainingAfterBatch > 0) {
+                "Checking $totalUnique streams ($remainingAfterBatch more queued)..."
+            } else {
+                "Checking $totalUnique streams..."
+            }
+            setProg(ScanProgress(active = true, label = initLabel, checked = 0, total = totalUnique))
 
             try {
-                serverClient.probeChannelsBatch(toProbe, concurrency = 6) { res ->
+                serverClient.probeChannelsBatch(toProbe, concurrency = 16) { res ->
                     results[res.url] = res.status to (res.latencyMs to res.reason)
                     checked++
                     if (res.status == ChannelStatus.WORKING) workingFound++
@@ -368,10 +420,10 @@ fun CinemaHubApp(
                             Triple(u, rem, recomputeCounts(curPls, u))
                         }
                         merged = deduped
-                        val label = if (removed > 0) {
-                            "Checking streams… $workingFound working · $removed duplicates removed"
-                        } else {
-                            "Checking streams… $workingFound working"
+                        val label = buildString {
+                            append("Checking streams… $workingFound working")
+                            if (remainingAfterBatch > 0) append(" · $remainingAfterBatch queued")
+                            if (removed > 0) append(" · $removed duplicates removed")
                         }
                         val progNext = ScanProgress(
                             active = true,
@@ -689,7 +741,10 @@ fun CinemaHubApp(
         profile2Name = "Profile 2"
         profile2AutoDeleteDays = 0
         profile2LastUsedAt = 0L
-        if (nav == NavSection.INCOGNITO) nav = NavSection.HOME
+        if (nav == NavSection.INCOGNITO) {
+            nav = NavSection.HOME
+            contentEntryFocusTick++
+        }
         scope.launch { prefsRepo.deleteProfile2All() }
     }
 
@@ -1122,17 +1177,44 @@ fun CinemaHubApp(
         }
         out
     }
+    val enabledStdPlaylistIds = remember(playlists) {
+        playlists.filter { it.enabled }.mapTo(HashSet()) { it.id }
+    }
+    val enabledStdTotalCount = remember(visibleStandardChannels, enabledStdPlaylistIds) {
+        visibleStandardChannels.count { enabledStdPlaylistIds.contains(it.playlistId) }
+    }
+    val untestedStdCount = remember(visibleStandardChannels, enabledStdPlaylistIds) {
+        visibleStandardChannels.count {
+            enabledStdPlaylistIds.contains(it.playlistId) && it.status == ChannelStatus.UNTESTED
+        }
+    }
+    val enabledIncPlaylistIds = remember(incPlaylists) {
+        incPlaylists.filter { it.enabled }.mapTo(HashSet()) { it.id }
+    }
+    val enabledIncTotalCount = remember(incVisibleChannels, enabledIncPlaylistIds) {
+        incVisibleChannels.count { enabledIncPlaylistIds.contains(it.playlistId) }
+    }
+    val untestedIncCount = remember(incVisibleChannels, enabledIncPlaylistIds) {
+        incVisibleChannels.count {
+            enabledIncPlaylistIds.contains(it.playlistId) && it.status == ChannelStatus.UNTESTED
+        }
+    }
 
     LaunchedEffect(nav) {
         sidebarFocusGuard = false
+        sidebarFocusArmed = false
+        sidebarExpanded = false
+        sidebarMoreOpen = false
         CrashDiagnostics.recordAction("Nav=${nav.name}")
     }
 
     LaunchedEffect(activeWatch) {
         if (activeWatch == null) {
             sidebarFocusGuard = false
+            sidebarFocusArmed = false
             sidebarExpanded = false
             sidebarMoreOpen = false
+            contentEntryFocusTick++
             CrashDiagnostics.recordAction("Home/Menu active")
             latestCrashReport = CrashDiagnostics.loadLatestReport(context.filesDir)
         } else {
@@ -1203,17 +1285,20 @@ fun CinemaHubApp(
         )
     } else {
 
-    fun exitSidebarToContent(waitForLayout: Boolean) {
+    fun exitSidebarToContent(waitForLayout: Boolean, ensureContentFocus: Boolean = false) {
         sidebarMoreOpen = false
         sidebarExpanded = false
+        sidebarFocusArmed = false
+        if (ensureContentFocus) {
+            contentEntryFocusTick++
+        }
         if (waitForLayout) {
             scope.launch {
                 androidx.compose.runtime.withFrameNanos { }
                 androidx.compose.runtime.withFrameNanos { }
                 val moved = runCatching { focusManager.moveFocus(FocusDirection.Right) }.getOrDefault(false)
-                if (!moved) {
-                    delay(48)
-                    runCatching { focusManager.moveFocus(FocusDirection.Right) }
+                if (!moved && ensureContentFocus) {
+                    contentEntryFocusTick++
                 }
             }
         } else {
@@ -1221,8 +1306,37 @@ fun CinemaHubApp(
             if (!moved) {
                 scope.launch {
                     androidx.compose.runtime.withFrameNanos { }
-                    runCatching { focusManager.moveFocus(FocusDirection.Right) }
+                    val retryMoved = runCatching { focusManager.moveFocus(FocusDirection.Right) }.getOrDefault(false)
+                    if (!retryMoved) {
+                        contentEntryFocusTick++
+                    }
                 }
+            }
+        }
+    }
+
+    fun activeSidebarNavKey(): String = when {
+        nav == NavSection.HOME && activeSidebarFilter != null ->
+            "pin:${activeSidebarFilter!!.first}:${activeSidebarFilter!!.second}"
+        nav == NavSection.HOME -> "nav:home"
+        nav == NavSection.FAVORITES -> "nav:favorites"
+        nav == NavSection.PLAYLISTS -> "nav:playlists"
+        nav == NavSection.SEARCH -> "nav:search"
+        nav == NavSection.INCOGNITO -> "nav:profile2"
+        nav == NavSection.SETTINGS -> "nav:settings"
+    }
+
+    fun openSidebar() {
+        if (sidebarFocusGuard) return
+        val targetKey = activeSidebarNavKey()
+        focusedSidebarKey = targetKey
+        sidebarFocusArmed = true
+        sidebarExpanded = true
+        scope.launch {
+            androidx.compose.runtime.withFrameNanos { }
+            val ok = runCatching { sidebarRequesters[targetKey]?.requestFocus() }.getOrNull() != null
+            if (!ok) {
+                runCatching { sidebarRequesters["nav:home"]?.requestFocus() }
             }
         }
     }
@@ -1235,7 +1349,10 @@ fun CinemaHubApp(
             }
             nav == NavSection.HOME && activeSidebarFilter != null -> activeSidebarFilter = null
             nav == NavSection.HOME && searchQuery.isNotBlank() -> searchQuery = ""
-            nav != NavSection.HOME -> nav = NavSection.HOME
+            nav != NavSection.HOME -> {
+                nav = NavSection.HOME
+                contentEntryFocusTick++
+            }
             else -> {
                 val now = System.currentTimeMillis()
                 if (now - backExitPromptAt <= 2500L) {
@@ -1267,13 +1384,29 @@ fun CinemaHubApp(
             .fillMaxSize()
             .background(if (inIncognito) IncognitoCanvas else CinemaBlack)
     ) {
-        // Main content pane sits in a fixed 64dp-offset slot and clips cleanly so thumbnails never go behind the rail
+        // Main content pane sits in a fixed 64dp-offset slot; DPAD_LEFT only opens sidebar from true left edge
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(start = collapsedRailWidth)
                 .clipToBounds()
                 .focusGroup()
+                .onKeyEvent { keyEvent ->
+                    val native = keyEvent.nativeKeyEvent
+                    if (native.action == KeyEvent.ACTION_DOWN &&
+                        native.keyCode == KeyEvent.KEYCODE_DPAD_LEFT &&
+                        !sidebarExpanded &&
+                        !sidebarFocusGuard
+                    ) {
+                        val movedInsideContent = runCatching { focusManager.moveFocus(FocusDirection.Left) }.getOrDefault(false)
+                        if (!movedInsideContent) {
+                            openSidebar()
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                }
         ) {
             when (nav) {
                 NavSection.HOME -> HomeIptvScreen(
@@ -1294,6 +1427,7 @@ fun CinemaHubApp(
                     scanProgress = scanProgress,
                     isLoadingInitial = !bootLoaded,
                     nowTick = nowTick,
+                    entryFocusTick = if (nav == NavSection.HOME) contentEntryFocusTick else 0,
                     showFavoritesRow = showHomeFavorites,
                     showFrequentRow = showHomeFrequent,
                     showRecentRow = showHomeRecent,
@@ -1325,9 +1459,18 @@ fun CinemaHubApp(
                         scope.launch { prefsRepo.saveWatchCounts(PlaylistScope.STANDARD, next) }
                     },
                     onCancelScan = { cancelActiveScan(PlaylistScope.STANDARD) },
-                    onOpenFavorites = { nav = NavSection.FAVORITES },
-                    onOpenPlaylists = { nav = NavSection.PLAYLISTS },
-                    onOpenSettings = { nav = NavSection.SETTINGS },
+                    onOpenFavorites = {
+                        nav = NavSection.FAVORITES
+                        contentEntryFocusTick++
+                    },
+                    onOpenPlaylists = {
+                        nav = NavSection.PLAYLISTS
+                        contentEntryFocusTick++
+                    },
+                    onOpenSettings = {
+                        nav = NavSection.SETTINGS
+                        contentEntryFocusTick++
+                    },
                     onRescanAll = { startScan(PlaylistScope.STANDARD) }
                 )
 
@@ -1336,6 +1479,7 @@ fun CinemaHubApp(
                     thumbnailSize = thumbnailSize,
                     epgMap = epgMap,
                     nowTick = nowTick,
+                    entryFocusTick = if (nav == NavSection.FAVORITES) contentEntryFocusTick else 0,
                     onLockSidebarFocus = { sidebarFocusGuard = it },
                     onWatchChannel = { activeWatch = it to PlaylistScope.STANDARD },
                     onToggleFavorite = { toggleFav(PlaylistScope.STANDARD, it) },
@@ -1349,6 +1493,9 @@ fun CinemaHubApp(
                     hiddenChannels = hiddenChannels,
                     favoriteIds = favoriteIds,
                     scanProgress = scanProgress,
+                    untestedEnabledCount = untestedStdCount,
+                    enabledTotalCount = enabledStdTotalCount,
+                    entryFocusTick = if (nav == NavSection.PLAYLISTS) contentEntryFocusTick else 0,
                     onAddUrl = { name, url, epg -> handleAddUrl(PlaylistScope.STANDARD, name, url, epg) },
                     onPickFile = {
                         onPickPlaylistFile { files ->
@@ -1380,8 +1527,16 @@ fun CinemaHubApp(
                             prefsRepo.saveCachedChannels(PlaylistScope.STANDARD, chSnap, favSnap)
                         }
                     },
-                    onScanAll = { startScan(PlaylistScope.STANDARD) },
-                    onScanOne = { startScan(PlaylistScope.STANDARD, onlyIds = setOf(it)) },
+                    onScanAll = { startScan(PlaylistScope.STANDARD, maxProbeCount = MAX_SCAN_BATCH_SIZE, continueUntestedOnly = false) },
+                    onContinueNext500 = { startScan(PlaylistScope.STANDARD, maxProbeCount = MAX_SCAN_BATCH_SIZE, continueUntestedOnly = true) },
+                    onScanAllRemaining = {
+                        if (untestedStdCount > 0) {
+                            startScan(PlaylistScope.STANDARD, maxProbeCount = null, continueUntestedOnly = true)
+                        } else {
+                            startScan(PlaylistScope.STANDARD, maxProbeCount = null, continueUntestedOnly = false)
+                        }
+                    },
+                    onScanOne = { startScan(PlaylistScope.STANDARD, onlyIds = setOf(it), maxProbeCount = MAX_SCAN_BATCH_SIZE, continueUntestedOnly = false) },
                     onCancelScan = { cancelActiveScan(PlaylistScope.STANDARD) },
                     onRetestChannel = { ch ->
                         scope.launch {
@@ -1395,7 +1550,8 @@ fun CinemaHubApp(
                     },
                     onWatchChannel = { activeWatch = it to PlaylistScope.STANDARD },
                     onToggleFavorite = { toggleFav(PlaylistScope.STANDARD, it) },
-                    onUnhideChannel = { unhideChannel(PlaylistScope.STANDARD, it) }
+                    onUnhideChannel = { unhideChannel(PlaylistScope.STANDARD, it) },
+                    onLockSidebarFocus = { sidebarFocusGuard = it }
                 )
 
                 NavSection.SEARCH -> SearchIptvScreen(
@@ -1405,6 +1561,7 @@ fun CinemaHubApp(
                     thumbnailSize = thumbnailSize,
                     epgMap = epgMap,
                     nowTick = nowTick,
+                    entryFocusTick = if (nav == NavSection.SEARCH) contentEntryFocusTick else 0,
                     onQueryChange = { searchQuery = it },
                     onVoiceSearch = {
                         onVoiceSearch { spoken -> searchQuery = spoken }
@@ -1426,6 +1583,8 @@ fun CinemaHubApp(
                     thumbnailSize = thumbnailSize,
                     epgMap = incEpgMap,
                     scanProgress = incScanProgress,
+                    untestedEnabledCount = untestedIncCount,
+                    enabledTotalCount = enabledIncTotalCount,
                     nowTick = nowTick,
                     pinSet = !incPinHash.isNullOrBlank(),
                     unlocked = incUnlocked,
@@ -1448,6 +1607,7 @@ fun CinemaHubApp(
                     onExit = {
                         incUnlocked = false
                         nav = NavSection.HOME
+                        contentEntryFocusTick++
                     },
                     onClearAll = {
                         incPlaylists = emptyList()
@@ -1503,8 +1663,16 @@ fun CinemaHubApp(
                             prefsRepo.saveCachedChannels(PlaylistScope.INCOGNITO, chSnap, favSnap)
                         }
                     },
-                    onScanAll = { startScan(PlaylistScope.INCOGNITO) },
-                    onScanOne = { startScan(PlaylistScope.INCOGNITO, onlyIds = setOf(it)) },
+                    onScanAll = { startScan(PlaylistScope.INCOGNITO, maxProbeCount = MAX_SCAN_BATCH_SIZE, continueUntestedOnly = false) },
+                    onContinueNext500 = { startScan(PlaylistScope.INCOGNITO, maxProbeCount = MAX_SCAN_BATCH_SIZE, continueUntestedOnly = true) },
+                    onScanAllRemaining = {
+                        if (untestedIncCount > 0) {
+                            startScan(PlaylistScope.INCOGNITO, maxProbeCount = null, continueUntestedOnly = true)
+                        } else {
+                            startScan(PlaylistScope.INCOGNITO, maxProbeCount = null, continueUntestedOnly = false)
+                        }
+                    },
+                    onScanOne = { startScan(PlaylistScope.INCOGNITO, onlyIds = setOf(it), maxProbeCount = MAX_SCAN_BATCH_SIZE, continueUntestedOnly = false) },
                     onCancelScan = { cancelActiveScan(PlaylistScope.INCOGNITO) },
                     onRetestChannel = { ch ->
                         scope.launch {
@@ -2003,6 +2171,7 @@ fun CinemaHubApp(
                     onOpenProfile2 = {
                         touchProfile2Used()
                         nav = NavSection.INCOGNITO
+                        contentEntryFocusTick++
                     },
                     onSetProfile2AutoDeleteDays = { days ->
                         profile2AutoDeleteDays = days
@@ -2024,7 +2193,8 @@ fun CinemaHubApp(
                         onClearCrashReport()
                         latestCrashReport = null
                         showCrashDialog = false
-                    }
+                    },
+                    entryFocusTick = if (nav == NavSection.SETTINGS) contentEntryFocusTick else 0
                 )
             }
         }
@@ -2044,8 +2214,7 @@ fun CinemaHubApp(
                     .focusProperties { canFocus = false }
                     .background(Color.Black.copy(alpha = scrimAlpha))
                     .clickable(enabled = sidebarExpanded) {
-                        sidebarExpanded = false
-                        focusManager.moveFocus(FocusDirection.Right)
+                        exitSidebarToContent(waitForLayout = false)
                     }
             )
         }
@@ -2077,6 +2246,7 @@ fun CinemaHubApp(
             return Modifier
                 .focusRequester(sidebarReq(entryKey))
                 .focusProperties {
+                    canFocus = !sidebarFocusGuard && (sidebarFocusArmed || sidebarExpanded)
                     if (prevReq != null) up = prevReq
                     if (nextReq != null) down = nextReq
                 }
@@ -2087,7 +2257,7 @@ fun CinemaHubApp(
                 }
         }
 
-        // YouTube TV-style overlay left rail: fixed row geometry + deterministic vertical D-pad chain
+        // YouTube TV-style overlay left rail: strict opt-in focus so content updates/removals never activate it
         Box(
             modifier = Modifier
                 .align(Alignment.CenterStart)
@@ -2096,15 +2266,27 @@ fun CinemaHubApp(
                 .zIndex(20f)
                 .clipToBounds()
                 .background(if (inIncognito) Color(0xFF0E0E17) else CinemaRail)
-                .focusProperties { canFocus = !sidebarFocusGuard }
+                .pointerInput(sidebarExpanded, sidebarFocusGuard) {
+                    detectTapGestures {
+                        if (!sidebarExpanded && !sidebarFocusGuard) {
+                            openSidebar()
+                        }
+                    }
+                }
+                .focusProperties { canFocus = !sidebarFocusGuard && (sidebarFocusArmed || sidebarExpanded) }
                 .focusGroup()
                 .onFocusChanged {
-                    if (it.hasFocus && lastScanEndedAt > 0L && (System.currentTimeMillis() - lastScanEndedAt) < 450L) {
-                        exitSidebarToContent(waitForLayout = false)
-                        return@onFocusChanged
+                    if (it.hasFocus) {
+                        if (!sidebarFocusArmed || sidebarFocusGuard || (lastScanEndedAt > 0L && (System.currentTimeMillis() - lastScanEndedAt) < 450L)) {
+                            exitSidebarToContent(waitForLayout = false)
+                            return@onFocusChanged
+                        }
+                        sidebarExpanded = true
+                    } else {
+                        sidebarExpanded = false
+                        sidebarMoreOpen = false
+                        sidebarFocusArmed = false
                     }
-                    sidebarExpanded = it.hasFocus
-                    if (!it.hasFocus) sidebarMoreOpen = false
                 }
                 .onPreviewKeyEvent { keyEvent ->
                     val native = keyEvent.nativeKeyEvent
@@ -2208,7 +2390,7 @@ fun CinemaHubApp(
                 ) {
                     activeSidebarFilter = null
                     nav = NavSection.HOME
-                    exitSidebarToContent(waitForLayout = true)
+                    exitSidebarToContent(waitForLayout = true, ensureContentFocus = true)
                 }
                 SidebarNavItem(
                     label = "Favorites",
@@ -2218,7 +2400,7 @@ fun CinemaHubApp(
                     modifier = sidebarItemMod("nav:favorites")
                 ) {
                     nav = NavSection.FAVORITES
-                    exitSidebarToContent(waitForLayout = true)
+                    exitSidebarToContent(waitForLayout = true, ensureContentFocus = true)
                 }
                 SidebarNavItem(
                     label = "Playlists",
@@ -2228,7 +2410,7 @@ fun CinemaHubApp(
                     modifier = sidebarItemMod("nav:playlists")
                 ) {
                     nav = NavSection.PLAYLISTS
-                    exitSidebarToContent(waitForLayout = true)
+                    exitSidebarToContent(waitForLayout = true, ensureContentFocus = true)
                 }
                 SidebarNavItem(
                     label = "Search",
@@ -2238,7 +2420,7 @@ fun CinemaHubApp(
                     modifier = sidebarItemMod("nav:search")
                 ) {
                     nav = NavSection.SEARCH
-                    exitSidebarToContent(waitForLayout = true)
+                    exitSidebarToContent(waitForLayout = true, ensureContentFocus = true)
                 }
 
                 if (pinnedSidebarItems.isNotEmpty()) {
@@ -2262,7 +2444,7 @@ fun CinemaHubApp(
                             onClick = {
                                 activeSidebarFilter = Triple(type, key, label)
                                 nav = NavSection.HOME
-                                exitSidebarToContent(waitForLayout = true)
+                                exitSidebarToContent(waitForLayout = true, ensureContentFocus = true)
                             }
                         )
                     }
@@ -2304,7 +2486,7 @@ fun CinemaHubApp(
                                     onClick = {
                                         activeSidebarFilter = Triple(type, key, label)
                                         nav = NavSection.HOME
-                                        exitSidebarToContent(waitForLayout = true)
+                                        exitSidebarToContent(waitForLayout = true, ensureContentFocus = true)
                                     }
                                 )
                             }
@@ -2331,7 +2513,7 @@ fun CinemaHubApp(
                     ) {
                         touchProfile2Used()
                         nav = NavSection.INCOGNITO
-                        exitSidebarToContent(waitForLayout = true)
+                        exitSidebarToContent(waitForLayout = true, ensureContentFocus = true)
                     }
                 }
 
@@ -2343,7 +2525,7 @@ fun CinemaHubApp(
                     modifier = sidebarItemMod("nav:settings")
                 ) {
                     nav = NavSection.SETTINGS
-                    exitSidebarToContent(waitForLayout = true)
+                    exitSidebarToContent(waitForLayout = true, ensureContentFocus = true)
                 }
             }
 
