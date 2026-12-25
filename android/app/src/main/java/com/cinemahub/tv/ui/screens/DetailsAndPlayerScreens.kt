@@ -2,7 +2,7 @@ package com.cinemahub.tv.ui.screens
 
 import android.content.Context
 import android.view.KeyEvent
-import android.view.ViewGroup
+import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -91,6 +91,7 @@ import com.cinemahub.tv.data.IptvChannel
 import com.cinemahub.tv.ui.theme.CinemaMuted
 import com.cinemahub.tv.ui.theme.CinemaRed
 import com.cinemahub.tv.ui.theme.CinemaText
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.nio.ByteBuffer
@@ -348,22 +349,22 @@ fun IptvPlayerScreen(
     }
 
     fun createExoPlayer(audioDelayProcessor: ChannelAudioDelayProcessor?): ExoPlayer? {
-        val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(
-                3_500,   // minBufferMs
-                12_000,  // maxBufferMs (lean footprint for 2 GB RAM Android TV boxes)
-                1_200,   // bufferForPlaybackMs
-                2_200    // bufferForPlaybackAfterRebufferMs
-            )
-            .setTargetBufferBytes(10 * 1024 * 1024)
-            .setPrioritizeTimeOverSizeThresholds(false)
-            .build()
-        val audioAttributes = AudioAttributes.Builder()
-            .setUsage(C.USAGE_MEDIA)
-            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
-            .build()
-
         return runCatching {
+            val loadControl = DefaultLoadControl.Builder()
+                .setBufferDurationsMs(
+                    3_500,   // minBufferMs
+                    12_000,  // maxBufferMs (lean footprint for 2 GB RAM Android TV boxes)
+                    1_200,   // bufferForPlaybackMs
+                    2_200    // bufferForPlaybackAfterRebufferMs
+                )
+                .setTargetBufferBytes(10 * 1024 * 1024)
+                .setPrioritizeTimeOverSizeThresholds(false)
+                .build()
+            val audioAttributes = AudioAttributes.Builder()
+                .setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                .build()
+
             val renderersFactory = if (audioDelayProcessor != null) {
                 object : DefaultRenderersFactory(context) {
                     override fun buildAudioSink(
@@ -395,28 +396,29 @@ fun IptvPlayerScreen(
                 .setHandleAudioBecomingNoisy(true)
                 .build()
         }.recoverCatching {
-            ExoPlayer.Builder(context)
-                .setLoadControl(loadControl)
-                .setAudioAttributes(audioAttributes, true)
-                .setHandleAudioBecomingNoisy(true)
-                .build()
+            ExoPlayer.Builder(context).build()
         }.getOrNull()
     }
 
     fun buildMediaSource(channel: IptvChannel): MediaSource? = runCatching {
+        val cleanUrl = channel.streamUrl.trim()
+        if (cleanUrl.isBlank()) return null
         val headers = HashMap<String, String>()
-        if (!channel.httpReferrer.isNullOrBlank()) {
-            headers["Referer"] = channel.httpReferrer
+        val cleanRef = channel.httpReferrer?.replace("\r", "")?.replace("\n", "")?.trim()
+        if (!cleanRef.isNullOrBlank()) {
+            headers["Referer"] = cleanRef
         }
+        val cleanUa = channel.userAgent?.replace("\r", "")?.replace("\n", "")?.trim()
+            ?.takeIf { it.isNotBlank() } ?: "IPTV/2.2 (Android TV)"
         val httpFactory = DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(8_000)
             .setReadTimeoutMs(10_000)
-            .setUserAgent(channel.userAgent ?: "IPTV/2.2 (Android TV)")
+            .setUserAgent(cleanUa)
         if (headers.isNotEmpty()) {
             httpFactory.setDefaultRequestProperties(headers)
         }
-        DefaultMediaSourceFactory(httpFactory).createMediaSource(MediaItem.fromUri(channel.streamUrl))
+        DefaultMediaSourceFactory(httpFactory).createMediaSource(MediaItem.fromUri(cleanUrl))
     }.getOrNull()
 
     fun releasePlayerSafely(player: ExoPlayer?, listener: Player.Listener? = null) {
@@ -429,21 +431,8 @@ fun IptvPlayerScreen(
     }
 
     val playerHolder = remember { PlayerHolder() }
-    var activePlayer by remember {
-        val initDelayMs = (syncOffsets[initialChannel.id] ?: 0).coerceIn(0, 2000)
-        val initProcessor = if (initDelayMs > 0) {
-            ChannelAudioDelayProcessor().apply { setDelayMs(initDelayMs) }
-        } else {
-            null
-        }
-        val created = createExoPlayer(initProcessor)?.apply {
-            playWhenReady = true
-        }
-        playerHolder.active = created
-        playerHolder.activeAudioDelay = if (created != null) initProcessor else null
-        playerHolder.activeUsesCustomAudioSink = created != null && initProcessor != null
-        mutableStateOf<ExoPlayer?>(created)
-    }
+    var activePlayer by remember { mutableStateOf<ExoPlayer?>(null) }
+    var transitionJob by remember { mutableStateOf<Job?>(null) }
 
     fun ensurePlayerForDelay(delayMs: Int): ExoPlayer? {
         val clamped = delayMs.coerceIn(0, 2000)
@@ -717,7 +706,8 @@ fun IptvPlayerScreen(
         showToastIfHidden: Boolean,
         updateTapeFromJump: Boolean,
         sourceMode: String = lastSourceMode,
-        sourceCategory: String = lastSourceCategory
+        sourceCategory: String = lastSourceCategory,
+        deferParentNotify: Boolean = false
     ) {
         val previousId = currentChannel.id
         currentChannel = channel
@@ -736,7 +726,14 @@ fun IptvPlayerScreen(
         errorSkipCountdown = null
         autoSkipCancelled = false
         downStep = keepStep
-        onChannelChanged(channel)
+        if (deferParentNotify) {
+            scope.launch {
+                delay(250L)
+                onChannelChanged(channel)
+            }
+        } else {
+            onChannelChanged(channel)
+        }
 
         if (!updateTapeFromJump) {
             val tapeIdx = sessionTape.indexOf(channel.id)
@@ -781,10 +778,19 @@ fun IptvPlayerScreen(
         showToastIfHidden: Boolean = false,
         updateTapeFromJump: Boolean = true,
         sourceMode: String = if (keepStep >= 2 && activeMode != "none") activeMode else lastSourceMode,
-        sourceCategory: String = stripCategory
+        sourceCategory: String = stripCategory,
+        deferParentNotify: Boolean = false
     ) {
         isBuffering = true
-        applyChannelMetadata(channel, keepStep, showToastIfHidden, updateTapeFromJump, sourceMode, sourceCategory)
+        applyChannelMetadata(
+            channel,
+            keepStep,
+            showToastIfHidden,
+            updateTapeFromJump,
+            sourceMode,
+            sourceCategory,
+            deferParentNotify = deferParentNotify
+        )
         val targetDelayMs = (syncOffsets[channel.id] ?: 0).coerceIn(0, 2000)
         val player = ensurePlayerForDelay(targetDelayMs)
         if (player == null) {
@@ -805,8 +811,10 @@ fun IptvPlayerScreen(
         }
 
         val prepared = runCatching {
-            player.stop()
-            player.clearMediaItems()
+            if (player.playbackState != Player.STATE_IDLE || player.mediaItemCount > 0) {
+                player.stop()
+                player.clearMediaItems()
+            }
             player.setMediaSource(source)
             player.prepare()
             player.volume = 1f
@@ -1007,13 +1015,16 @@ fun IptvPlayerScreen(
     }
 
     LaunchedEffect(initialChannel.id) {
+        withFrameNanos { }
+        runCatching { rootFocus.requestFocus() }
         playDirect(
             initialChannel,
             keepStep = 0,
             showToastIfHidden = true,
             updateTapeFromJump = false,
             sourceMode = "all",
-            sourceCategory = CatalogData.effectiveCategory(initialChannel, displayCategoryMap, brandByChannelId)
+            sourceCategory = CatalogData.effectiveCategory(initialChannel, displayCategoryMap, brandByChannelId),
+            deferParentNotify = true
         )
     }
 
@@ -1064,15 +1075,17 @@ fun IptvPlayerScreen(
         }
     }
 
-    // Move focus to rootFocus BEFORE unmounting Step 1 buttons so Compose never detaches a currently focused node
+    // Move focus to rootFocus BEFORE unmounting Step 1 buttons and serialize rapid presses so transitions never race
     fun transitionStep(nextStep: Int) {
+        transitionJob?.cancel()
+        transitionJob = null
         if (nextStep == downStep) return
         if (modeForStep(nextStep) == "category") {
             stripCategory = CatalogData.effectiveCategory(currentChannel, displayCategoryMap, brandByChannelId)
         }
         if (downStep == 1 && nextStep != 1) {
             syncPanelOpen = false
-            scope.launch {
+            transitionJob = scope.launch {
                 runCatching { rootFocus.requestFocus() }
                 withFrameNanos { }
                 downStep = nextStep
@@ -1080,14 +1093,6 @@ fun IptvPlayerScreen(
         } else {
             downStep = nextStep
         }
-    }
-
-    // Keep root focus active on launch so the first Down/Left/Right key press always works immediately
-    LaunchedEffect(Unit) {
-        withFrameNanos { }
-        runCatching { rootFocus.requestFocus() }
-        delay(80)
-        if (downStep != 1) runCatching { rootFocus.requestFocus() }
     }
 
     // Ensure downStep stays within currently enabled steps if Settings changed
@@ -1098,7 +1103,7 @@ fun IptvPlayerScreen(
         }
     }
 
-    // Safe deferred focus management across steps (never called synchronously inside onPreviewKeyEvent)
+    // Safe deferred focus management across steps (consolidated so initial launch and step shifts never race)
     LaunchedEffect(downStep) {
         withFrameNanos { }
         withFrameNanos { }
@@ -1107,6 +1112,22 @@ fun IptvPlayerScreen(
             runCatching { firstControlFocus.requestFocus() }
         } else {
             runCatching { rootFocus.requestFocus() }
+        }
+    }
+
+    // Guard Android system Back press inside fullscreen player even if focus is temporarily shifting
+    BackHandler {
+        when {
+            syncPanelOpen -> {
+                syncPanelOpen = false
+                interactionTick++
+                scope.launch {
+                    withFrameNanos { }
+                    runCatching { firstControlFocus.requestFocus() }
+                }
+            }
+            downStep > 0 -> transitionStep(0)
+            else -> onClose()
         }
     }
 
@@ -1205,8 +1226,6 @@ fun IptvPlayerScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .focusRequester(rootFocus)
-            .focusable()
             .onPreviewKeyEvent { keyEvent ->
                 val native = keyEvent.nativeKeyEvent
                 val code = native.keyCode
@@ -1330,8 +1349,10 @@ fun IptvPlayerScreen(
                     else -> false
                 }
             }
+            .focusRequester(rootFocus)
+            .focusable()
     ) {
-        // Video surface binds to the single active ExoPlayer and blocks View-level D-pad focus stealing
+        // Video surface binds to the single active ExoPlayer and blocks Compose/View D-pad focus stealing
         AndroidView(
             factory = { ctx ->
                 PlayerView(ctx).apply {
@@ -1341,7 +1362,6 @@ fun IptvPlayerScreen(
                     setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
                     isFocusable = false
                     isFocusableInTouchMode = false
-                    descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
                     playerHolder.playerView = this
                 }
             },
@@ -1351,7 +1371,9 @@ fun IptvPlayerScreen(
                     view.player = activePlayer
                 }
             },
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier
+                .fillMaxSize()
+                .focusProperties { canFocus = false }
         )
 
         // Minimal corner channel toast when zapping in full screen (no alpha transition over SurfaceView)

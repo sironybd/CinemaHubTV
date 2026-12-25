@@ -1117,6 +1117,18 @@ fun CinemaHubApp(
         out
     }
 
+    LaunchedEffect(nav) {
+        sidebarFocusGuard = false
+    }
+
+    LaunchedEffect(activeWatch) {
+        if (activeWatch == null) {
+            sidebarFocusGuard = false
+            sidebarExpanded = false
+            sidebarMoreOpen = false
+        }
+    }
+
     val watchTarget = activeWatch
     if (watchTarget != null) {
         val (ch, wScope) = watchTarget
@@ -1147,12 +1159,12 @@ fun CinemaHubApp(
                     val next = HashMap(incChannelSyncOffsets)
                     if (clamped == 0) next.remove(chId) else next[chId] = clamped
                     incChannelSyncOffsets = next
-                    scope.launch { runCatching { prefsRepo.saveChannelSyncOffsets(PlaylistScope.INCOGNITO, next) } }
+                    scope.launch(Dispatchers.IO) { runCatching { prefsRepo.saveChannelSyncOffsets(PlaylistScope.INCOGNITO, next) } }
                 } else {
                     val next = HashMap(channelSyncOffsets)
                     if (clamped == 0) next.remove(chId) else next[chId] = clamped
                     channelSyncOffsets = next
-                    scope.launch { runCatching { prefsRepo.saveChannelSyncOffsets(PlaylistScope.STANDARD, next) } }
+                    scope.launch(Dispatchers.IO) { runCatching { prefsRepo.saveChannelSyncOffsets(PlaylistScope.STANDARD, next) } }
                 }
             },
             incognito = wScope == PlaylistScope.INCOGNITO,
@@ -1165,7 +1177,7 @@ fun CinemaHubApp(
                     val updatedCounts = HashMap(watchCounts)
                     updatedCounts[next.id] = (updatedCounts[next.id] ?: 0) + 1
                     watchCounts = updatedCounts
-                    scope.launch {
+                    scope.launch(Dispatchers.IO) {
                         runCatching { prefsRepo.saveRecent(PlaylistScope.STANDARD, updatedRecent) }
                         runCatching { prefsRepo.saveWatchCounts(PlaylistScope.STANDARD, updatedCounts) }
                     }
@@ -1173,25 +1185,12 @@ fun CinemaHubApp(
                     val updatedCounts = HashMap(incWatchCounts)
                     updatedCounts[next.id] = (updatedCounts[next.id] ?: 0) + 1
                     incWatchCounts = updatedCounts
-                    scope.launch { runCatching { prefsRepo.saveWatchCounts(PlaylistScope.INCOGNITO, updatedCounts) } }
+                    scope.launch(Dispatchers.IO) { runCatching { prefsRepo.saveWatchCounts(PlaylistScope.INCOGNITO, updatedCounts) } }
                 }
             },
             onClose = { activeWatch = null }
         )
-        return
-    }
-
-    LaunchedEffect(nav) {
-        sidebarFocusGuard = false
-    }
-
-    LaunchedEffect(activeWatch) {
-        if (activeWatch == null) {
-            sidebarFocusGuard = false
-            sidebarExpanded = false
-            sidebarMoreOpen = false
-        }
-    }
+    } else {
 
     fun exitSidebarToContent(waitForLayout: Boolean) {
         sidebarMoreOpen = false
@@ -2359,6 +2358,7 @@ fun CinemaHubApp(
                 )
             }
         }
+    }
     }
 }
 
