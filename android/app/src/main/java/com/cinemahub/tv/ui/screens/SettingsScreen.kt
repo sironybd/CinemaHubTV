@@ -97,15 +97,21 @@ fun SettingsScreen(
     sidebarBrandGroups: List<CatalogData.BrandGroup> = brandGroups,
     sidebarCategories: List<Pair<String, Int>> = availableCategories,
     playlistsCount: Int = 0,
+    channelsCount: Int = 0,
+    scannedChannelsCount: Int = 0,
     workingChannelsCount: Int = 0,
     hiddenChannelsCount: Int,
     favoriteChannelsCount: Int = 0,
+    backupFolderLabel: String = "Downloads (Default)",
+    backupFolderPath: String = "/storage/emulated/0/Download",
+    backupFolderSurvivesUninstall: Boolean = true,
     backupStatusMsg: String? = null,
     backupErrorMsg: String? = null,
     profile2Enabled: Boolean,
     profile2Name: String,
     profile2AutoDeleteDays: Int,
     profile2PlaylistsCount: Int = 0,
+    profile2ChannelsCount: Int = 0,
     profile2FavoritesCount: Int = 0,
     onSelectScanMode: (String) -> Unit,
     onSetScanIntervalDays: (Int) -> Unit,
@@ -134,6 +140,7 @@ fun SettingsScreen(
     onToggleSidebarPinned: (String) -> Unit = {},
     onClearSidebarPinned: () -> Unit = {},
     onRestoreAllHidden: () -> Unit,
+    onChooseBackupFolder: () -> Unit = {},
     onExportBackup: () -> Unit = {},
     onImportBackup: () -> Unit = {},
     onCreateProfile2: (String) -> Unit,
@@ -1129,7 +1136,7 @@ fun SettingsScreen(
                 }
             }
 
-            // Backup & Restore Full App Data
+            // Backup & Restore Full App Data (100% in-app, zero file manager required)
             SettingCard {
                 Text(
                     text = "Backup & Restore Data",
@@ -1138,20 +1145,74 @@ fun SettingsScreen(
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    text = "Save playlists, working channels, favorites, hidden list, settings, and 2nd profile data into one file (`iptv-data-backup-...`) for smooth recovery after reset.",
+                    text = "Saves directly to your TV Downloads folder by default (survives app uninstall). Includes all main & 2nd profile playlists, full scan lists, favorites, hidden items, history, sync offsets, and settings. No external file manager app needed.",
                     color = CinemaMuted,
                     fontSize = 12.sp,
                     modifier = Modifier.fillMaxWidth()
                 )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFF1D1D26))
+                        .border(1.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = "Save location: $backupFolderLabel",
+                            color = CinemaText,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = backupFolderPath,
+                            color = CinemaMuted,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (backupFolderSurvivesUninstall) Color(0xFF15803D) else Color(0xFFB45309))
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = if (backupFolderSurvivesUninstall) "SAFE" else "TEMP",
+                            color = Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
                 SettingDivider()
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    SummaryMetric(label = "Playlists", value = "$playlistsCount", modifier = Modifier.weight(1f))
+                    SummaryMetric(label = "Main Playlists", value = "$playlistsCount", modifier = Modifier.weight(1f))
+                    SummaryMetric(
+                        label = "Scanned / Working",
+                        value = "$scannedChannelsCount / $workingChannelsCount",
+                        modifier = Modifier.weight(1f)
+                    )
                     SummaryMetric(label = "Favorites", value = "$favoriteChannelsCount", modifier = Modifier.weight(1f))
                     SummaryMetric(label = "Hidden", value = "$hiddenChannelsCount", modifier = Modifier.weight(1f))
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    SummaryMetric(label = "Main Channels", value = "$channelsCount", modifier = Modifier.weight(1f))
                     SummaryMetric(label = "2nd Profile", value = if (profile2Enabled) profile2Name else "Off", modifier = Modifier.weight(1f))
+                    SummaryMetric(label = "P2 Playlists", value = "$profile2PlaylistsCount", modifier = Modifier.weight(1f))
+                    SummaryMetric(label = "P2 Channels / Fav", value = "$profile2ChannelsCount / $profile2FavoritesCount", modifier = Modifier.weight(1f))
                 }
                 SettingDivider()
                 FlowRow(
@@ -1166,7 +1227,12 @@ fun SettingsScreen(
                         onClick = onExportBackup
                     )
                     TvActionButton(
-                        label = "Import Data",
+                        label = "Choose Folder",
+                        compact = true,
+                        onClick = onChooseBackupFolder
+                    )
+                    TvActionButton(
+                        label = "Restore Backup",
                         compact = true,
                         onClick = onImportBackup
                     )
@@ -1461,10 +1527,10 @@ private fun SettingCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(16.dp))
             .background(CinemaSurface)
-            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
-            .padding(16.dp),
+            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
+            .padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         content()
@@ -1482,10 +1548,10 @@ private fun SettingRowCard(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(16.dp))
             .background(CinemaSurface)
-            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
-            .padding(16.dp),
+            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
+            .padding(18.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1606,12 +1672,12 @@ private fun FixedSettingTile(
                 scaleX = scale
                 scaleY = scale
             }
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(bg)
-            .border(1.dp, borderColor, RoundedCornerShape(8.dp))
+            .border(1.dp, borderColor, RoundedCornerShape(12.dp))
             .onFocusChanged { focused = it.hasFocus }
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 9.dp),
+            .padding(horizontal = 13.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {

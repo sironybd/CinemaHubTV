@@ -73,6 +73,10 @@ data class StartupData(
     val incWatchCounts: Map<String, Int>,
     val incChannelSyncOffsets: Map<String, Int>,
     val incPinHash: String?,
+    val incRecentIds: List<String> = emptyList(),
+    val backupFolderId: String? = null,
+    val backupFolderPath: String? = null,
+    val backupFolderLabel: String? = null,
     val cachedIncChannels: List<IptvChannel>,
     val fileIncChannels: List<IptvChannel>
 )
@@ -119,7 +123,11 @@ data class FastBootData(
     val incHiddenSnapshots: Map<String, IptvChannel>,
     val incWatchCounts: Map<String, Int>,
     val incChannelSyncOffsets: Map<String, Int>,
-    val incPinHash: String?
+    val incPinHash: String?,
+    val incRecentIds: List<String> = emptyList(),
+    val backupFolderId: String? = null,
+    val backupFolderPath: String? = null,
+    val backupFolderLabel: String? = null
 )
 
 data class FullBackupSettings(
@@ -156,7 +164,8 @@ data class FullBackupProfile2(
     val favorites: List<IptvChannel>,
     val hidden: List<IptvChannel>,
     val watchCounts: Map<String, Int>,
-    val channelSyncOffsets: Map<String, Int>? = null
+    val channelSyncOffsets: Map<String, Int>? = null,
+    val recentIds: List<String>? = null
 )
 
 data class FullBackupData(
@@ -219,6 +228,9 @@ class PreferencesRepository(private val context: Context) {
         val profile2LastUsedAt = stringPreferencesKey("profile2_last_used_at")
         val channelSyncOffsets = stringPreferencesKey("std_channel_sync_offsets_json")
         val incChannelSyncOffsets = stringPreferencesKey("inc_channel_sync_offsets_json")
+        val backupFolderId = stringPreferencesKey("backup_folder_id")
+        val backupFolderPath = stringPreferencesKey("backup_folder_path")
+        val backupFolderLabel = stringPreferencesKey("backup_folder_label")
     }
 
     private fun safePrefsFlow(): Flow<Preferences> =
@@ -379,6 +391,7 @@ class PreferencesRepository(private val context: Context) {
             val incCountsVal = prefs[Keys.incWatchCounts]?.let { decodeWatchCounts(it) } ?: emptyMap()
             val incSyncVal = prefs[Keys.incChannelSyncOffsets]?.let { decodeSyncOffsets(it) } ?: emptyMap()
             val incPinVal = prefs[Keys.incPinHash]?.ifBlank { null }
+            val incRecentVal = prefs[Keys.incRecent]?.let { decodeStringList(it) } ?: emptyList()
 
             FastBootData(
                 scanMode = scanModeVal,
@@ -422,7 +435,11 @@ class PreferencesRepository(private val context: Context) {
                 incHiddenSnapshots = hidSnapIncDef.await(),
                 incWatchCounts = incCountsVal,
                 incChannelSyncOffsets = incSyncVal,
-                incPinHash = incPinVal
+                incPinHash = incPinVal,
+                incRecentIds = incRecentVal,
+                backupFolderId = prefs[Keys.backupFolderId]?.ifBlank { null },
+                backupFolderPath = prefs[Keys.backupFolderPath]?.ifBlank { null },
+                backupFolderLabel = prefs[Keys.backupFolderLabel]?.ifBlank { null }
             )
         }
     }
@@ -497,6 +514,7 @@ class PreferencesRepository(private val context: Context) {
             val incCountsVal = prefs[Keys.incWatchCounts]?.let { decodeWatchCounts(it) } ?: emptyMap()
             val incSyncVal = prefs[Keys.incChannelSyncOffsets]?.let { decodeSyncOffsets(it) } ?: emptyMap()
             val incPinVal = prefs[Keys.incPinHash]?.ifBlank { null }
+            val incRecentVal = prefs[Keys.incRecent]?.let { decodeStringList(it) } ?: emptyList()
 
             StartupData(
                 scanMode = scanModeVal,
@@ -542,6 +560,10 @@ class PreferencesRepository(private val context: Context) {
                 incWatchCounts = incCountsVal,
                 incChannelSyncOffsets = incSyncVal,
                 incPinHash = incPinVal,
+                incRecentIds = incRecentVal,
+                backupFolderId = prefs[Keys.backupFolderId]?.ifBlank { null },
+                backupFolderPath = prefs[Keys.backupFolderPath]?.ifBlank { null },
+                backupFolderLabel = prefs[Keys.backupFolderLabel]?.ifBlank { null },
                 cachedIncChannels = cachedIncDef.await(),
                 fileIncChannels = incFileChs
             )
@@ -635,17 +657,21 @@ class PreferencesRepository(private val context: Context) {
         incHidden: List<IptvChannel>,
         incWatchCounts: Map<String, Int>,
         channelSyncOffsets: Map<String, Int> = emptyMap(),
-        incChannelSyncOffsets: Map<String, Int> = emptyMap()
+        incChannelSyncOffsets: Map<String, Int> = emptyMap(),
+        incRecentIds: List<String> = emptyList()
     ): String {
         val obj = JSONObject()
         obj.put("app", "IPTV")
-        obj.put("version", 2)
+        obj.put("version", 3)
         obj.put("exportedAt", System.currentTimeMillis())
 
-        val stdFilePlIds = playlists.filter { it.sourceType == "file" }.mapTo(HashSet()) { it.id }
-        val stdBackupChannels = channels.filter {
-            it.status == ChannelStatus.WORKING || favoriteIds.contains(it.id) || stdFilePlIds.contains(it.playlistId)
-        }.take(4000)
+        // Export complete scan list for main profile (all channels with status, latencyMs, statusReason, lastCheckedAt)
+        val stdBackupChannels = if (channels.size <= 20000) {
+            channels
+        } else {
+            val (tested, untested) = channels.partition { it.status != ChannelStatus.UNTESTED || favoriteIds.contains(it.id) }
+            (tested + untested).take(20000)
+        }
 
         obj.put("playlists", encodePlaylistsJsonArray(playlists))
         obj.put("channels", encodeChannelsJsonArray(stdBackupChannels, includeStatus = true))
@@ -687,10 +713,13 @@ class PreferencesRepository(private val context: Context) {
         }
         obj.put("settings", settingsObj)
 
-        val incFilePlIds = incPlaylists.filter { it.sourceType == "file" }.mapTo(HashSet()) { it.id }
-        val incBackupChannels = incChannels.filter {
-            it.status == ChannelStatus.WORKING || incFavoriteIds.contains(it.id) || incFilePlIds.contains(it.playlistId)
-        }.take(2000)
+        // Export complete separate profile scan list (all channels with status, latencyMs, statusReason, lastCheckedAt)
+        val incBackupChannels = if (incChannels.size <= 10000) {
+            incChannels
+        } else {
+            val (tested, untested) = incChannels.partition { it.status != ChannelStatus.UNTESTED || incFavoriteIds.contains(it.id) }
+            (tested + untested).take(10000)
+        }
 
         val p2Obj = JSONObject().apply {
             put("enabled", profile2Enabled)
@@ -702,6 +731,7 @@ class PreferencesRepository(private val context: Context) {
             put("channels", encodeChannelsJsonArray(incBackupChannels, includeStatus = true))
             put("favorites", encodeChannelsJsonArray(incFavorites, includeStatus = true))
             put("hidden", encodeChannelsJsonArray(incHidden, includeStatus = true))
+            if (incRecentIds.isNotEmpty()) put("recentIds", JSONArray(incRecentIds))
             put("watchCounts", JSONObject().apply {
                 incWatchCounts.forEach { (k, v) -> if (v > 0) put(k, v) }
             })
@@ -825,6 +855,14 @@ class PreferencesRepository(private val context: Context) {
                     }
                 }
             } else null
+            val p2Recent = p2Obj.optJSONArray("recentIds")?.let { arr ->
+                ArrayList<String>(arr.length()).apply {
+                    for (i in 0 until arr.length()) {
+                        val v = arr.optString(i)
+                        if (v.isNotBlank()) add(v)
+                    }
+                }
+            }
             FullBackupProfile2(
                 enabled = p2Obj.optBoolean("enabled", p2Pls.isNotEmpty()) || p2Pls.isNotEmpty(),
                 name = p2Obj.optString("name", "Profile 2").ifBlank { "Profile 2" },
@@ -836,7 +874,8 @@ class PreferencesRepository(private val context: Context) {
                 favorites = p2Favs,
                 hidden = p2Hid,
                 watchCounts = p2Wc,
-                channelSyncOffsets = p2Sync
+                channelSyncOffsets = p2Sync,
+                recentIds = p2Recent
             )
         } else null
 
@@ -1054,6 +1093,14 @@ class PreferencesRepository(private val context: Context) {
     suspend fun saveRecent(scope: PlaylistScope, recent: List<String>) {
         val key = if (scope == PlaylistScope.INCOGNITO) Keys.incRecent else Keys.recent
         context.iptvDataStore.edit { it[key] = encodeStringList(recent.take(40)) }
+    }
+
+    suspend fun saveBackupFolder(id: String, path: String, label: String) {
+        context.iptvDataStore.edit {
+            it[Keys.backupFolderId] = id
+            it[Keys.backupFolderPath] = path
+            it[Keys.backupFolderLabel] = label
+        }
     }
 
     suspend fun loadWatchCounts(scope: PlaylistScope): Map<String, Int> {

@@ -6,13 +6,13 @@ import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.darkColorScheme
 
-val CinemaBlack = Color(0xFF0A0A0C)
-val CinemaRail = Color(0xFF111116)
-val CinemaSurface = Color(0xFF141418)
-val CinemaSurfaceVariant = Color(0xFF1F1F26)
+val CinemaBlack = Color(0xFF0E0E12)
+val CinemaRail = Color(0xFF121218)
+val CinemaSurface = Color(0xFF18181F)
+val CinemaSurfaceVariant = Color(0xFF23232D)
 val CinemaRed = Color(0xFFE50914)
-val CinemaText = Color(0xFFF5F5F7)
-val CinemaMuted = Color(0xFFB4B4BE)
+val CinemaText = Color(0xFFF5F5F8)
+val CinemaMuted = Color(0xFFA8A8B8)
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable

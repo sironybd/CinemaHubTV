@@ -90,19 +90,19 @@ fun TvActionButton(
     // Crisp YouTube TV flat-matte style: solid white pill with dark ink on focus, zero layout shift
     val bg by animateColorAsState(
         targetValue = when {
-            focused -> Color(0xFFF1F1F1)
+            focused -> Color(0xFFF5F5F8)
             primary -> accent
-            translucent -> Color.White.copy(alpha = 0.12f)
-            else -> Color(0xFF24242C)
+            translucent -> Color.White.copy(alpha = 0.14f)
+            else -> Color(0xFF252530)
         },
         animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
         label = "btn_bg"
     )
     val fg by animateColorAsState(
         targetValue = when {
-            focused -> Color(0xFF0F0F0F)
+            focused -> Color(0xFF0E0E12)
             primary -> Color.White
-            else -> Color(0xFFE6E6EE)
+            else -> Color(0xFFEEEEF5)
         },
         animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
         label = "btn_fg"
@@ -111,15 +111,15 @@ fun TvActionButton(
         targetValue = when {
             focused -> Color.White
             primary -> Color.Transparent
-            else -> Color.White.copy(alpha = 0.08f)
+            else -> Color.White.copy(alpha = 0.10f)
         },
         animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
         label = "btn_border"
     )
 
-    val hPad = if (compact) 11.dp else 14.dp
-    val vPad = if (compact) 6.dp else 8.dp
-    val fontSize = if (compact) 11.5.sp else 12.5.sp
+    val hPad = if (compact) 14.dp else 18.dp
+    val vPad = if (compact) 7.dp else 9.dp
+    val fontSize = if (compact) 12.sp else 13.sp
 
     Box(
         modifier = modifier
@@ -128,12 +128,12 @@ fun TvActionButton(
                 scaleX = scale
                 scaleY = scale
             }
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(999.dp))
             .background(bg)
             .border(
                 width = 1.dp,
                 color = borderColor,
-                shape = RoundedCornerShape(8.dp)
+                shape = RoundedCornerShape(999.dp)
             )
             .onFocusChanged { focused = it.hasFocus }
             .clickable(onClick = onClick)
@@ -182,15 +182,15 @@ fun TvFilterChip(
     )
     val bg by animateColorAsState(
         targetValue = when {
-            focused -> Color(0xFFF1F1F1)
+            focused -> Color(0xFFF5F5F8)
             selected -> accent
-            else -> Color(0xFF212128)
+            else -> Color(0xFF22222C)
         },
         animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
         label = "chip_bg"
     )
     val fg by animateColorAsState(
-        targetValue = if (focused || selected) Color(0xFF0F0F0F) else CinemaText,
+        targetValue = if (focused || selected) Color(0xFF0E0E12) else CinemaText,
         animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
         label = "chip_fg"
     )
@@ -202,16 +202,16 @@ fun TvFilterChip(
                 scaleX = scale
                 scaleY = scale
             }
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(999.dp))
             .background(bg)
             .border(
                 width = 1.dp,
-                color = if (focused) Color.White else if (selected) Color.Transparent else Color.White.copy(alpha = 0.08f),
-                shape = RoundedCornerShape(8.dp)
+                color = if (focused) Color.White else if (selected) Color.Transparent else Color.White.copy(alpha = 0.10f),
+                shape = RoundedCornerShape(999.dp)
             )
             .onFocusChanged { focused = it.hasFocus }
             .clickable(onClick = onClick)
-            .padding(horizontal = 13.dp, vertical = 7.dp)
+            .padding(horizontal = 15.dp, vertical = 7.dp)
     ) {
         Text(
             text = label,
