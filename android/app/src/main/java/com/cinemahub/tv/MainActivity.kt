@@ -98,12 +98,8 @@ class MainActivity : ComponentActivity() {
         backupImportCallback?.invoke(text)
     }
 
-    private fun localFallbackBackupFile(): File {
-        val dir = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
-            ?: getExternalFilesDir(null)
-            ?: filesDir
-        return File(dir, "iptv-data-backup.json")
-    }
+    private fun localFallbackBackupFile(): File =
+        File(getExternalFilesDir(null) ?: filesDir, "iptv-data-backup.json")
 
     private fun resolveFileName(uri: Uri): String? {
         return contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
@@ -128,29 +124,37 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun launchBackupExport(json: String, onDone: (Boolean, String) -> Unit) {
+        pendingBackupJson = json
+        backupExportCallback = onDone
         val dateStamp = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-        val fallback = localFallbackBackupFile()
-        val wrote = runCatching {
-            fallback.parentFile?.mkdirs()
-            fallback.writeText(json, Charsets.UTF_8)
+        val launched = runCatching {
+            backupExportLauncher.launch("iptv-data-backup-$dateStamp.json")
         }
-        if (wrote.isSuccess) {
-            onDone(true, "Saved backup to ${fallback.absolutePath}")
-        } else {
-            onDone(false, "Could not write backup to app storage.")
+        if (launched.isFailure) {
+            pendingBackupJson = null
+            val fallback = localFallbackBackupFile()
+            val wrote = runCatching { fallback.writeText(json, Charsets.UTF_8) }
+            if (wrote.isSuccess) {
+                onDone(true, "Saved backup to ${fallback.absolutePath}")
+            } else {
+                onDone(false, "Could not open file picker or write local backup.")
+            }
         }
     }
 
     private fun launchBackupImport(onLoaded: (String?) -> Unit) {
-        val fallback = localFallbackBackupFile()
-        if (fallback.exists()) {
-            val text = runCatching { fallback.readText(Charsets.UTF_8) }.getOrNull()
-            if (!text.isNullOrBlank()) {
-                onLoaded(text)
-                return
+        backupImportCallback = onLoaded
+        val launched = runCatching {
+            backupImportLauncher.launch(arrayOf("application/json", "text/*", "*/*"))
+        }
+        if (launched.isFailure) {
+            val fallback = localFallbackBackupFile()
+            if (fallback.exists()) {
+                onLoaded(runCatching { fallback.readText(Charsets.UTF_8) }.getOrNull())
+            } else {
+                onLoaded(null)
             }
         }
-        onLoaded(null)
     }
 
     private fun installCrashLogger() {
