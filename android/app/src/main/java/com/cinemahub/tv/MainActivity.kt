@@ -98,8 +98,12 @@ class MainActivity : ComponentActivity() {
         backupImportCallback?.invoke(text)
     }
 
-    private fun localFallbackBackupFile(): File =
-        File(getExternalFilesDir(null) ?: filesDir, "iptv-data-backup.json")
+    private fun localFallbackBackupFile(): File {
+        val dir = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
+            ?: getExternalFilesDir(null)
+            ?: filesDir
+        return File(dir, "iptv-data-backup.json")
+    }
 
     private fun resolveFileName(uri: Uri): String? {
         return contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->

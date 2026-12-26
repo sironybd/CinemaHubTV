@@ -13,7 +13,7 @@ The full Kotlin + Jetpack Compose for TV + Media3 ExoPlayer Android Studio proje
 Every push to `main` triggers **`.github/workflows/build-apk.yml`**, which compiles `IPTV-AndroidTV.apk` with an auto-incrementing version code and automatically publishes it to **Releases (`latest`)** and workflow **Artifacts**.
 
 ## Reinstall Tip (Backup & Restore)
-If Android TV shows an update conflict when installing a newer APK, use **Settings → Backup & Restore → Export Data** first (with robust local fallback storage at `Android/data/com.cinemahub.tv/files/` when no file manager app is installed on TV), uninstall the old app, install the new `IPTV-AndroidTV.apk`, and tap **Import Data**.
+If Android TV shows an update conflict when installing a newer APK, use **Settings → Backup & Restore → Export Data** first (backups are saved safely to public **Download** folder so they never get deleted when uninstalling the app), uninstall the old app, install the new `IPTV-AndroidTV.apk`, and tap **Import Data**.
 
 ## Install on Xiaomi TV Box / Google TV
 ```bash
