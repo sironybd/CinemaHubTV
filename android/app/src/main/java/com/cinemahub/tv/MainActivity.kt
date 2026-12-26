@@ -124,21 +124,16 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun launchBackupExport(json: String, onDone: (Boolean, String) -> Unit) {
-        pendingBackupJson = json
-        backupExportCallback = onDone
         val dateStamp = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-        val launched = runCatching {
-            backupExportLauncher.launch("iptv-data-backup-$dateStamp.json")
+        val fallback = localFallbackBackupFile()
+        val wrote = runCatching {
+            fallback.parentFile?.mkdirs()
+            fallback.writeText(json, Charsets.UTF_8)
         }
-        if (launched.isFailure) {
-            pendingBackupJson = null
-            val fallback = localFallbackBackupFile()
-            val wrote = runCatching { fallback.writeText(json, Charsets.UTF_8) }
-            if (wrote.isSuccess) {
-                onDone(true, "Saved backup to ${fallback.absolutePath}")
-            } else {
-                onDone(false, "Could not open file picker or write local backup.")
-            }
+        if (wrote.isSuccess) {
+            onDone(true, "Saved backup to ${fallback.absolutePath}")
+        } else {
+            onDone(false, "Could not write backup to app storage.")
         }
     }
 
