@@ -142,18 +142,15 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun launchBackupImport(onLoaded: (String?) -> Unit) {
-        backupImportCallback = onLoaded
-        val launched = runCatching {
-            backupImportLauncher.launch(arrayOf("application/json", "text/*", "*/*"))
-        }
-        if (launched.isFailure) {
-            val fallback = localFallbackBackupFile()
-            if (fallback.exists()) {
-                onLoaded(runCatching { fallback.readText(Charsets.UTF_8) }.getOrNull())
-            } else {
-                onLoaded(null)
+        val fallback = localFallbackBackupFile()
+        if (fallback.exists()) {
+            val text = runCatching { fallback.readText(Charsets.UTF_8) }.getOrNull()
+            if (!text.isNullOrBlank()) {
+                onLoaded(text)
+                return
             }
         }
+        onLoaded(null)
     }
 
     private fun installCrashLogger() {
